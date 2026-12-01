@@ -1,0 +1,142 @@
+name: Desktop CI
+
+on:
+  push:
+    paths:
+      - 'apps/desktop/**'
+      - 'shared/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'shared/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-windows:
+    name: Build, Test & Package Windows Desktop
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup JDK 21 for jar-host tests
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Install Qt 6.8.3 (msvc2022_64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+
+      - name: Download libmpv-dev
+        shell: pwsh
+        run: |
+          $mpvDest = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\third_party\libmpv'
+          New-Item -ItemType Directory -Force -Path $mpvDest | Out-Null
+          $headers = @{ 'User-Agent' = 'Irisoptic-CI' }
+          if ($env:GITHUB_TOKEN) {
+            $headers['Authorization'] = "Bearer $($env:GITHUB_TOKEN)"
+          }
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest' -Headers $headers
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-(?!v3).*\.7z$' } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64.*\.7z$' } | Select-Object -First 1
+          }
+          if (-not $asset) {
+            throw 'Could not locate mpv-dev-x86_64 archive in shinchiro/mpv-winbuild-cmake latest release.'
+          }
+          $archivePath = Join-Path $env:RUNNER_TEMP $asset.name
+          Write-Host "Downloading $($asset.browser_download_url)..."
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath -Headers $headers
+          & 7z x $archivePath "-o$mpvDest" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            throw "7z extraction failed with exit code $LASTEXITCODE"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $mpvDest 'libmpv-2.dll'))) {
+            throw "libmpv-2.dll not found after extracting $($asset.name)"
+          }
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure Visual Studio BuildTools path for build-desktop.ps1
+        shell: pwsh
+        run: |
+          $expectedVsRoot = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
+          if (-not (Test-Path -LiteralPath $expectedVsRoot)) {
+            $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+            $actualVsRoot = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) | Select-Object -First 1
+            if (-not $actualVsRoot) {
+              throw 'Visual Studio 2022 installation with VC x64 tools not found.'
+            }
+            $parentDir = Split-Path -Parent $expectedVsRoot
+            New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+            New-Item -ItemType Junction -Path $expectedVsRoot -Target $actualVsRoot | Out-Null
+            Write-Host "Linked $expectedVsRoot -> $actualVsRoot"
+          }
+
+      - name: Build Windows Desktop app
+        shell: pwsh
+        run: |
+          & '.\apps\desktop\build-desktop.ps1' -QtPrefix "$env:Qt6_DIR" -BuildType Release
+
+      - name: Run Desktop smoke test
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:Qt6_DIR\bin;$env:PATH"
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          & '.\apps\desktop\build\irisoptic_desktop.exe' --smoke-test
+          if ($LASTEXITCODE -ne 0) {
+            throw "Desktop smoke test failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Run jar-host unit tests
+        working-directory: apps/desktop/jar-host
+        shell: pwsh
+        run: |
+          & '.\gradlew.bat' test --no-daemon
+          if ($LASTEXITCODE -ne 0) {
+            throw "jar-host tests failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Package portable Windows ZIP and SHA-256
+        shell: pwsh
+        run: |
+          & '.\apps\desktop\packaging\package-windows.ps1' -QtPrefix "$env:Qt6_DIR"
+
+      - name: Upload portable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: irisoptic-desktop-win-x64-portable
+          path: |
+            dist/irisoptic-*-win-x64-portable.zip
+            dist/irisoptic-*-win-x64-portable.zip.sha256
+          if-no-files-found: error

@@ -1,0 +1,16 @@
+{
+  "protocol_version": 1,
+  "source_id": "iris-demo-source",
+  "name": "Irisoptic Demo Native Source",
+  "base_url": "https://native.example.invalid/api",
+  "capabilities": {
+    "home": true,
+    "list": true,
+    "search": true,
+    "filters": true,
+    "danmaku": true,
+    "subtitles": true,
+    "skip_intro_outro": true,
+    "auth_mode": "optional"
+  }
+}

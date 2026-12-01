@@ -1,0 +1,5 @@
+#EXTM3U
+#EXTINF:-1 tvg-id="demo1" tvg-name="Demo HD" group-title="Demo",Demo Channel 1
+https://stream.example.invalid/live/demo1/index.m3u8
+#EXTINF:-1 tvg-id="demo2" tvg-name="Demo 4K" group-title="Demo",Demo Channel 2
+https://stream.example.invalid/live/demo2/index.m3u8

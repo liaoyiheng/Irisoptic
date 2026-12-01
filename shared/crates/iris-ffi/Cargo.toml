@@ -1,0 +1,24 @@
+[package]
+name = "iris-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+default = ["bindgen-cli", "js-runtime"]
+bindgen-cli = ["uniffi/cli"]
+js-runtime = ["iris-core/js-runtime"]
+
+[dependencies]
+iris-core = { workspace = true, default-features = false }
+iris-model.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uniffi.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "iris-lan"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum.workspace = true
+iris-account.workspace = true
+iris-model.workspace = true
+iris-store.workspace = true
+rupnp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true

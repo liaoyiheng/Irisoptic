@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tv generator-info-name="Irisoptic-Test-Fixture">
+  <channel id="cctv1">
+    <display-name lang="zh">CCTV-1 综合</display-name>
+    <display-name lang="zh">CCTV1</display-name>
+  </channel>
+  <channel id="cctv5">
+    <display-name lang="zh">CCTV-5 体育</display-name>
+  </channel>
+  <channel id="local-hd">
+    <display-name lang="zh">本地新闻</display-name>
+  </channel>
+  <channel id="local-sd">
+    <display-name lang="zh">本地 新闻</display-name>
+  </channel>
+
+  <!-- +0800 timezone: 19:00..19:30 +0800 == 11:00..11:30 UTC -->
+  <programme start="20261130190000 +0800" stop="20261130193000 +0800" channel="cctv1">
+    <title lang="zh">晚间新闻 &amp; 联播</title>
+    <desc lang="zh">每日要闻综述</desc>
+  </programme>
+
+  <!-- UTC 'Z' timezone: 11:30..12:30 UTC -->
+  <programme start="20261130113000 Z" stop="20261130123000 Z" channel="cctv1">
+    <title lang="zh">焦点访谈</title>
+    <desc lang="zh">深度专题报道</desc>
+  </programme>
+
+  <!-- No timezone suffix (treated as UTC): 12:30..13:30 UTC -->
+  <programme start="20261130123000" stop="20261130133000" channel="cctv1">
+    <title lang="zh">纪录片剧场</title>
+  </programme>
+
+  <!-- Malformed entries that must be skipped gracefully -->
+  <programme start="not-a-timestamp" stop="20261130140000 Z" channel="cctv1">
+    <title>非法开始时间</title>
+  </programme>
+  <programme start="20261130150000 Z" channel="cctv1">
+    <title>缺少结束时间</title>
+  </programme>
+  <programme start="20261130160000 Z" stop="20261130153000 Z" channel="cctv1">
+    <title>结束早于开始</title>
+  </programme>
+
+  <programme start="20261130190000 +0800" stop="20261130210000 +0800" channel="cctv5">
+    <title lang="zh">体育世界</title>
+  </programme>
+</tv>

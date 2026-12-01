@@ -1,0 +1,12 @@
+[package]
+name = "iris-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+iris-model.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true

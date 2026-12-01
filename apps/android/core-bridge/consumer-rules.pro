@@ -1,0 +1,2 @@
+-keep class uniffi.iris_ffi.** { *; }
+-keep class com.sun.jna.** { *; }

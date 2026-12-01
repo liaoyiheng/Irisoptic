@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="5.1">
+  <class>
+    <ty id="11">电影</ty>
+    <ty id="12">剧集</ty>
+  </class>
+  <list page="1" pagecount="3" pagesize="20" recordcount="42">
+    <video>
+      <id>v101</id>
+      <name><![CDATA[星海漫游]]></name>
+      <pic>https://img.example.invalid/posters/v101.jpg</pic>
+      <note><![CDATA[更新至第3集]]></note>
+      <year>2025</year>
+      <area>中国大陆</area>
+      <actor><![CDATA[甲,乙]]></actor>
+      <director><![CDATA[丙]]></director>
+      <des><![CDATA[一部科幻短剧示例。]]></des>
+      <dl>
+        <dd flag="A"><![CDATA[第1集$a01#第2集$a02]]></dd>
+        <dd flag="B"><![CDATA[第2集$b02#第3集$b03]]></dd>
+      </dl>
+    </video>
+    <video>
+      <id>v102</id>
+      <name>无海报示例</name>
+    </video>
+  </list>
+</rss>

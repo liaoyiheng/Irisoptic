@@ -1,0 +1,100 @@
+name: Android CI
+
+on:
+  push:
+    paths:
+      - 'apps/android/**'
+      - 'shared/**'
+      - 'tools/build-android-core.ps1'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'apps/android/**'
+      - 'shared/**'
+      - 'tools/build-android-core.ps1'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-build-and-test:
+    name: Build Rust Core & Android APKs
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Verify Android NDK
+        shell: pwsh
+        run: |
+          $ndk = $env:ANDROID_NDK_HOME
+          if (-not $ndk -or -not (Test-Path -LiteralPath $ndk -PathType Container)) {
+            $ndkRoot = Join-Path $env:ANDROID_HOME 'ndk'
+            if (Test-Path -LiteralPath $ndkRoot -PathType Container) {
+              $ndk = (Get-ChildItem -LiteralPath $ndkRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+            }
+          }
+          if (-not $ndk -or -not (Test-Path -LiteralPath $ndk -PathType Container)) {
+            $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+            & $sdkmanager 'ndk;27.2.12479018'
+            $ndk = Join-Path $env:ANDROID_HOME 'ndk\27.2.12479018'
+          }
+          Write-Host "Using ANDROID_NDK_HOME=$ndk"
+          "ANDROID_NDK_HOME=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build Android Rust core and UniFFI bindings
+        shell: pwsh
+        run: |
+          & '.\tools\build-android-core.ps1' -Profile release
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Run Android unit tests and assemble Mobile/TV Debug APKs
+        working-directory: apps/android
+        shell: bash
+        run: |
+          ./gradlew \
+            :feature-state:testDebugUnitTest \
+            :player:testDebugUnitTest \
+            :spider-host:testDebugUnitTest \
+            :platform:testDebugUnitTest \
+            :app:assembleMobileDebug \
+            :app:assembleTvDebug \
+            --no-daemon
+
+      - name: Upload Debug APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: irisoptic-android-debug-apks
+          path: apps/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

@@ -1,0 +1,41 @@
+{
+  "code": 1,
+  "page": 1,
+  "pagecount": 5,
+  "class": [
+    { "type_id": 11, "type_name": "电影" },
+    { "type_id": "12", "type_name": "剧集" }
+  ],
+  "filters": {
+    "11": [
+      {
+        "key": "year",
+        "name": "年份",
+        "value": [
+          { "n": "全部", "v": "" },
+          { "n": "2025", "v": "2025" },
+          { "n": "2024", "v": "2024" }
+        ]
+      }
+    ]
+  },
+  "list": [
+    {
+      "vod_id": "v101",
+      "vod_name": "星海漫游",
+      "vod_pic": "https://img.example.invalid/posters/v101.jpg",
+      "vod_remarks": "HD",
+      "vod_year": "2025",
+      "vod_area": "中国大陆",
+      "vod_actor": "甲,乙",
+      "vod_director": "丙",
+      "vod_content": "脱敏测试影片详情。",
+      "vod_play_from": "A$$$B",
+      "vod_play_url": "第1集$a01#第2集$a02$$$第2集$b02#第3集$b03"
+    },
+    {
+      "vod_id": 102,
+      "vod_name": "极简卡片"
+    }
+  ]
+}

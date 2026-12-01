@@ -1,0 +1,23 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Build outputs
+/dist/
+.gradle/
+**/.kotlin/
+**/build/
+
+# Native desktop & Android prebuilt artifacts
+apps/desktop/third_party/libmpv/*.dll
+apps/desktop/third_party/libmpv/*.lib
+apps/desktop/third_party/libmpv/*.a
+apps/desktop/third_party/libmpv/include/
+apps/android/core-bridge/src/main/jniLibs/
+
+# IDE & OS
+.idea/
+.vscode/
+*.user
+.DS_Store
+Thumbs.db

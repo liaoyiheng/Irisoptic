@@ -1,0 +1,61 @@
+{
+  "spider": "https://cdn.example.invalid/spiders/demo.jar;md5;0123456789abcdef0123456789abcdef",
+  "sites": [
+    {
+      "key": "demo_cms_xml",
+      "name": "Demo CMS XML",
+      "type": 0,
+      "api": "https://api.example.invalid/api.php/provide/vod/at/xml/",
+      "searchable": 1,
+      "quickSearch": 1
+    },
+    {
+      "key": "demo_cms_json",
+      "name": "Demo CMS JSON",
+      "type": 1,
+      "api": "https://api.example.invalid/api.php/provide/vod/",
+      "searchable": 1,
+      "quickSearch": 1
+    },
+    {
+      "key": "demo_spider_jar",
+      "name": "Demo JAR Spider",
+      "type": 3,
+      "api": "csp_DemoSpider",
+      "searchable": 1,
+      "quickSearch": 0
+    },
+    {
+      "key": "demo_spider_js",
+      "name": "Demo JS Spider",
+      "type": 3,
+      "api": "https://cdn.example.invalid/js/demo_site.js",
+      "searchable": 1,
+      "quickSearch": 1
+    },
+    {
+      "key": "demo_spider_py",
+      "name": "Demo Python Spider",
+      "type": 3,
+      "api": "https://cdn.example.invalid/py/demo_site.py",
+      "searchable": 0,
+      "quickSearch": 0
+    },
+    {
+      "key": "demo_type4_http",
+      "name": "Demo Type4 HTTP",
+      "type": 4,
+      "api": "https://t4.example.invalid/vod/demo",
+      "searchable": 1,
+      "quickSearch": 1
+    }
+  ],
+  "lives": [
+    {
+      "name": "Demo Live",
+      "type": 0,
+      "url": "https://cdn.example.invalid/live/sample_iptv.m3u",
+      "epg": "https://epg.example.invalid/api/diyp/?ch={name}&date={date}"
+    }
+  ]
+}

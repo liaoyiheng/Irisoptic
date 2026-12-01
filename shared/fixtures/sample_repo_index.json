@@ -1,0 +1,12 @@
+{
+  "urls": [
+    {
+      "name": "Main Line",
+      "url": "https://cdn.example.invalid/configs/main.json"
+    },
+    {
+      "name": "Backup Relative",
+      "url": "./backup/tvbox.json"
+    }
+  ]
+}

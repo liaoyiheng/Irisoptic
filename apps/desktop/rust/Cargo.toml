@@ -1,0 +1,18 @@
+[package]
+name = "iris-desktop-bridge"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+iris-core.workspace = true
+iris-model.workspace = true
+iris-probe.workspace = true
+keyring = { version = "3", features = ["windows-native"] }
+serde.workspace = true
+serde_json.workspace = true
+souvlaki = "0.9"
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,8 @@
+央视频道,#genre#
+CCTV-1,https://stream.example.invalid/live/cctv1_a.m3u8
+CCTV-1,https://stream.example.invalid/live/cctv1_b.m3u8#https://stream.example.invalid/live/cctv1_c.m3u8
+CCTV-2,https://stream.example.invalid/live/cctv2.m3u8
+
+地方频道,#genre#
+CCTV-1,https://stream.example.invalid/local/cctv1.m3u8
+卫视频道A,https://stream.example.invalid/local/tv_a.m3u8
