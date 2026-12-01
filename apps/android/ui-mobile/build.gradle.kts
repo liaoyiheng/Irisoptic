@@ -26,6 +26,10 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFile.set(rootProject.layout.projectDirectory.file("compose_stability.conf"))
+}
+
 dependencies {
     implementation(project(":designsystem"))
     implementation(project(":feature-state"))

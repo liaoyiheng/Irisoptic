@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -41,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +62,9 @@ import app.irisoptic.designsystem.IrisDarkPalette
 import app.irisoptic.designsystem.IrisMotionTokens
 import app.irisoptic.designsystem.IrisOpticBackdrop
 import app.irisoptic.designsystem.IrisTheme
+import app.irisoptic.featurestate.IrisUiState
 import uniffi.iris_ffi.FfiEpisodeItem
+import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiMediaDetail
 import uniffi.iris_ffi.FfiPlayLine
 
@@ -75,6 +80,10 @@ fun MobileDetailScreen(
     onToggleFavorite: (FfiMediaDetail) -> Unit,
     onPlayEpisode: (FfiMediaDetail, FfiPlayLine, FfiEpisodeItem) -> Unit,
     modifier: Modifier = Modifier,
+    lineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
+    isProbingLines: Boolean = false,
+    selectedLineIndex: Int = 0,
+    onSelectLine: (Int) -> Unit = {},
 ) {
     val palette = IrisTheme.palette
     val isDark = palette == IrisDarkPalette
@@ -202,7 +211,12 @@ fun MobileDetailScreen(
                     }
                 }
                 else -> {
-                    var selectedLineIdx by rememberSaveable(detail.mediaKey.itemId) { mutableIntStateOf(0) }
+                    var selectedLineIdx by rememberSaveable(detail.mediaKey.itemId) {
+                        mutableIntStateOf(selectedLineIndex)
+                    }
+                    LaunchedEffect(detail.mediaKey.itemId, selectedLineIndex) {
+                        selectedLineIdx = selectedLineIndex
+                    }
                     var reverseOrder by rememberSaveable(detail.mediaKey.itemId) { mutableStateOf(false) }
                     var expandSynopsis by remember { mutableStateOf(false) }
 
@@ -322,15 +336,48 @@ fun MobileDetailScreen(
                             }
                         }
 
-                        // Play lines
+                        // Play lines with live probe status indicators
                         if (detail.lines.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "播放线路 (${detail.lines.size})",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.tx3,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "播放线路 (${detail.lines.size})",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.tx3,
+                                    )
+                                    if (isProbingLines) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 1.5.dp,
+                                                color = palette.accent,
+                                            )
+                                            Text(
+                                                text = "正在探测可用线路…",
+                                                fontSize = 11.sp,
+                                                color = palette.tx3,
+                                            )
+                                        }
+                                    } else if (lineProbeMap.isNotEmpty()) {
+                                        val okCount = detail.lines.count { line ->
+                                            val st = lookupLineProbeStatus(line, lineProbeMap)?.status
+                                            st == IrisUiState.LINE_PROBE_STATUS_OK || st == IrisUiState.LINE_PROBE_STATUS_SLOW
+                                        }
+                                        Text(
+                                            text = "已探测 · $okCount 条可用",
+                                            fontSize = 11.sp,
+                                            color = if (okCount > 0) palette.ok else palette.tx3,
+                                        )
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -338,10 +385,16 @@ fun MobileDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     detail.lines.forEachIndexed { idx, line ->
-                                        MobileChipButton(
+                                        val probe = lookupLineProbeStatus(line, lineProbeMap)
+                                        MobileLineProbeChip(
                                             label = "${line.name} (${line.episodes.size})",
                                             selected = idx == safeLineIdx,
-                                            onClick = { selectedLineIdx = idx },
+                                            probe = probe,
+                                            isProbing = isProbingLines && probe == null,
+                                            onClick = {
+                                                selectedLineIdx = idx
+                                                onSelectLine(idx)
+                                            },
                                         )
                                     }
                                 }
@@ -508,6 +561,70 @@ fun MobileDetailScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun lookupLineProbeStatus(
+    line: FfiPlayLine,
+    probeMap: Map<String, FfiLineProbeStatus>,
+): FfiLineProbeStatus? = probeMap[line.key] ?: probeMap[line.name]
+
+@Composable
+private fun MobileLineProbeChip(
+    label: String,
+    selected: Boolean,
+    probe: FfiLineProbeStatus?,
+    isProbing: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = IrisTheme.palette
+    val dotColor = when (probe?.status) {
+        IrisUiState.LINE_PROBE_STATUS_OK -> palette.ok
+        IrisUiState.LINE_PROBE_STATUS_SLOW -> palette.warn
+        IrisUiState.LINE_PROBE_STATUS_FAILED -> palette.err
+        else -> if (isProbing) palette.tx3.copy(alpha = 0.55f) else null
+    }
+    val statusBadge = when (probe?.status) {
+        IrisUiState.LINE_PROBE_STATUS_OK -> probe.latencyMs?.let { "${it}ms" } ?: "可用"
+        IrisUiState.LINE_PROBE_STATUS_SLOW -> probe.latencyMs?.let { "慢 ${it}ms" } ?: "慢速"
+        IrisUiState.LINE_PROBE_STATUS_FAILED -> "不可用"
+        else -> null
+    }
+    Surface(
+        modifier = Modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) palette.accentSoft else palette.bgElev,
+        border = BorderStroke(1.dp, if (selected) palette.accentLine else palette.line),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (dotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) palette.accent else palette.tx2,
+                maxLines = 1,
+            )
+            if (statusBadge != null) {
+                Text(
+                    text = statusBadge,
+                    fontSize = 10.sp,
+                    color = dotColor ?: palette.tx3,
+                    maxLines = 1,
+                )
             }
         }
     }

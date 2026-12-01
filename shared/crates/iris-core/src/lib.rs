@@ -67,7 +67,7 @@ pub struct IrisCore {
     generation: AtomicU64,
     active_resolve_cancel: Mutex<Option<CancellationToken>>,
     active_search_cancel: Mutex<Option<CancellationToken>>,
-    plugin_hosts: Mutex<plugin_ops::PluginHostState>,
+    plugin_hosts: Arc<Mutex<plugin_ops::PluginHostState>>,
     douban_cache: Mutex<douban_ops::DoubanCache>,
 }
 
@@ -107,7 +107,7 @@ impl IrisCore {
             generation: AtomicU64::new(0),
             active_resolve_cancel: Mutex::new(None),
             active_search_cancel: Mutex::new(None),
-            plugin_hosts: Mutex::new(plugin_ops::PluginHostState::default()),
+            plugin_hosts: Arc::new(Mutex::new(plugin_ops::PluginHostState::default())),
             douban_cache: Mutex::new(douban_ops::DoubanCache::default()),
         }
     }

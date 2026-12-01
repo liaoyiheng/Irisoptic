@@ -1,12 +1,14 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
 #[cfg(feature = "js-runtime")]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iris_lan::{LanServer, LanServerHandle};
 use iris_model::{IrisError, SiteDescriptor, SourceProtocol};
+use iris_net::HttpFetcher;
 use iris_plugin_ipc::{IpcSpiderAdapter, IpcSpiderConfig, PluginLaunchSpec, PluginProcessClient};
 use iris_probe::{HlsProbeResult, StreamCandidate, probe_hls_manifest};
 #[cfg(feature = "js-runtime")]
@@ -17,6 +19,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{IrisCore, plugin_cache};
 
 const DEFAULT_SPIDER_TIMEOUT_MS: u64 = 15_000;
+#[cfg(feature = "js-runtime")]
+const MAX_JS_SCRIPT_CACHE_ENTRIES: usize = 64;
 
 /// Runtime configuration for external JAR/Python plugin hosts and spider execution limits.
 #[derive(Debug, Clone)]
@@ -43,6 +47,8 @@ pub(crate) struct PluginHostState {
     config: PluginHostRuntimeConfig,
     jar_client: Option<Arc<PluginProcessClient>>,
     py_client: Option<Arc<PluginProcessClient>>,
+    #[cfg(feature = "js-runtime")]
+    js_script_cache: HashMap<String, String>,
 }
 
 /// Strips TVBox spider metadata suffixes such as `https://.../spider.jar;md5;abcdef...`
@@ -82,6 +88,8 @@ impl IrisCore {
         guard.config = cfg;
         guard.jar_client = None;
         guard.py_client = None;
+        #[cfg(feature = "js-runtime")]
+        guard.js_script_cache.clear();
     }
 
     /// Returns a snapshot of the currently configured plugin host runtime config.
@@ -117,205 +125,245 @@ impl IrisCore {
         spider_spec: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<Arc<dyn SourceAdapter>, IrisError> {
-        match site.protocol {
-            SourceProtocol::CmsXml | SourceProtocol::CmsJson | SourceProtocol::Type4Http => {
-                let adapter = HttpSourceAdapter::new(config_id, site, Arc::clone(&self.fetcher))?;
-                Ok(Arc::new(adapter))
-            }
-            SourceProtocol::IrisNative => {
-                let adapter = IrisNativeAdapter::new(config_id, site, Arc::clone(&self.fetcher))?;
-                Ok(Arc::new(adapter))
-            }
-            SourceProtocol::SpiderJs => {
-                #[cfg(feature = "js-runtime")]
-                {
-                    let script_source = self.load_js_spider_source(&site.api, cancel).await?;
-                    let timeout_ms = self.spider_timeout_ms();
-                    let mut js_cfg = JsRuntimeConfig::default();
-                    if timeout_ms > 0 {
-                        js_cfg.timeout_ms = timeout_ms;
-                    }
-                    Ok(Arc::new(JsSpiderAdapter::new(
-                        config_id,
-                        site,
-                        script_source,
-                        Arc::clone(&self.fetcher),
-                        js_cfg,
-                    )))
+        build_source_adapter_with_deps(
+            Arc::clone(&self.fetcher),
+            Arc::clone(&self.plugin_hosts),
+            config_id,
+            site,
+            spider_spec.map(ToOwned::to_owned),
+            cancel,
+        )
+        .await
+    }
+}
+
+pub(crate) async fn build_source_adapter_with_deps(
+    fetcher: Arc<dyn HttpFetcher>,
+    plugin_hosts: Arc<Mutex<PluginHostState>>,
+    config_id: String,
+    site: SiteDescriptor,
+    spider_spec: Option<String>,
+    cancel: CancellationToken,
+) -> Result<Arc<dyn SourceAdapter>, IrisError> {
+    match site.protocol {
+        SourceProtocol::CmsXml | SourceProtocol::CmsJson | SourceProtocol::Type4Http => {
+            let adapter = HttpSourceAdapter::new(config_id, site, fetcher)?;
+            Ok(Arc::new(adapter))
+        }
+        SourceProtocol::IrisNative => {
+            let adapter = IrisNativeAdapter::new(config_id, site, fetcher)?;
+            Ok(Arc::new(adapter))
+        }
+        SourceProtocol::SpiderJs => {
+            #[cfg(feature = "js-runtime")]
+            {
+                let script_source =
+                    load_js_spider_source(fetcher.as_ref(), &plugin_hosts, &site.api, cancel)
+                        .await?;
+                let timeout_ms = spider_timeout_ms(&plugin_hosts);
+                let mut js_cfg = JsRuntimeConfig::default();
+                if timeout_ms > 0 {
+                    js_cfg.timeout_ms = timeout_ms;
                 }
-                #[cfg(not(feature = "js-runtime"))]
-                {
-                    let _ = (config_id, cancel);
-                    Err(IrisError::NotSupported(format!(
-                        "JS spider runtime is disabled in this build for site '{}'",
-                        site.key
-                    )))
-                }
-            }
-            SourceProtocol::SpiderJar => {
-                let (client, timeout) = self.jar_host_client(&site.key)?;
-                let raw_plugin = spider_spec
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(site.api.as_str());
-                let (clean_plugin, _) = strip_tvbox_spider_spec(raw_plugin);
-                let cache_dir = self.plugin_cache_dir();
-                let plugin_path = plugin_cache::resolve_remote_plugin_path(
-                    self.fetcher.as_ref(),
-                    cache_dir.as_deref(),
-                    &clean_plugin,
-                    true,
-                    "jar",
-                    cancel,
-                )
-                .await?;
-                let class_name = {
-                    let trimmed = site.api.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed.to_string())
-                    }
-                };
-                Ok(Arc::new(IpcSpiderAdapter::new(
-                    IpcSpiderConfig {
-                        config_id,
-                        site,
-                        plugin_path,
-                        class_name,
-                        request_timeout: timeout,
-                    },
-                    client,
+                Ok(Arc::new(JsSpiderAdapter::new(
+                    config_id,
+                    site,
+                    script_source,
+                    fetcher,
+                    js_cfg,
                 )))
             }
-            SourceProtocol::SpiderPython => {
-                let (client, timeout) = self.py_host_client(&site.key)?;
-                let raw_plugin = if site.api.trim().is_empty() {
-                    spider_spec.unwrap_or_default()
+            #[cfg(not(feature = "js-runtime"))]
+            {
+                let _ = (config_id, cancel);
+                Err(IrisError::NotSupported(format!(
+                    "JS spider runtime is disabled in this build for site '{}'",
+                    site.key
+                )))
+            }
+        }
+        SourceProtocol::SpiderJar => {
+            let (client, timeout) = jar_host_client(&plugin_hosts, &site.key)?;
+            let raw_plugin = spider_spec
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(site.api.as_str());
+            let (clean_plugin, _) = strip_tvbox_spider_spec(raw_plugin);
+            let cache_dir = plugin_cache_dir(&plugin_hosts);
+            let plugin_path = plugin_cache::resolve_remote_plugin_path(
+                fetcher.as_ref(),
+                cache_dir.as_deref(),
+                &clean_plugin,
+                true,
+                "jar",
+                cancel,
+            )
+            .await?;
+            let class_name = {
+                let trimmed = site.api.trim();
+                if trimmed.is_empty() {
+                    None
                 } else {
-                    site.api.as_str()
-                };
-                let (clean_plugin, _) = strip_tvbox_spider_spec(raw_plugin);
-                let cache_dir = self.plugin_cache_dir();
-                let plugin_path = plugin_cache::resolve_remote_plugin_path(
-                    self.fetcher.as_ref(),
-                    cache_dir.as_deref(),
-                    &clean_plugin,
-                    false,
-                    "py",
-                    cancel,
-                )
-                .await?;
-                Ok(Arc::new(IpcSpiderAdapter::new(
-                    IpcSpiderConfig {
-                        config_id,
-                        site,
-                        plugin_path,
-                        class_name: None,
-                        request_timeout: timeout,
-                    },
-                    client,
-                )))
-            }
-            other => Err(IrisError::NotSupported(format!(
-                "unsupported VOD source protocol {other:?} for site '{}'",
-                site.key
-            ))),
+                    Some(trimmed.to_string())
+                }
+            };
+            Ok(Arc::new(IpcSpiderAdapter::new(
+                IpcSpiderConfig {
+                    config_id,
+                    site,
+                    plugin_path,
+                    class_name,
+                    request_timeout: timeout,
+                },
+                client,
+            )))
         }
+        SourceProtocol::SpiderPython => {
+            let (client, timeout) = py_host_client(&plugin_hosts, &site.key)?;
+            let raw_plugin = if site.api.trim().is_empty() {
+                spider_spec.as_deref().unwrap_or_default()
+            } else {
+                site.api.as_str()
+            };
+            let (clean_plugin, _) = strip_tvbox_spider_spec(raw_plugin);
+            let cache_dir = plugin_cache_dir(&plugin_hosts);
+            let plugin_path = plugin_cache::resolve_remote_plugin_path(
+                fetcher.as_ref(),
+                cache_dir.as_deref(),
+                &clean_plugin,
+                false,
+                "py",
+                cancel,
+            )
+            .await?;
+            Ok(Arc::new(IpcSpiderAdapter::new(
+                IpcSpiderConfig {
+                    config_id,
+                    site,
+                    plugin_path,
+                    class_name: None,
+                    request_timeout: timeout,
+                },
+                client,
+            )))
+        }
+        other => Err(IrisError::NotSupported(format!(
+            "unsupported VOD source protocol {other:?} for site '{}'",
+            site.key
+        ))),
+    }
+}
+
+#[cfg(feature = "js-runtime")]
+async fn load_js_spider_source(
+    fetcher: &dyn HttpFetcher,
+    plugin_hosts: &Mutex<PluginHostState>,
+    api: &str,
+    cancel: CancellationToken,
+) -> Result<String, IrisError> {
+    let trimmed = api.trim();
+    if trimmed.is_empty() {
+        return Err(IrisError::InvalidInput(
+            "JS spider api/script must not be empty".to_string(),
+        ));
     }
 
-    #[cfg(feature = "js-runtime")]
-    async fn load_js_spider_source(
-        &self,
-        api: &str,
-        cancel: CancellationToken,
-    ) -> Result<String, IrisError> {
-        let trimmed = api.trim();
-        if trimmed.is_empty() {
-            return Err(IrisError::InvalidInput(
-                "JS spider api/script must not be empty".to_string(),
-            ));
-        }
-
-        if is_http_url(trimmed) {
-            let (clean_url, _) = strip_tvbox_spider_spec(trimmed);
-            return self.fetcher.get_text(&clean_url, &[], cancel).await;
-        }
-
-        if let Some(file_path) = strip_file_scheme(trimmed) {
-            return std::fs::read_to_string(file_path)
-                .map_err(|err| IrisError::Storage(format!("read JS spider file failed: {err}")));
-        }
-
-        let (candidate_path, _) = strip_tvbox_spider_spec(trimmed);
-        if !candidate_path.contains('\n') && Path::new(&candidate_path).is_file() {
-            return std::fs::read_to_string(&candidate_path)
-                .map_err(|err| IrisError::Storage(format!("read JS spider file failed: {err}")));
-        }
-
-        Ok(trimmed.to_string())
-    }
-
-    #[cfg(feature = "js-runtime")]
-    fn spider_timeout_ms(&self) -> u64 {
-        self.plugin_hosts
+    if is_http_url(trimmed) {
+        let (clean_url, _) = strip_tvbox_spider_spec(trimmed);
+        if let Some(cached) = plugin_hosts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .config
-            .spider_timeout_ms
-    }
-
-    fn plugin_cache_dir(&self) -> Option<PathBuf> {
-        self.plugin_hosts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .config
-            .cache_dir
-            .clone()
-    }
-
-    fn jar_host_client(
-        &self,
-        site_key: &str,
-    ) -> Result<(Arc<PluginProcessClient>, Option<Duration>), IrisError> {
-        let mut guard = self
-            .plugin_hosts
+            .js_script_cache
+            .get(&clean_url)
+            .cloned()
+        {
+            return Ok(cached);
+        }
+        let fetched = fetcher.get_text(&clean_url, &[], cancel).await?;
+        let mut guard = plugin_hosts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let timeout = timeout_from_ms(guard.config.spider_timeout_ms);
-        if let Some(client) = &guard.jar_client {
-            return Ok((Arc::clone(client), timeout));
+        if guard.js_script_cache.len() >= MAX_JS_SCRIPT_CACHE_ENTRIES
+            && !guard.js_script_cache.contains_key(&clean_url)
+        {
+            guard.js_script_cache.clear();
         }
-        let Some(spec) = guard.config.jar_host_cmd.clone() else {
-            return Err(IrisError::NotSupported(format!(
-                "plugin host not configured for SpiderJar site '{site_key}'"
-            )));
-        };
-        let client = Arc::new(PluginProcessClient::new(spec));
-        guard.jar_client = Some(Arc::clone(&client));
-        Ok((client, timeout))
+        guard.js_script_cache.insert(clean_url, fetched.clone());
+        return Ok(fetched);
     }
 
-    fn py_host_client(
-        &self,
-        site_key: &str,
-    ) -> Result<(Arc<PluginProcessClient>, Option<Duration>), IrisError> {
-        let mut guard = self
-            .plugin_hosts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let timeout = timeout_from_ms(guard.config.spider_timeout_ms);
-        if let Some(client) = &guard.py_client {
-            return Ok((Arc::clone(client), timeout));
-        }
-        let Some(spec) = guard.config.py_host_cmd.clone() else {
-            return Err(IrisError::NotSupported(format!(
-                "plugin host not configured for SpiderPython site '{site_key}'"
-            )));
-        };
-        let client = Arc::new(PluginProcessClient::new(spec));
-        guard.py_client = Some(Arc::clone(&client));
-        Ok((client, timeout))
+    if let Some(file_path) = strip_file_scheme(trimmed) {
+        return std::fs::read_to_string(file_path)
+            .map_err(|err| IrisError::Storage(format!("read JS spider file failed: {err}")));
     }
+
+    let (candidate_path, _) = strip_tvbox_spider_spec(trimmed);
+    if !candidate_path.contains('\n') && Path::new(&candidate_path).is_file() {
+        return std::fs::read_to_string(&candidate_path)
+            .map_err(|err| IrisError::Storage(format!("read JS spider file failed: {err}")));
+    }
+
+    Ok(trimmed.to_string())
+}
+
+#[cfg(feature = "js-runtime")]
+fn spider_timeout_ms(plugin_hosts: &Mutex<PluginHostState>) -> u64 {
+    plugin_hosts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .config
+        .spider_timeout_ms
+}
+
+fn plugin_cache_dir(plugin_hosts: &Mutex<PluginHostState>) -> Option<PathBuf> {
+    plugin_hosts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .config
+        .cache_dir
+        .clone()
+}
+
+fn jar_host_client(
+    plugin_hosts: &Mutex<PluginHostState>,
+    site_key: &str,
+) -> Result<(Arc<PluginProcessClient>, Option<Duration>), IrisError> {
+    let mut guard = plugin_hosts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let timeout = timeout_from_ms(guard.config.spider_timeout_ms);
+    if let Some(client) = &guard.jar_client {
+        return Ok((Arc::clone(client), timeout));
+    }
+    let Some(spec) = guard.config.jar_host_cmd.clone() else {
+        return Err(IrisError::NotSupported(format!(
+            "plugin host not configured for SpiderJar site '{site_key}'"
+        )));
+    };
+    let client = Arc::new(PluginProcessClient::new(spec));
+    guard.jar_client = Some(Arc::clone(&client));
+    Ok((client, timeout))
+}
+
+fn py_host_client(
+    plugin_hosts: &Mutex<PluginHostState>,
+    site_key: &str,
+) -> Result<(Arc<PluginProcessClient>, Option<Duration>), IrisError> {
+    let mut guard = plugin_hosts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let timeout = timeout_from_ms(guard.config.spider_timeout_ms);
+    if let Some(client) = &guard.py_client {
+        return Ok((Arc::clone(client), timeout));
+    }
+    let Some(spec) = guard.config.py_host_cmd.clone() else {
+        return Err(IrisError::NotSupported(format!(
+            "plugin host not configured for SpiderPython site '{site_key}'"
+        )));
+    };
+    let client = Arc::new(PluginProcessClient::new(spec));
+    guard.py_client = Some(Arc::clone(&client));
+    Ok((client, timeout))
 }
 
 fn timeout_from_ms(ms: u64) -> Option<Duration> {
@@ -436,6 +484,60 @@ mod tests {
         assert_eq!(home.recommendations.len(), 1);
         assert_eq!(home.recommendations[0].title, "星际漫游");
         assert_eq!(home.recommendations[0].media_key.item_id, "js-1");
+    }
+
+    #[tokio::test]
+    async fn spider_js_script_is_cached_and_cleared_on_config_update() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let fetch_count = Arc::new(AtomicUsize::new(0));
+        let fetch_count_ref = Arc::clone(&fetch_count);
+        let js_source = r#"
+            function home(ext) {
+                return JSON.stringify({
+                    class: [{ type_id: "1", type_name: "缓存测试" }],
+                    list: []
+                });
+            }
+        "#;
+        let fetcher = MockRouterFetcher::new(move |url| {
+            if url == "https://cdn.example.invalid/spiders/cached.js" {
+                fetch_count_ref.fetch_add(1, Ordering::SeqCst);
+                Ok(js_source.to_string())
+            } else {
+                Err(IrisError::Network(format!("unexpected url: {url}")))
+            }
+        });
+        let core = make_core_with_fetcher(TestPlatform::desktop(), fetcher);
+
+        let site = make_site(
+            "cached_js",
+            SourceProtocol::SpiderJs,
+            "https://cdn.example.invalid/spiders/cached.js",
+        );
+        core.activate_config(
+            "cfg-js-cache".to_string(),
+            "JS Cache Config".to_string(),
+            make_candidate_with_site(site),
+            1_000,
+        )
+        .expect("activate js cache config");
+
+        let _ = core.site_home("cached_js").await.expect("first js site_home");
+        let _ = core.site_home("cached_js").await.expect("second js site_home");
+        assert_eq!(
+            fetch_count.load(Ordering::SeqCst),
+            1,
+            "second call should reuse cached JS spider source"
+        );
+
+        core.set_plugin_host_config(PluginHostConfig::default());
+        let _ = core.site_home("cached_js").await.expect("third js site_home");
+        assert_eq!(
+            fetch_count.load(Ordering::SeqCst),
+            2,
+            "updating plugin host config should invalidate cached JS spider source"
+        );
     }
 
     #[tokio::test]

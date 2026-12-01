@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 class UnifiedIrisPlayerController(
     context: Context,
     initialEngine: PlayerEngineKind = PlayerEngineKind.EXO,
-    preferSoftwareDecoder: Boolean = true,
+    preferSoftwareDecoder: Boolean = false,
 ) : IrisPlayerController {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -29,6 +29,9 @@ class UnifiedIrisPlayerController(
 
     private val _snapshot = MutableStateFlow(PlayerSnapshot(engine = initialEngine))
     override val snapshot: StateFlow<PlayerSnapshot> = _snapshot.asStateFlow()
+
+    private val _progress = MutableStateFlow(PlayerProgress())
+    override val progress: StateFlow<PlayerProgress> = _progress.asStateFlow()
 
     init {
         scope.launch {
@@ -42,6 +45,20 @@ class UnifiedIrisPlayerController(
             mpvEngine.snapshot.collect { snap ->
                 if (activeEngine == PlayerEngineKind.MPV) {
                     _snapshot.value = snap
+                }
+            }
+        }
+        scope.launch {
+            exoEngine.progress.collect { prog ->
+                if (activeEngine == PlayerEngineKind.EXO) {
+                    _progress.value = prog
+                }
+            }
+        }
+        scope.launch {
+            mpvEngine.progress.collect { prog ->
+                if (activeEngine == PlayerEngineKind.MPV) {
+                    _progress.value = prog
                 }
             }
         }

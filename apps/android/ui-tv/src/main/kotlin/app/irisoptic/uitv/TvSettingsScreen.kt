@@ -48,11 +48,11 @@ fun TvSettingsScreen(
     onOpenTestPlayer: () -> Unit,
     onOpenSourceDrawer: () -> Unit,
     modifier: Modifier = Modifier,
+    onSetDanmakuEnabled: (Boolean) -> Unit = {},
 ) {
     val palette = IrisTheme.palette
     var engineIdx by rememberSaveable { mutableIntStateOf(0) }
     var decodeIdx by rememberSaveable { mutableIntStateOf(0) }
-    var danmakuDefaultOn by rememberSaveable { mutableStateOf(true) }
     var skipIntroOutro by rememberSaveable { mutableStateOf(true) }
     val recommendModes = listOf(
         IrisUiState.HOME_MODE_DOUBAN to "豆瓣默认",
@@ -165,8 +165,8 @@ fun TvSettingsScreen(
             }
 
             TvFocusRow(
-                selected = danmakuDefaultOn,
-                onClick = { danmakuDefaultOn = !danmakuDefaultOn },
+                selected = state.danmakuEnabled,
+                onClick = { onSetDanmakuEnabled(!state.danmakuEnabled) },
             ) { focused ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -175,12 +175,12 @@ fun TvSettingsScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("弹幕叠加（AkDanmaku）", style = MaterialTheme.typography.titleSmall, color = palette.tx)
-                        Text("进入剧集播放时默认开启大屏弹幕轨道", style = MaterialTheme.typography.bodySmall, color = palette.tx2)
+                        Text("进入剧集播放时默认拉取直连弹幕并开启大屏轨道", style = MaterialTheme.typography.bodySmall, color = palette.tx2)
                     }
                     Text(
-                        text = if (danmakuDefaultOn) "已开启" else "已关闭",
+                        text = if (state.danmakuEnabled) "已开启" else "已关闭",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (focused || danmakuDefaultOn) palette.accent else palette.tx3,
+                        color = if (focused || state.danmakuEnabled) palette.accent else palette.tx3,
                     )
                 }
             }

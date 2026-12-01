@@ -1,8 +1,14 @@
 #include "PosterImageProvider.h"
 
+#include <QBuffer>
 #include <QCache>
-#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
+#include <QImageReader>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
@@ -12,13 +18,18 @@
 #include <QPointer>
 #include <QQuickTextureFactory>
 #include <QQuickWindow>
+#include <QRunnable>
 #include <QSGTexture>
 #if QT_CONFIG(ssl)
 #include <QSslError>
 #endif
+#include <QStandardPaths>
+#include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 
+#include <algorithm>
 #include <atomic>
 
 struct PosterCache {
@@ -29,9 +40,15 @@ struct PosterCache {
 };
 
 namespace {
-constexpr int kMaxCachedPosters = 120;
-constexpr int kMaxPosterDimension = 1600;
+constexpr int kMaxCachedPosters = 240;
+constexpr int kMaxPosterDimension = 1200;
 constexpr int kPosterTimeoutMs = 15000;
+constexpr qint64 kMaxDiskCacheItemBytes = 4 * 1024 * 1024;
+constexpr int kMaxDiskCacheFiles = 500;
+constexpr int kPruneDiskCacheTarget = 400;
+
+std::atomic<uint32_t> g_diskWriteCounter{0};
+
 const QByteArray kChromeUserAgent = QByteArrayLiteral(
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -112,9 +129,230 @@ QImage scaleIfRequested(const QImage &img, const QSize &requestedSize)
     if (requestedSize.width() <= 0 || requestedSize.height() <= 0) {
         return img;
     }
+    if (img.width() <= requestedSize.width() && img.height() <= requestedSize.height()) {
+        return img;
+    }
     return img.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
+
+QString resolveDiskCacheDir()
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (base.isEmpty()) {
+        return QString();
+    }
+    const QString dirPath = QDir(base).filePath(QStringLiteral("iris_posters"));
+    QDir().mkpath(dirPath);
+    return dirPath;
+}
+
+QString diskCacheFilePath(const QString &cacheDir, const QString &cacheKey)
+{
+    if (cacheDir.isEmpty() || cacheKey.isEmpty()) {
+        return QString();
+    }
+    const QByteArray hash = QCryptographicHash::hash(cacheKey.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QDir(cacheDir).filePath(QString::fromLatin1(hash) + QStringLiteral(".img"));
+}
+
+QImage decodeBoundedImage(const QByteArray &data)
+{
+    if (data.isEmpty()) {
+        return QImage();
+    }
+    QBuffer buffer;
+    buffer.setData(data);
+    buffer.open(QIODevice::ReadOnly);
+
+    QImageReader reader(&buffer);
+    reader.setAutoTransform(true);
+    const QSize origSize = reader.size();
+    if (origSize.isValid() && (origSize.width() > kMaxPosterDimension || origSize.height() > kMaxPosterDimension)) {
+        reader.setScaledSize(origSize.scaled(kMaxPosterDimension, kMaxPosterDimension, Qt::KeepAspectRatio));
+    }
+
+    QImage decoded = reader.read();
+    if (decoded.isNull()) {
+        return QImage();
+    }
+    if (decoded.width() > kMaxPosterDimension || decoded.height() > kMaxPosterDimension) {
+        decoded = decoded.scaled(
+            kMaxPosterDimension,
+            kMaxPosterDimension,
+            Qt::KeepAspectRatio,
+            Qt::SmoothTransformation
+        );
+    }
+    return decoded;
+}
+
+void writeDiskCacheIfEligible(const QString &cacheDir, const QString &cacheKey, const QByteArray &data)
+{
+    if (cacheDir.isEmpty() || data.isEmpty() || data.size() > kMaxDiskCacheItemBytes) {
+        return;
+    }
+    const QString path = diskCacheFilePath(cacheDir, cacheKey);
+    if (path.isEmpty()) {
+        return;
+    }
+    const QString tmpPath = path + QStringLiteral(".tmp");
+    QFile file(tmpPath);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        const qint64 written = file.write(data);
+        file.close();
+        if (written == data.size()) {
+            QFile::remove(path);
+            QFile::rename(tmpPath, path);
+        } else {
+            QFile::remove(tmpPath);
+        }
+    }
+
+    if ((g_diskWriteCounter.fetch_add(1, std::memory_order_relaxed) & 63u) == 0u) {
+        QDir dir(cacheDir);
+        QFileInfoList files = dir.entryInfoList({QStringLiteral("*.img")}, QDir::Files);
+        if (files.size() > kMaxDiskCacheFiles) {
+            std::sort(files.begin(), files.end(), [](const QFileInfo &a, const QFileInfo &b) {
+                return a.lastModified() < b.lastModified();
+            });
+            const int toRemove = files.size() - kPruneDiskCacheTarget;
+            for (int i = 0; i < toRemove; ++i) {
+                QFile::remove(files[i].absoluteFilePath());
+            }
+        }
+    }
+}
 } // namespace
+
+class PosterDecodeTask : public QObject, public QRunnable
+{
+    Q_OBJECT
+
+public:
+    PosterDecodeTask(
+        QString cacheKey,
+        QString diskCacheDir,
+        QByteArray rawBytes,
+        QSize requestedSize,
+        std::shared_ptr<PosterCache> cache,
+        std::shared_ptr<std::atomic<bool>> cancelFlag)
+        : m_cacheKey(std::move(cacheKey))
+        , m_diskCacheDir(std::move(diskCacheDir))
+        , m_rawBytes(std::move(rawBytes))
+        , m_requestedSize(requestedSize)
+        , m_cache(std::move(cache))
+        , m_cancelFlag(std::move(cancelFlag))
+    {
+        setAutoDelete(true);
+    }
+
+    void run() override
+    {
+        if (m_cancelFlag && m_cancelFlag->load(std::memory_order_acquire)) {
+            emit decoded(QImage(), QStringLiteral("Cancelled"));
+            return;
+        }
+
+        const QImage img = decodeBoundedImage(m_rawBytes);
+        if (img.isNull()) {
+            emit decoded(QImage(), QStringLiteral("Failed to decode poster image"));
+            return;
+        }
+
+        writeDiskCacheIfEligible(m_diskCacheDir, m_cacheKey, m_rawBytes);
+
+        if (m_cache) {
+            QMutexLocker locker(&m_cache->mutex);
+            m_cache->entries.insert(m_cacheKey, new QImage(img), 1);
+        }
+
+        if (m_cancelFlag && m_cancelFlag->load(std::memory_order_acquire)) {
+            emit decoded(QImage(), QStringLiteral("Cancelled"));
+            return;
+        }
+
+        emit decoded(scaleIfRequested(img, m_requestedSize), QString());
+    }
+
+signals:
+    void decoded(const QImage &image, const QString &error);
+
+private:
+    QString m_cacheKey;
+    QString m_diskCacheDir;
+    QByteArray m_rawBytes;
+    QSize m_requestedSize;
+    std::shared_ptr<PosterCache> m_cache;
+    std::shared_ptr<std::atomic<bool>> m_cancelFlag;
+};
+
+class PosterDiskProbeTask : public QObject, public QRunnable
+{
+    Q_OBJECT
+
+public:
+    PosterDiskProbeTask(
+        QString cacheKey,
+        QString diskCacheDir,
+        QSize requestedSize,
+        std::shared_ptr<PosterCache> cache,
+        std::shared_ptr<std::atomic<bool>> cancelFlag)
+        : m_cacheKey(std::move(cacheKey))
+        , m_diskCacheDir(std::move(diskCacheDir))
+        , m_requestedSize(requestedSize)
+        , m_cache(std::move(cache))
+        , m_cancelFlag(std::move(cancelFlag))
+    {
+        setAutoDelete(true);
+    }
+
+    void run() override
+    {
+        if (m_cancelFlag && m_cancelFlag->load(std::memory_order_acquire)) {
+            emit cancelled();
+            return;
+        }
+
+        const QString path = diskCacheFilePath(m_diskCacheDir, m_cacheKey);
+        if (!path.isEmpty() && QFileInfo::exists(path)) {
+            QFile file(path);
+            if (file.open(QIODevice::ReadOnly)) {
+                const QByteArray data = file.readAll();
+                file.close();
+                const QImage img = decodeBoundedImage(data);
+                if (!img.isNull()) {
+                    if (m_cache) {
+                        QMutexLocker locker(&m_cache->mutex);
+                        m_cache->entries.insert(m_cacheKey, new QImage(img), 1);
+                    }
+                    if (!m_cancelFlag || !m_cancelFlag->load(std::memory_order_acquire)) {
+                        emit diskHit(scaleIfRequested(img, m_requestedSize), QString());
+                    }
+                    return;
+                }
+                QFile::remove(path);
+            }
+        }
+
+        if (m_cancelFlag && m_cancelFlag->load(std::memory_order_acquire)) {
+            emit cancelled();
+            return;
+        }
+        emit diskMiss();
+    }
+
+signals:
+    void diskHit(const QImage &image, const QString &error);
+    void diskMiss();
+    void cancelled();
+
+private:
+    QString m_cacheKey;
+    QString m_diskCacheDir;
+    QSize m_requestedSize;
+    std::shared_ptr<PosterCache> m_cache;
+    std::shared_ptr<std::atomic<bool>> m_cancelFlag;
+};
 
 class PosterFetchJob : public QObject
 {
@@ -123,13 +361,17 @@ class PosterFetchJob : public QObject
 public:
     PosterFetchJob(
         const QString &cacheKey,
+        const QString &diskCacheDir,
         const ParsedPosterUrl &parsed,
         const QSize &requestedSize,
-        std::shared_ptr<PosterCache> cache)
+        std::shared_ptr<PosterCache> cache,
+        std::shared_ptr<std::atomic<bool>> cancelFlag)
         : m_cacheKey(cacheKey)
+        , m_diskCacheDir(diskCacheDir)
         , m_parsed(parsed)
         , m_requestedSize(requestedSize)
         , m_cache(std::move(cache))
+        , m_cancelFlag(std::move(cancelFlag))
     {
     }
 
@@ -142,28 +384,44 @@ public:
         }
     }
 
-    void start(QNetworkAccessManager *nam)
+    void attachNetworkManager(QNetworkAccessManager *nam)
     {
-        if (m_cancelled) {
+        m_nam = nam;
+    }
+
+public slots:
+    void startNetwork()
+    {
+        if (isCancelled()) {
             deleteLater();
             return;
         }
-        if (!nam) {
+        if (!m_nam) {
             emit completed(QImage(), QStringLiteral("Network manager unavailable"));
             deleteLater();
             return;
         }
-        m_nam = nam;
         sendRequest(false);
     }
 
-public slots:
     void cancel()
+    {
+        m_cancelled = true;
+        if (m_cancelFlag) {
+            m_cancelFlag->store(true, std::memory_order_release);
+        }
+        if (m_reply) {
+            m_reply->abort();
+        }
+    }
+
+    void discard()
     {
         m_cancelled = true;
         if (m_reply) {
             m_reply->abort();
         }
+        deleteLater();
     }
 
 signals:
@@ -179,7 +437,7 @@ private slots:
             return;
         }
 
-        if (m_cancelled) {
+        if (isCancelled()) {
             reply->deleteLater();
             deleteLater();
             return;
@@ -210,35 +468,35 @@ private slots:
             return;
         }
 
-        const QByteArray data = reply->readAll();
+        QByteArray data = reply->readAll();
         reply->deleteLater();
 
-        QImage decoded;
-        if (!decoded.loadFromData(data) || decoded.isNull()) {
-            emit completed(QImage(), QStringLiteral("Failed to decode poster image"));
-            deleteLater();
-            return;
-        }
+        auto *decodeTask = new PosterDecodeTask(
+            m_cacheKey,
+            m_diskCacheDir,
+            std::move(data),
+            m_requestedSize,
+            m_cache,
+            m_cancelFlag
+        );
+        connect(decodeTask, &PosterDecodeTask::decoded, this, &PosterFetchJob::onDecoded, Qt::QueuedConnection);
+        QThreadPool::globalInstance()->start(decodeTask);
+    }
 
-        if (decoded.width() > kMaxPosterDimension || decoded.height() > kMaxPosterDimension) {
-            decoded = decoded.scaled(
-                kMaxPosterDimension,
-                kMaxPosterDimension,
-                Qt::KeepAspectRatio,
-                Qt::SmoothTransformation
-            );
+    void onDecoded(const QImage &image, const QString &error)
+    {
+        if (!isCancelled()) {
+            emit completed(image, error);
         }
-
-        if (m_cache) {
-            QMutexLocker locker(&m_cache->mutex);
-            m_cache->entries.insert(m_cacheKey, new QImage(decoded), 1);
-        }
-
-        emit completed(scaleIfRequested(decoded, m_requestedSize), QString());
         deleteLater();
     }
 
 private:
+    bool isCancelled() const
+    {
+        return m_cancelled || (m_cancelFlag && m_cancelFlag->load(std::memory_order_acquire));
+    }
+
     void sendRequest(bool useFallbackOriginReferer)
     {
         const QUrl url(m_parsed.cleanUrl);
@@ -272,9 +530,11 @@ private:
     }
 
     QString m_cacheKey;
+    QString m_diskCacheDir;
     ParsedPosterUrl m_parsed;
     QSize m_requestedSize;
     std::shared_ptr<PosterCache> m_cache;
+    std::shared_ptr<std::atomic<bool>> m_cancelFlag;
     QPointer<QNetworkAccessManager> m_nam;
     QPointer<QNetworkReply> m_reply;
     bool m_cancelled = false;
@@ -288,17 +548,22 @@ class PosterNetworkWorker : public QObject
 public:
     explicit PosterNetworkWorker(QObject *parent = nullptr)
         : QObject(parent)
-        , m_nam(new QNetworkAccessManager(this))
     {
     }
 
-    Q_INVOKABLE void startJob(PosterFetchJob *job)
+    Q_INVOKABLE void registerJob(PosterFetchJob *job, bool startImmediately)
     {
         if (!job) {
             return;
         }
+        if (!m_nam) {
+            m_nam = new QNetworkAccessManager(this);
+        }
         job->setParent(this);
-        job->start(m_nam);
+        job->attachNetworkManager(m_nam);
+        if (startImmediately) {
+            job->startNetwork();
+        }
     }
 
 private:
@@ -338,7 +603,19 @@ class PosterImageResponse : public QQuickImageResponse
     Q_OBJECT
 
 public:
-    PosterImageResponse() = default;
+    PosterImageResponse()
+        : m_cancelFlag(std::make_shared<std::atomic<bool>>(false))
+    {
+    }
+
+    ~PosterImageResponse() override
+    {
+        if (m_cancelFlag) {
+            m_cancelFlag->store(true, std::memory_order_release);
+        }
+    }
+
+    std::shared_ptr<std::atomic<bool>> cancelFlag() const { return m_cancelFlag; }
 
     QQuickTextureFactory *textureFactory() const override
     {
@@ -354,6 +631,9 @@ public:
 
     void cancel() override
     {
+        if (m_cancelFlag) {
+            m_cancelFlag->store(true, std::memory_order_release);
+        }
         emit cancelRequested();
         complete(QImage(), QStringLiteral("Cancelled"));
     }
@@ -379,26 +659,31 @@ private:
     mutable QMutex m_mutex;
     QImage m_image;
     QString m_error;
+    std::shared_ptr<std::atomic<bool>> m_cancelFlag;
     std::atomic<bool> m_finished{false};
 };
 
 PosterImageProvider::PosterImageProvider()
     : m_cache(std::make_shared<PosterCache>(kMaxCachedPosters))
+    , m_diskCacheDir(resolveDiskCacheDir())
 {
+    m_netThread = new QThread();
+    m_netThread->setObjectName(QStringLiteral("IrisPosterNetThread"));
     m_worker = new PosterNetworkWorker();
-    if (QCoreApplication *app = QCoreApplication::instance()) {
-        if (m_worker->thread() != app->thread()) {
-            m_worker->moveToThread(app->thread());
-        }
-    }
+    m_worker->moveToThread(m_netThread);
+    QObject::connect(m_netThread, &QThread::finished, m_worker, &QObject::deleteLater);
+    m_netThread->start();
 }
 
 PosterImageProvider::~PosterImageProvider()
 {
-    if (m_worker) {
-        m_worker->deleteLater();
-        m_worker = nullptr;
+    if (m_netThread) {
+        m_netThread->quit();
+        m_netThread->wait(3000);
+        delete m_netThread;
+        m_netThread = nullptr;
     }
+    m_worker = nullptr;
 }
 
 QQuickImageResponse *PosterImageProvider::requestImageResponse(const QString &id, const QSize &requestedSize)
@@ -427,26 +712,49 @@ QQuickImageResponse *PosterImageProvider::requestImageResponse(const QString &id
         }
     }
 
-    QCoreApplication *app = QCoreApplication::instance();
-    if (!app || !m_worker) {
+    if (!m_netThread || !m_worker) {
         QTimer::singleShot(0, response, [response]() {
             response->complete(QImage(), QStringLiteral("Poster network worker unavailable"));
         });
         return response;
     }
 
-    auto *job = new PosterFetchJob(rawUrl, parsedReq, requestedSize, m_cache);
+    const auto cancelFlag = response->cancelFlag();
+    auto *job = new PosterFetchJob(rawUrl, m_diskCacheDir, parsedReq, requestedSize, m_cache, cancelFlag);
     QObject::connect(job, &PosterFetchJob::completed, response, &PosterImageResponse::complete, Qt::QueuedConnection);
     QObject::connect(response, &PosterImageResponse::cancelRequested, job, &PosterFetchJob::cancel, Qt::QueuedConnection);
-    job->moveToThread(app->thread());
+    job->moveToThread(m_netThread);
 
     QPointer<PosterNetworkWorker> worker = m_worker;
+    if (m_diskCacheDir.isEmpty()) {
+        QMetaObject::invokeMethod(
+            worker.data(),
+            [worker, job]() {
+                if (worker) {
+                    worker->registerJob(job, true);
+                } else {
+                    job->deleteLater();
+                }
+            },
+            Qt::QueuedConnection
+        );
+        return response;
+    }
+
+    auto *probeTask = new PosterDiskProbeTask(rawUrl, m_diskCacheDir, requestedSize, m_cache, cancelFlag);
+    QObject::connect(probeTask, &PosterDiskProbeTask::diskHit, response, &PosterImageResponse::complete, Qt::QueuedConnection);
+    QObject::connect(probeTask, &PosterDiskProbeTask::diskHit, job, &PosterFetchJob::discard, Qt::QueuedConnection);
+    QObject::connect(probeTask, &PosterDiskProbeTask::cancelled, job, &PosterFetchJob::discard, Qt::QueuedConnection);
+    QObject::connect(probeTask, &PosterDiskProbeTask::diskMiss, job, &PosterFetchJob::startNetwork, Qt::QueuedConnection);
+
     QMetaObject::invokeMethod(
         worker.data(),
-        [worker, job]() {
+        [worker, job, probeTask]() {
             if (worker) {
-                worker->startJob(job);
+                worker->registerJob(job, false);
+                QThreadPool::globalInstance()->start(probeTask);
             } else {
+                delete probeTask;
                 job->deleteLater();
             }
         },

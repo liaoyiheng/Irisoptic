@@ -7,10 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -26,10 +23,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
-import coil.compose.AsyncImagePainter
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
+import coil.size.Precision
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -212,18 +209,15 @@ fun IrisPosterImage(
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val parsed = remember(url) { parsePosterUrl(url) }
-    var isLoaded by remember(parsed?.cleanUrl) { mutableStateOf(false) }
 
     Box(
         modifier = modifier.background(fallbackTone),
         contentAlignment = Alignment.Center,
     ) {
-        if (!isLoaded) {
-            PosterFallbackSurface(
-                fallbackTone = fallbackTone,
-                fallbackTitle = fallbackTitle,
-            )
-        }
+        PosterFallbackSurface(
+            fallbackTone = fallbackTone,
+            fallbackTitle = fallbackTitle,
+        )
 
         if (parsed != null) {
             val context = LocalContext.current
@@ -231,6 +225,7 @@ fun IrisPosterImage(
             val request = remember(context, parsed) {
                 ImageRequest.Builder(context)
                     .data(parsed.cleanUrl)
+                    .precision(Precision.INEXACT)
                     .crossfade(true)
                     .apply {
                         parsed.explicitReferer?.let { setHeader("Referer", it) }
@@ -245,10 +240,7 @@ fun IrisPosterImage(
                 contentDescription = contentDescription,
                 imageLoader = imageLoader,
                 contentScale = contentScale,
-                filterQuality = FilterQuality.High,
-                onState = { state ->
-                    isLoaded = state is AsyncImagePainter.State.Success
-                },
+                filterQuality = FilterQuality.Medium,
                 modifier = Modifier.fillMaxSize(),
             )
         }

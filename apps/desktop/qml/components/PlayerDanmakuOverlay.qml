@@ -18,11 +18,15 @@ Item {
     readonly property int bottomSafeMargin: 96
 
     property var sortedItems: []
-    property double renderPosMs: 0
     property double lastSyncPosMs: 0
+    property int seekEpoch: 0
 
     visible: enabled && sortedItems.length > 0
     clip: true
+
+    function currentPosMs() {
+        return Math.max(0, Math.round(positionSec * 1000))
+    }
 
     function parseColor(raw) {
         var c = raw.color
@@ -71,6 +75,7 @@ Item {
         }
         list.sort(function(a, b) { return a.timeMs - b.timeMs })
         sortedItems = list
+        seekEpoch += 1
         refreshWindow()
     }
 
@@ -105,7 +110,7 @@ Item {
             clearSlots()
             return
         }
-        var posMs = Math.max(0, Math.round(overlay.renderPosMs))
+        var posMs = currentPosMs()
         var startIdx = findFirstIndex(posMs - scrollDurationMs)
         var desired = [], desiredMap = {}
         for (var i = startIdx; i < sortedItems.length && desired.length < maxSlots; ++i) {
@@ -163,36 +168,54 @@ Item {
         var ms = Math.max(0, positionSec * 1000)
         var jumped = Math.abs(ms - lastSyncPosMs) > 900
         lastSyncPosMs = ms
-        renderPosMs = ms
-        if (jumped) refreshWindow()
+        if (jumped) {
+            seekEpoch += 1
+            refreshWindow()
+        }
     }
 
     ListModel { id: slotModel }
 
     Timer {
-        interval: 120
+        interval: 150
         repeat: true
         running: overlay.visible && overlay.playing
         onTriggered: overlay.refreshWindow()
     }
 
-    FrameAnimation {
-        running: overlay.visible && overlay.playing
-        onTriggered: {
-            var nextMs = overlay.renderPosMs + frameTime * 1000
-            if (Math.abs(nextMs - overlay.lastSyncPosMs) <= 600) overlay.renderPosMs = nextMs
-        }
-    }
-
     Repeater {
         model: slotModel
         delegate: Text {
+            id: dmItem
             required property bool dmActive
+            required property int itemId
             required property string dmText
             required property string dmColor
             required property string dmMode
             required property int dmLane
             required property double dmTimeMs
+
+            readonly property int syncEpoch: overlay.seekEpoch
+
+            function syncMotion() {
+                scrollAnim.stop()
+                if (!dmActive || overlay.width <= 0) return
+                if (dmMode !== "scroll") {
+                    x = (overlay.width - implicitWidth) / 2
+                    return
+                }
+                var elapsed = Math.max(0, overlay.currentPosMs() - dmTimeMs)
+                var progress = Math.max(0, Math.min(1, elapsed / overlay.scrollDurationMs))
+                var startX = overlay.width - (overlay.width + implicitWidth) * progress
+                var remaining = Math.max(80, Math.round(overlay.scrollDurationMs * (1 - progress)))
+                x = startX
+                scrollAnim.from = startX
+                scrollAnim.to = -implicitWidth
+                scrollAnim.duration = remaining
+                if (overlay.playing) {
+                    scrollAnim.start()
+                }
+            }
 
             visible: dmActive
             text: dmText
@@ -202,12 +225,37 @@ Item {
             style: Text.Outline
             styleColor: "#D9000000"
             opacity: 0.92
-            x: dmMode === "scroll"
-                ? (overlay.width - (overlay.width + implicitWidth) * Math.max(0, Math.min(1, (overlay.renderPosMs - dmTimeMs) / overlay.scrollDurationMs)))
-                : ((overlay.width - implicitWidth) / 2)
             y: dmMode === "bottom"
                 ? Math.max(overlay.topSafeMargin, overlay.height - overlay.bottomSafeMargin - (dmLane + 1) * overlay.laneHeight)
                 : (overlay.topSafeMargin + dmLane * overlay.laneHeight)
+
+            NumberAnimation {
+                id: scrollAnim
+                target: dmItem
+                property: "x"
+                easing.type: Easing.Linear
+            }
+
+            onDmActiveChanged: syncMotion()
+            onItemIdChanged: syncMotion()
+            onSyncEpochChanged: syncMotion()
+            onImplicitWidthChanged: if (dmActive) syncMotion()
+
+            Connections {
+                target: overlay
+                function onPlayingChanged() {
+                    if (!dmItem.dmActive || dmItem.dmMode !== "scroll") return
+                    if (overlay.playing) {
+                        if (scrollAnim.paused) scrollAnim.resume()
+                        else dmItem.syncMotion()
+                    } else if (scrollAnim.running) {
+                        scrollAnim.pause()
+                    }
+                }
+                function onWidthChanged() {
+                    if (dmItem.dmActive) dmItem.syncMotion()
+                }
+            }
         }
     }
 }

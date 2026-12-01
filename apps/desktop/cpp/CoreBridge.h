@@ -3,8 +3,8 @@
 #include <QList>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QString>
-#include <QThread>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 struct BridgeHandle;
 class HeadlessSniffer;
@@ -98,6 +99,7 @@ public:
     Q_INVOKABLE void cancelSniff();
 
     Q_INVOKABLE QVariantList listFavorites(int limit = 100);
+    Q_INVOKABLE bool isItemFavorited(const QString &siteKey, const QString &itemId) const;
     Q_INVOKABLE bool toggleFavorite(const QVariantMap &item);
     Q_INVOKABLE QVariantList listWatchHistory(int limit = 100);
     Q_INVOKABLE bool saveWatchHistory(const QVariantMap &rec);
@@ -150,6 +152,8 @@ private:
     bool applySitesResponse(const QString &jsonText);
     void setLastError(const QString &error);
     void refreshActiveSites();
+    void refreshFavoritesCache();
+    static QString favoriteLookupKey(const QString &siteKey, const QString &itemId);
 
     BridgeHandle *m_handle = nullptr;
     HeadlessSniffer *m_sniffer = nullptr;
@@ -162,5 +166,6 @@ private:
     QString m_homeRecommendMode = QStringLiteral("douban");
     std::atomic<uint64_t> m_searchGen{0};
     QTimer m_smtcPollTimer;
-    QList<QPointer<QThread>> m_workerThreads;
+    std::shared_ptr<std::atomic<int>> m_inFlightTasks = std::make_shared<std::atomic<int>>(0);
+    QSet<QString> m_favoriteKeys;
 };

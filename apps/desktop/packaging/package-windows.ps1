@@ -15,19 +15,31 @@ $ErrorActionPreference = 'Stop'
 function Resolve-QtPrefixPath {
     param([string]$ExplicitPrefix)
 
-    $candidates = New-Object System.Collections.Generic.List[string]
-    if ($ExplicitPrefix) { $candidates.Add($ExplicitPrefix) }
-    if ($env:Qt6_DIR) { $candidates.Add($env:Qt6_DIR) }
-    if ($env:QT_PREFIX) { $candidates.Add($env:QT_PREFIX) }
-    $candidates.Add('D:\Dev\SDKs\Qt\6.8.3\msvc2022_64')
+    $rawCandidates = @(
+        $ExplicitPrefix,
+        $env:IRIS_QT_PREFIX,
+        $env:QT_ROOT_DIR,
+        $env:Qt6_DIR,
+        $env:QT_PREFIX,
+        'D:\Dev\SDKs\Qt\6.8.3\msvc2022_64'
+    )
+    $checked = New-Object System.Collections.Generic.List[string]
 
-    foreach ($cand in $candidates) {
+    foreach ($raw in $rawCandidates) {
+        if (-not $raw) {
+            continue
+        }
+        $cand = $raw.Trim().TrimEnd('\', '/')
+        if ($cand -match '^(.*)[\\/]+lib[\\/]+cmake[\\/]+Qt6$') {
+            $cand = $Matches[1]
+        }
+        $checked.Add($cand)
         if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'bin\windeployqt.exe') -PathType Leaf)) {
             return (Resolve-Path -LiteralPath $cand).Path
         }
     }
 
-    throw "windeployqt.exe not found. Checked Qt prefixes: $($candidates -join ', ')"
+    throw "windeployqt.exe not found. Checked Qt prefixes: $($checked -join ', ')"
 }
 
 function Resolve-FirstExistingFile {
@@ -46,14 +58,26 @@ function Resolve-FirstExistingFile {
 }
 
 function Find-MsvcCrtDir {
-    $vsRoots = @(
+    $vsRoots = New-Object System.Collections.Generic.List[string]
+    $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+        $detected = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        foreach ($path in @($detected)) {
+            if ($path) {
+                $vsRoots.Add($path.Trim())
+            }
+        }
+    }
+    foreach ($fallback in @(
         'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools',
         'C:\Program Files\Microsoft Visual Studio\2022\Enterprise',
         'C:\Program Files\Microsoft Visual Studio\2022\Professional',
         'C:\Program Files\Microsoft Visual Studio\2022\Community'
-    )
+    )) {
+        $vsRoots.Add($fallback)
+    }
 
-    foreach ($root in $vsRoots) {
+    foreach ($root in ($vsRoots | Select-Object -Unique)) {
         $redistBase = Join-Path $root 'VC\Redist\MSVC'
         if (-not (Test-Path -LiteralPath $redistBase -PathType Container)) {
             continue

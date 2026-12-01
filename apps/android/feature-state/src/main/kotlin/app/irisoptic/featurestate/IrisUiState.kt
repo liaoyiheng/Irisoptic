@@ -2,8 +2,10 @@ package app.irisoptic.featurestate
 
 import uniffi.iris_ffi.FfiConfigCandidate
 import uniffi.iris_ffi.FfiConfigRecord
+import uniffi.iris_ffi.FfiDanmakuItem
 import uniffi.iris_ffi.FfiFavoriteRecord
 import uniffi.iris_ffi.FfiFilterGroup
+import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiMediaCard
 import uniffi.iris_ffi.FfiMediaDetail
 import uniffi.iris_ffi.FfiPlayLine
@@ -98,12 +100,21 @@ data class IrisUiState(
     val detailIsFavorite: Boolean = false,
     val isLoadingDetail: Boolean = false,
     val detailError: String? = null,
+    val detailLineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
+    val isProbingDetailLines: Boolean = false,
+    val detailPreferredLineIndex: Int = 0,
     val isResolvingEpisode: Boolean = false,
     val activePlayback: PlaybackLaunchSpec? = null,
     val activePlayerLines: List<FfiPlayLine> = emptyList(),
     val activePlayerLineIndex: Int = 0,
     val activePlayerEpisodeName: String = "",
+    val activePlayerLineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
     val playerSwitchNotice: String? = null,
+
+    // Direct danmaku
+    val danmakuEnabled: Boolean = true,
+    val activeDanmakuItems: List<FfiDanmakuItem> = emptyList(),
+    val isLoadingDanmaku: Boolean = false,
 ) {
     val activeConfig: FfiConfigRecord?
         get() = configs.firstOrNull { it.active } ?: configs.firstOrNull()
@@ -138,6 +149,15 @@ data class IrisUiState(
     val canFilter: Boolean
         get() = currentCategoryFilters.isNotEmpty()
 
+    val activeDanmakuCount: Int
+        get() = activeDanmakuItems.size
+
+    fun detailProbeStatusFor(line: FfiPlayLine): FfiLineProbeStatus? =
+        detailLineProbeMap[line.key] ?: detailLineProbeMap[line.name]
+
+    fun playerProbeStatusFor(line: FfiPlayLine): FfiLineProbeStatus? =
+        activePlayerLineProbeMap[line.key] ?: activePlayerLineProbeMap[line.name]
+
     companion object {
         const val DOUBAN_CATALOG_SITE_KEY = "douban"
         const val DOUBAN_CATALOG_SITE_NAME = "豆瓣片库"
@@ -146,6 +166,13 @@ data class IrisUiState(
         const val HOME_MODE_DOUBAN = "douban"
         const val HOME_MODE_SITE = "site"
         const val HOME_MODE_OFF = "off"
+
+        const val SETTING_DANMAKU_ENABLED = "player.danmaku_enabled"
+
+        const val LINE_PROBE_STATUS_OK = "ok"
+        const val LINE_PROBE_STATUS_SLOW = "slow"
+        const val LINE_PROBE_STATUS_FAILED = "failed"
+        const val LINE_PROBE_STATUS_UNKNOWN = "unknown"
 
         const val DOUBAN_CATEGORY_ALL = "all"
         const val DOUBAN_CATEGORY_MOVIE = "movie"

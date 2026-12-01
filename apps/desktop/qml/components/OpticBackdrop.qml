@@ -16,18 +16,35 @@ Item {
 
     clip: true
 
-    onAmbientImageUrlChanged: {
-        var nextUrl = CoreBridge.posterImageUrl(String(ambientImageUrl || "").trim())
-        if (nextUrl.length === 0) return
-        var activeUrl = _useSlotA ? _slotASource : _slotBSource
-        if (nextUrl === activeUrl) return
-        if (_useSlotA) {
-            _slotBSource = nextUrl
-            _useSlotA = false
-        } else {
-            _slotASource = nextUrl
-            _useSlotA = true
+    property string _pendingAmbientUrl: ""
+
+    Timer {
+        id: ambientDebounceTimer
+        interval: 150
+        repeat: false
+        onTriggered: {
+            var nextUrl = CoreBridge.posterImageUrl(backdropRoot._pendingAmbientUrl)
+            if (nextUrl.length === 0) return
+            var activeUrl = backdropRoot._useSlotA ? backdropRoot._slotASource : backdropRoot._slotBSource
+            if (nextUrl === activeUrl) return
+            if (backdropRoot._useSlotA) {
+                backdropRoot._slotBSource = nextUrl
+                backdropRoot._useSlotA = false
+            } else {
+                backdropRoot._slotASource = nextUrl
+                backdropRoot._useSlotA = true
+            }
         }
+    }
+
+    onAmbientImageUrlChanged: {
+        var trimmed = String(ambientImageUrl || "").trim()
+        _pendingAmbientUrl = trimmed
+        if (trimmed.length === 0) {
+            ambientDebounceTimer.stop()
+            return
+        }
+        ambientDebounceTimer.restart()
     }
 
     // Base Cinema Atelier optical lens texture
@@ -35,6 +52,8 @@ Item {
         id: baseOpticImage
         anchors.fill: parent
         source: backdropRoot._opticSource
+        sourceSize.width: 640
+        sourceSize.height: 360
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         cache: true
@@ -57,6 +76,8 @@ Item {
         id: ambientSlotA
         anchors.fill: parent
         source: backdropRoot._slotASource
+        sourceSize.width: 640
+        sourceSize.height: 360
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         cache: true
@@ -86,6 +107,8 @@ Item {
         id: ambientSlotB
         anchors.fill: parent
         source: backdropRoot._slotBSource
+        sourceSize.width: 640
+        sourceSize.height: 360
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         cache: true

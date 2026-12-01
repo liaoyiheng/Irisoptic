@@ -4,6 +4,7 @@ import android.content.Context
 import app.irisoptic.player.engine.PlaybackLifecycleState
 import app.irisoptic.player.engine.PlaybackMediaSpec
 import app.irisoptic.player.engine.PlayerEngineKind
+import app.irisoptic.player.engine.PlayerProgress
 import app.irisoptic.player.engine.PlayerSnapshot
 import app.irisoptic.player.engine.TrackOption
 import app.irisoptic.player.engine.VideoAspectMode
@@ -22,6 +23,9 @@ class MpvPlayerEngine(
     private val _snapshot = MutableStateFlow(PlayerSnapshot(engine = PlayerEngineKind.MPV))
     val snapshot: StateFlow<PlayerSnapshot> = _snapshot.asStateFlow()
 
+    private val _progress = MutableStateFlow(PlayerProgress())
+    val progress: StateFlow<PlayerProgress> = _progress.asStateFlow()
+
     private var mpvView: IrisMpvView? = null
     private var isInitialized = false
     private var pendingSpec: PlaybackMediaSpec? = null
@@ -32,7 +36,7 @@ class MpvPlayerEngine(
 
         override fun eventProperty(property: String, value: Long) {
             if (property == "cache-buffering-state") {
-                _snapshot.update { it.copy(bufferedPercent = value.toInt().coerceIn(0, 100)) }
+                _progress.update { it.updated(buffered = value.toInt().coerceIn(0, 100)) }
             }
         }
 
@@ -76,11 +80,11 @@ class MpvPlayerEngine(
             when (property) {
                 "time-pos" -> {
                     val posMs = (value * 1000.0).toLong().coerceAtLeast(0L)
-                    _snapshot.update { it.withProgress(position = posMs, duration = it.durationMs) }
+                    _progress.update { it.updated(position = posMs) }
                 }
                 "duration" -> {
                     val durMs = (value * 1000.0).toLong().coerceAtLeast(0L)
-                    _snapshot.update { it.withProgress(position = it.positionMs, duration = durMs) }
+                    _progress.update { it.updated(duration = durMs) }
                 }
                 "speed" -> {
                     _snapshot.update { it.withSpeed(value.toFloat()) }
@@ -151,9 +155,9 @@ class MpvPlayerEngine(
         val view = mpvView
         if (view == null || !isInitialized) {
             pendingSpec = spec
+            _progress.value = PlayerProgress(positionMs = spec.startPositionMs.coerceAtLeast(0L), durationMs = 0L, bufferedPercent = 0)
             _snapshot.update {
                 it.withLifecycle(PlaybackLifecycleState.BUFFERING, playing = false)
-                    .withProgress(position = spec.startPositionMs, duration = 0L, buffered = 0)
             }
             return
         }
@@ -179,7 +183,7 @@ class MpvPlayerEngine(
             val seconds = safePos / 1000.0
             mpv.command("seek", seconds.toString(), "absolute")
         }
-        _snapshot.update { it.withProgress(position = safePos, duration = it.durationMs) }
+        _progress.update { it.updated(position = safePos) }
     }
 
     fun setSpeed(speed: Float) {
@@ -211,11 +215,12 @@ class MpvPlayerEngine(
         mpv.setPropertyString("sid", mpvSid)
     }
 
-    fun currentPositionMs(): Long = _snapshot.value.positionMs
+    fun currentPositionMs(): Long = _progress.value.positionMs
 
     fun release() {
         pendingSpec = null
         detachView()
+        _progress.value = PlayerProgress()
         _snapshot.update { it.withLifecycle(PlaybackLifecycleState.IDLE, playing = false) }
     }
 
@@ -243,9 +248,9 @@ class MpvPlayerEngine(
             spec.subtitles.forEach { sub ->
                 mpv.command("sub-add", sub.url, "auto", sub.label.ifBlank { sub.language ?: "外挂字幕" })
             }
+            _progress.value = PlayerProgress(positionMs = spec.startPositionMs.coerceAtLeast(0L), durationMs = 0L, bufferedPercent = 0)
             _snapshot.update {
                 it.withLifecycle(PlaybackLifecycleState.BUFFERING, playing = false)
-                    .withProgress(position = spec.startPositionMs, duration = 0L, buffered = 0)
             }
         }
     }

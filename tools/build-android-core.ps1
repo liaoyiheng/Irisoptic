@@ -12,8 +12,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 function Resolve-AndroidNdkHome {
-    if ($env:ANDROID_NDK_HOME -and (Test-Path -LiteralPath $env:ANDROID_NDK_HOME -PathType Container)) {
-        return $env:ANDROID_NDK_HOME
+    foreach ($envNdk in @($env:ANDROID_NDK_HOME, $env:ANDROID_NDK_LATEST_HOME, $env:ANDROID_NDK_ROOT)) {
+        if ($envNdk -and (Test-Path -LiteralPath $envNdk -PathType Container)) {
+            return $envNdk
+        }
     }
 
     $ndkRoots = @()
@@ -110,6 +112,8 @@ try {
     $bindgenArgs = @(
         'run',
         '-p', 'iris-ffi',
+        '--no-default-features',
+        '--features', 'bindgen-cli',
         '--bin', 'uniffi-bindgen',
         '--',
         'generate',

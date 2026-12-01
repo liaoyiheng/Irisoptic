@@ -63,8 +63,13 @@ pub struct IrisHttpClient {
 impl IrisHttpClient {
     /// Creates a new `IrisHttpClient` from `NetConfig`.
     pub fn new(config: NetConfig) -> Result<Self, IrisError> {
+        let timeout_ms = config.timeout_ms.max(1);
+        let connect_timeout_ms = timeout_ms.min(5_000);
         let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_millis(config.timeout_ms.max(1)))
+            .connect_timeout(Duration::from_millis(connect_timeout_ms))
+            .timeout(Duration::from_millis(timeout_ms))
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
             .user_agent(&config.user_agent);
 
         if let Some(proxy_raw) = config.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

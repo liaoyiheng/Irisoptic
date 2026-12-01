@@ -158,8 +158,31 @@ data class PlayerSnapshot(
     }
 }
 
+data class PlayerProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val bufferedPercent: Int = 0,
+) {
+    fun updated(
+        position: Long = positionMs,
+        duration: Long = durationMs,
+        buffered: Int = bufferedPercent,
+    ): PlayerProgress {
+        val safeDuration = duration.coerceAtLeast(0L)
+        val safePosition = position.coerceAtLeast(0L).let { pos ->
+            if (safeDuration > 0L) pos.coerceAtMost(safeDuration) else pos
+        }
+        return copy(
+            positionMs = safePosition,
+            durationMs = safeDuration,
+            bufferedPercent = buffered.coerceIn(0, 100),
+        )
+    }
+}
+
 interface IrisPlayerController {
     val snapshot: StateFlow<PlayerSnapshot>
+    val progress: StateFlow<PlayerProgress>
 
     fun load(spec: PlaybackMediaSpec)
 

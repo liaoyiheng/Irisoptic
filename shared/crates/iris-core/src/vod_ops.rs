@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iris_model::{
     EpisodeItem, IrisError, MediaDetail, MediaKey, MediaPage, ParseEntry, PlayLine, ResolveOutcome,
     SiteDescriptor, SiteHomeData, SiteSearchStatus,
 };
+use iris_net::HttpFetcher;
 use iris_parse::{match_episode_across_lines, normalize_episode_name};
 use iris_source::SourceAdapter;
 use tokio::sync::Semaphore;
@@ -16,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 mod play_parser;
 
 use crate::IrisCore;
+use crate::plugin_ops::{PluginHostState, build_source_adapter_with_deps};
 
 const SEARCH_MAX_CONCURRENCY: usize = 8;
 const SEARCH_SITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -166,31 +168,20 @@ impl IrisCore {
         let mut join_set = JoinSet::new();
 
         for (idx, site) in sites.into_iter().enumerate() {
-            let adapter = match self
-                .build_source_adapter(
-                    record.id.clone(),
-                    site.clone(),
-                    spider_spec.as_deref(),
-                    cancel.clone(),
-                )
-                .await
-            {
-                Ok(adapter) => adapter,
-                Err(err) => {
-                    let status = map_adapter_init_error(err);
-                    on_site_done(site.clone(), status.clone());
-                    results[idx] = Some((site, status));
-                    continue;
-                }
-            };
-
             let kw = trimmed.to_string();
             let token = cancel.clone();
             let sem = semaphore.clone();
+            let fetcher = Arc::clone(&self.fetcher);
+            let plugin_hosts = Arc::clone(&self.plugin_hosts);
+            let config_id = record.id.clone();
+            let spider = spider_spec.clone();
             join_set.spawn(run_site_search_task(
                 idx,
+                config_id,
                 site,
-                adapter,
+                spider,
+                fetcher,
+                plugin_hosts,
                 kw,
                 sem,
                 token,
@@ -386,10 +377,14 @@ fn map_adapter_init_error(err: IrisError) -> SiteSearchStatus {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_site_search_task(
     idx: usize,
+    config_id: String,
     site: SiteDescriptor,
-    adapter: Arc<dyn SourceAdapter>,
+    spider_spec: Option<String>,
+    fetcher: Arc<dyn HttpFetcher>,
+    plugin_hosts: Arc<Mutex<PluginHostState>>,
     keyword: String,
     semaphore: Arc<Semaphore>,
     cancel: CancellationToken,
@@ -409,16 +404,30 @@ async fn run_site_search_task(
     };
 
     let site_cancel = cancel.child_token();
-    let status = match tokio::time::timeout(
-        site_timeout,
-        adapter.search(&keyword, 1, site_cancel.clone()),
-    )
+    let status = match tokio::time::timeout(site_timeout, async {
+        let adapter = match build_source_adapter_with_deps(
+            fetcher,
+            plugin_hosts,
+            config_id,
+            site.clone(),
+            spider_spec,
+            site_cancel.clone(),
+        )
+        .await
+        {
+            Ok(adapter) => adapter,
+            Err(err) => return map_adapter_init_error(err),
+        };
+        match adapter.search(&keyword, 1, site_cancel.clone()).await {
+            Ok(page) if page.items.is_empty() => SiteSearchStatus::Empty,
+            Ok(page) => SiteSearchStatus::Results(page),
+            Err(IrisError::Cancelled) => SiteSearchStatus::Cancelled,
+            Err(err) => SiteSearchStatus::Failed(err.to_string()),
+        }
+    })
     .await
     {
-        Ok(Ok(page)) if page.items.is_empty() => SiteSearchStatus::Empty,
-        Ok(Ok(page)) => SiteSearchStatus::Results(page),
-        Ok(Err(IrisError::Cancelled)) => SiteSearchStatus::Cancelled,
-        Ok(Err(err)) => SiteSearchStatus::Failed(err.to_string()),
+        Ok(status) => status,
         Err(_) => {
             site_cancel.cancel();
             let label = if site_timeout.as_secs() > 0 {
@@ -489,6 +498,125 @@ mod tests {
         assert_eq!(
             page.items[0].poster_url.as_deref(),
             Some("https://img2.doubanio.com/view/photo/l/public/p480747492.jpg")
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_search_does_not_block_fast_site_behind_slow_adapter_init() {
+        use std::time::Duration;
+
+        use iris_model::{
+            ConfigCandidate, ConfigDocumentKind, HeaderEntry, IrisError, SiteDescriptor,
+            SiteSearchStatus, SourceProtocol,
+        };
+        use iris_net::{BoxFuture, HttpFetcher};
+        use tokio_util::sync::CancellationToken;
+
+        struct SlowJsFastCmsFetcher;
+
+        impl HttpFetcher for SlowJsFastCmsFetcher {
+            fn get_text<'a>(
+                &'a self,
+                url: &'a str,
+                _headers: &'a [HeaderEntry],
+                cancel: CancellationToken,
+            ) -> BoxFuture<'a, Result<String, IrisError>> {
+                Box::pin(async move {
+                    if url.contains("slow.js") {
+                        tokio::select! {
+                            _ = cancel.cancelled() => return Err(IrisError::Cancelled),
+                            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                        }
+                        return Ok(
+                            r#"function search(wd) { return JSON.stringify({ list: [] }); }"#
+                                .to_string(),
+                        );
+                    }
+                    if url.contains("fast-cms.example.invalid") {
+                        return Ok(
+                            r#"{"list":[{"vod_id":"fast-1","vod_name":"极速命中"}]}"#.to_string(),
+                        );
+                    }
+                    Err(IrisError::Network(format!("unexpected url: {url}")))
+                })
+            }
+        }
+
+        let store = Arc::new(IrisStore::open_in_memory().expect("open store"));
+        let core = IrisCore::with_dependencies(
+            store,
+            Arc::new(SlowJsFastCmsFetcher),
+            TestPlatform::desktop(),
+            Arc::new(MemorySecureStore::default()),
+        );
+        let slow_site = SiteDescriptor {
+            key: "slow_js".to_string(),
+            name: "Slow JS".to_string(),
+            raw_type: 3,
+            protocol: SourceProtocol::SpiderJs,
+            api: "https://cdn.example.invalid/slow.js".to_string(),
+            play_url: None,
+            ext: None,
+            searchable: true,
+            quick_search: true,
+            filterable: false,
+            changeable: true,
+            enabled: true,
+            support_reason: None,
+        };
+        let fast_site = SiteDescriptor {
+            key: "fast_cms".to_string(),
+            name: "Fast CMS".to_string(),
+            raw_type: 1,
+            protocol: SourceProtocol::CmsJson,
+            api: "https://fast-cms.example.invalid/api.php/provide/vod".to_string(),
+            play_url: None,
+            ext: None,
+            searchable: true,
+            quick_search: true,
+            filterable: false,
+            changeable: true,
+            enabled: true,
+            support_reason: None,
+        };
+        let candidate = ConfigCandidate {
+            source_url: "https://cfg.example.invalid/mixed.json".to_string(),
+            kind: ConfigDocumentKind::TvboxConfig,
+            repos: Vec::new(),
+            sites: vec![slow_site, fast_site],
+            parses: Vec::new(),
+            lives: Vec::new(),
+            spider: None,
+            wallpaper: None,
+            warnings: Vec::new(),
+        };
+        core.activate_config(
+            "cfg-mixed".to_string(),
+            "Mixed".to_string(),
+            candidate,
+            1_000,
+        )
+        .expect("activate mixed config");
+
+        let mut arrival_order = Vec::new();
+        let results = core
+            .search_active_sites_streaming_with_options(
+                "极速",
+                2_000,
+                4,
+                Duration::from_secs(5),
+                |site, status| {
+                    arrival_order.push((site.key, matches!(status, SiteSearchStatus::Results(_))));
+                },
+            )
+            .await
+            .expect("streaming search");
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            arrival_order.first().map(|(k, ok)| (k.as_str(), *ok)),
+            Some(("fast_cms", true)),
+            "fast CMS site should finish before slow JS spider adapter init"
         );
     }
 }

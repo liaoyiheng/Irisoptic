@@ -167,6 +167,7 @@ pub extern "C" fn iris_bridge_create(db_path_utf8: *const c_char) -> *mut Bridge
 }
 
 #[unsafe(no_mangle)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn iris_bridge_destroy(handle: *mut BridgeHandle) {
     if handle.is_null() {
         return;
@@ -348,6 +349,7 @@ pub extern "C" fn iris_bridge_demo_resolve_play_json(
 }
 
 #[unsafe(no_mangle)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn iris_bridge_free_string(ptr: *mut c_char) {
     if ptr.is_null() {
         return;

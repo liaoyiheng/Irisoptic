@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -21,6 +22,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.irisoptic.player.engine.PlaybackLifecycleState
 import app.irisoptic.player.engine.PlaybackMediaSpec
 import app.irisoptic.player.engine.PlayerEngineKind
+import app.irisoptic.player.engine.PlayerProgress
 import app.irisoptic.player.engine.PlayerSnapshot
 import app.irisoptic.player.engine.SubtitleSpec
 import app.irisoptic.player.engine.TrackOption
@@ -42,7 +44,7 @@ import kotlinx.coroutines.launch
 @OptIn(UnstableApi::class)
 class ExoPlayerEngine(
     private val context: Context,
-    preferSoftwareDecoder: Boolean = true,
+    preferSoftwareDecoder: Boolean = false,
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -51,10 +53,16 @@ class ExoPlayerEngine(
     private val _snapshot = MutableStateFlow(PlayerSnapshot(engine = PlayerEngineKind.EXO))
     val snapshot: StateFlow<PlayerSnapshot> = _snapshot.asStateFlow()
 
+    private val _progress = MutableStateFlow(PlayerProgress())
+    val progress: StateFlow<PlayerProgress> = _progress.asStateFlow()
+
     private var preferSoftware: Boolean = preferSoftwareDecoder
     private var currentPlayer: ExoPlayer? = null
     private var currentSpec: PlaybackMediaSpec? = null
     private var progressJob: Job? = null
+
+    @Volatile
+    private var activeHeaders: Pair<String?, Map<String, String>> = null to emptyMap()
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -104,28 +112,34 @@ class ExoPlayerEngine(
     }
 
     val player: ExoPlayer
-        get() = ensurePlayer(currentSpec)
+        get() = ensurePlayer()
 
     fun setPreferSoftwareDecoder(prefer: Boolean) {
         if (preferSoftware == prefer) return
         preferSoftware = prefer
-        val spec = currentSpec ?: return
+        val spec = currentSpec ?: run {
+            if (currentPlayer != null) {
+                rebuildPlayer()
+            }
+            return
+        }
         val resumePos = currentPlayer?.currentPosition?.coerceAtLeast(0L) ?: spec.startPositionMs
+        rebuildPlayer()
         load(spec.copy(startPositionMs = resumePos))
     }
 
     fun load(spec: PlaybackMediaSpec) {
         currentSpec = spec
-        rebuildPlayer(spec)
-        val exo = currentPlayer ?: return
+        activeHeaders = spec.userAgent() to spec.nonUserAgentHeaders()
+        val exo = ensurePlayer()
         val mediaItem = buildMediaItem(spec)
         exo.setMediaItem(mediaItem, spec.startPositionMs.coerceAtLeast(0L))
         exo.setPlaybackSpeed(_snapshot.value.speed)
         exo.prepare()
         exo.playWhenReady = true
+        _progress.value = PlayerProgress(positionMs = spec.startPositionMs.coerceAtLeast(0L), durationMs = 0L, bufferedPercent = 0)
         _snapshot.update { current ->
             current.withLifecycle(PlaybackLifecycleState.BUFFERING, playing = false)
-                .withProgress(position = spec.startPositionMs, duration = 0L, buffered = 0)
         }
         startProgressLoop()
     }
@@ -146,7 +160,7 @@ class ExoPlayerEngine(
     fun seekTo(positionMs: Long) {
         val safePos = positionMs.coerceAtLeast(0L)
         currentPlayer?.seekTo(safePos)
-        _snapshot.update { it.withProgress(position = safePos, duration = it.durationMs) }
+        _progress.update { it.updated(position = safePos) }
     }
 
     fun setSpeed(speed: Float) {
@@ -182,7 +196,7 @@ class ExoPlayerEngine(
     }
 
     fun currentPositionMs(): Long = currentPlayer?.currentPosition?.coerceAtLeast(0L)
-        ?: _snapshot.value.positionMs
+        ?: _progress.value.positionMs
 
     fun release() {
         progressJob?.cancel()
@@ -195,19 +209,20 @@ class ExoPlayerEngine(
         progressJob?.cancel()
         progressJob = null
         releaseCurrentPlayer()
+        _progress.value = PlayerProgress()
         _snapshot.update { it.withLifecycle(PlaybackLifecycleState.IDLE, playing = false) }
     }
 
-    private fun ensurePlayer(spec: PlaybackMediaSpec?): ExoPlayer {
-        return currentPlayer ?: createPlayer(spec).also { currentPlayer = it }
+    private fun ensurePlayer(): ExoPlayer {
+        return currentPlayer ?: createPlayer().also { currentPlayer = it }
     }
 
-    private fun rebuildPlayer(spec: PlaybackMediaSpec) {
+    private fun rebuildPlayer() {
         releaseCurrentPlayer()
-        currentPlayer = createPlayer(spec)
+        currentPlayer = createPlayer()
     }
 
-    private fun createPlayer(spec: PlaybackMediaSpec?): ExoPlayer {
+    private fun createPlayer(): ExoPlayer {
         val extensionMode = if (preferSoftware) {
             DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
         } else {
@@ -216,20 +231,22 @@ class ExoPlayerEngine(
         val renderersFactory = DefaultRenderersFactory(appContext)
             .setExtensionRendererMode(extensionMode)
 
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(DEFAULT_TIMEOUT_MS)
-            .setReadTimeoutMs(DEFAULT_TIMEOUT_MS)
-
-        if (spec != null) {
-            spec.userAgent()?.let { httpFactory.setUserAgent(it) }
-            val extraHeaders = spec.nonUserAgentHeaders()
-            if (extraHeaders.isNotEmpty()) {
-                httpFactory.setDefaultRequestProperties(extraHeaders)
-            }
+        val dynamicHttpFactory = DataSource.Factory {
+            val (ua, extraHeaders) = activeHeaders
+            DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(DEFAULT_TIMEOUT_MS)
+                .setReadTimeoutMs(DEFAULT_TIMEOUT_MS)
+                .apply {
+                    ua?.let { setUserAgent(it) }
+                    if (extraHeaders.isNotEmpty()) {
+                        setDefaultRequestProperties(extraHeaders)
+                    }
+                }
+                .createDataSource()
         }
 
-        val filteredHttpFactory = IrisM3u8FilterDataSource.Factory(httpFactory)
+        val filteredHttpFactory = IrisM3u8FilterDataSource.Factory(dynamicHttpFactory)
         val dataSourceFactory = DefaultDataSource.Factory(appContext, filteredHttpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
@@ -369,7 +386,7 @@ class ExoPlayerEngine(
         val position = exo.currentPosition.coerceAtLeast(0L)
         val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         val buffered = exo.bufferedPercentage.coerceIn(0, 100)
-        _snapshot.update { it.withProgress(position = position, duration = duration, buffered = buffered) }
+        _progress.update { it.updated(position = position, duration = duration, buffered = buffered) }
     }
 
     companion object {

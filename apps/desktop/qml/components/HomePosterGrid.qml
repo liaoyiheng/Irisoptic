@@ -114,6 +114,7 @@ ColumnLayout {
                     Image {
                         id: posterImg
                         anchors.fill: parent; visible: modelData.posterUrl.length > 0; source: CoreBridge.posterImageUrl(modelData.posterUrl)
+                        sourceSize.width: 360; sourceSize.height: 540
                         fillMode: Image.PreserveAspectCrop; asynchronous: true; cache: true
                         smooth: true; mipmap: true
                         scale: posterHover.hovered ? 1.04 : 1.0

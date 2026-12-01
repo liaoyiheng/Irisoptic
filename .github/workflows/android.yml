@@ -34,11 +34,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Setup JDK 21
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 17
 
       - name: Install Rust toolchain with Android targets
         uses: dtolnay/rust-toolchain@stable
@@ -54,17 +54,43 @@ jobs:
       - name: Verify Android NDK
         shell: pwsh
         run: |
-          $ndk = $env:ANDROID_NDK_HOME
-          if (-not $ndk -or -not (Test-Path -LiteralPath $ndk -PathType Container)) {
-            $ndkRoot = Join-Path $env:ANDROID_HOME 'ndk'
+          $ErrorActionPreference = 'Stop'
+          $ndk = @($env:ANDROID_NDK_HOME, $env:ANDROID_NDK_LATEST_HOME, $env:ANDROID_NDK_ROOT) |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } |
+            Select-Object -First 1
+
+          $sdkRoot = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT) |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } |
+            Select-Object -First 1
+
+          if (-not $ndk -and $sdkRoot) {
+            $ndkRoot = Join-Path $sdkRoot 'ndk'
             if (Test-Path -LiteralPath $ndkRoot -PathType Container) {
               $ndk = (Get-ChildItem -LiteralPath $ndkRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
             }
           }
-          if (-not $ndk -or -not (Test-Path -LiteralPath $ndk -PathType Container)) {
-            $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
-            & $sdkmanager 'ndk;27.2.12479018'
-            $ndk = Join-Path $env:ANDROID_HOME 'ndk\27.2.12479018'
+
+          if (-not $ndk) {
+            if (-not $sdkRoot) {
+              throw 'Neither ANDROID_HOME nor ANDROID_SDK_ROOT is set on runner.'
+            }
+            $sdkmanager = @(
+              (Join-Path $sdkRoot 'cmdline-tools\latest\bin\sdkmanager.bat'),
+              (Get-ChildItem -LiteralPath (Join-Path $sdkRoot 'cmdline-tools') -Filter 'sdkmanager.bat' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName)
+            ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+            if (-not $sdkmanager) {
+              throw "sdkmanager.bat not found under $sdkRoot\cmdline-tools"
+            }
+            'y' * 20 | & $sdkmanager "--sdk_root=$sdkRoot" --licenses | Out-Null
+            & $sdkmanager "--sdk_root=$sdkRoot" 'ndk;27.2.12479018'
+            if ($LASTEXITCODE -ne 0) {
+              throw "sdkmanager failed to install ndk;27.2.12479018 with exit code $LASTEXITCODE"
+            }
+            $ndk = Join-Path $sdkRoot 'ndk\27.2.12479018'
+          }
+
+          if (-not (Test-Path -LiteralPath $ndk -PathType Container)) {
+            throw "Resolved Android NDK directory does not exist: $ndk"
           }
           Write-Host "Using ANDROID_NDK_HOME=$ndk"
           "ANDROID_NDK_HOME=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -73,6 +99,9 @@ jobs:
         shell: pwsh
         run: |
           & '.\tools\build-android-core.ps1' -Profile release
+          if ($LASTEXITCODE -ne 0) {
+            throw "build-android-core.ps1 failed with exit code $LASTEXITCODE"
+          }
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -81,16 +110,19 @@ jobs:
 
       - name: Run Android unit tests and assemble Mobile/TV Debug APKs
         working-directory: apps/android
-        shell: bash
+        shell: pwsh
         run: |
-          ./gradlew \
-            :feature-state:testDebugUnitTest \
-            :player:testDebugUnitTest \
-            :spider-host:testDebugUnitTest \
-            :platform:testDebugUnitTest \
-            :app:assembleMobileDebug \
-            :app:assembleTvDebug \
+          & '.\gradlew.bat' `
+            :feature-state:testDebugUnitTest `
+            :player:testDebugUnitTest `
+            :spider-host:testDebugUnitTest `
+            :platform:testDebugUnitTest `
+            :app:assembleMobileDebug `
+            :app:assembleTvDebug `
             --no-daemon
+          if ($LASTEXITCODE -ne 0) {
+            throw "Android Gradle build/tests failed with exit code $LASTEXITCODE"
+          }
 
       - name: Upload Debug APK artifacts
         uses: actions/upload-artifact@v4

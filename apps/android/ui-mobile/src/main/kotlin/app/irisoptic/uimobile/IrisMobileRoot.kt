@@ -127,9 +127,15 @@ fun IrisMobileRoot(
                     initialStartPositionMs = req.startPositionMs,
                     playbackRequestId = req.requestId,
                     lines = state.activePlayerLines,
+                    lineProbeMap = state.activePlayerLineProbeMap,
                     currentLineIndex = state.activePlayerLineIndex,
                     currentEpisodeName = state.activePlayerEpisodeName,
                     switchNotice = state.playerSwitchNotice,
+                    danmakuEnabled = state.danmakuEnabled,
+                    danmakuItems = state.activeDanmakuItems,
+                    isLoadingDanmaku = state.isLoadingDanmaku,
+                    onDanmakuEnabledChange = viewModel::setDanmakuEnabled,
+                    onReloadDanmaku = viewModel::reloadActiveDanmaku,
                     onTryAutoFallbackLine = viewModel::tryAutoFallbackNextLine,
                     onSwitchLineEpisode = viewModel::switchPlayerLineAndEpisode,
                     onClearSwitchNotice = viewModel::clearPlayerSwitchNotice,
@@ -152,6 +158,10 @@ fun IrisMobileRoot(
                     error = state.detailError,
                     isFavorite = state.detailIsFavorite,
                     isResolvingEpisode = state.isResolvingEpisode,
+                    lineProbeMap = state.detailLineProbeMap,
+                    isProbingLines = state.isProbingDetailLines,
+                    selectedLineIndex = state.detailPreferredLineIndex,
+                    onSelectLine = viewModel::selectDetailLine,
                     onBack = viewModel::closeDetail,
                     onToggleFavorite = viewModel::toggleFavorite,
                     onPlayEpisode = viewModel::playEpisode,
@@ -255,8 +265,13 @@ fun IrisMobileRoot(
 
                                 NavTab.Settings -> MobileSettingsScreen(
                                     state = state,
-                                    prefs = playbackPrefs,
-                                    onUpdatePrefs = { playbackPrefs = it },
+                                    prefs = playbackPrefs.copy(danmakuEnabled = state.danmakuEnabled),
+                                    onUpdatePrefs = { updated ->
+                                        playbackPrefs = updated
+                                        if (updated.danmakuEnabled != state.danmakuEnabled) {
+                                            viewModel.setDanmakuEnabled(updated.danmakuEnabled)
+                                        }
+                                    },
                                     onSetHomeRecommendMode = viewModel::setHomeRecommendMode,
                                     onOpenSourceSheet = { showSourceSheet = true },
                                     onRefreshCore = viewModel::refreshCoreStatus,

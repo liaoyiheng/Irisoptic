@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import uniffi.iris_ffi.FfiEpisodeItem
 import uniffi.iris_ffi.FfiFavoriteRecord
 import uniffi.iris_ffi.FfiIrisCoreInterface
+import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiMediaDetail
 import uniffi.iris_ffi.FfiMediaKey
 import uniffi.iris_ffi.FfiPlayLine
@@ -40,9 +41,16 @@ class IrisAppViewModel(
     private var catalogJob: Job? = null
     private var searchJob: Job? = null
     private var detailJob: Job? = null
+    private var lineProbeJob: Job? = null
     private var playbackJob: Job? = null
+    private var danmakuJob: Job? = null
+
+    private var userSelectedDetailLine: Boolean = false
+    private var activeDetailProbeTag: String? = null
+    private val lineProbeCache: LinkedHashMap<String, Map<String, FfiLineProbeStatus>> = LinkedHashMap()
 
     private var activePlayerDetail: FfiMediaDetail? = null
+    private var activePlayerEpisode: FfiEpisodeItem? = null
     private var activePlayerEpisodeIndex: Int = 0
     private val triedPlayerLineIndices: MutableSet<Int> = mutableSetOf()
     private var autoSwitchAttempts: Int = 0
@@ -85,7 +93,10 @@ class IrisAppViewModel(
                 val history = activeCore.listWatchHistory(8u)
                 val favorites = activeCore.listFavorites(100u)
                 val searchHistory = activeCore.listSearchHistory(12u)
-                BootstrapSnapshot(version, pong, mode, configs, sites, history, favorites, searchHistory)
+                val danmakuEnabled = runCatching {
+                    activeCore.getSetting(IrisUiState.SETTING_DANMAKU_ENABLED)
+                }.getOrNull()?.let { parseBooleanSetting(it, default = true) } ?: true
+                BootstrapSnapshot(version, pong, mode, configs, sites, history, favorites, searchHistory, danmakuEnabled)
             }.onSuccess { snap ->
                 val currentKey = _uiState.value.selectedSiteKey
                 val resolvedSiteKey = when {
@@ -108,6 +119,7 @@ class IrisAppViewModel(
                         watchHistory = snap.history,
                         favorites = snap.favorites,
                         searchHistory = snap.searchHistory,
+                        danmakuEnabled = snap.danmakuEnabled,
                         lastError = null,
                     )
                 }
@@ -466,6 +478,9 @@ class IrisAppViewModel(
     fun openDetail(siteKey: String, itemId: String) {
         val activeCore = core ?: return
         detailJob?.cancel()
+        lineProbeJob?.cancel()
+        userSelectedDetailLine = false
+        activeDetailProbeTag = null
         detailJob = viewModelScope.launch(ioDispatcher) {
             _uiState.update {
                 it.copy(
@@ -473,6 +488,9 @@ class IrisAppViewModel(
                     detail = null,
                     isLoadingDetail = true,
                     detailError = null,
+                    detailLineProbeMap = emptyMap(),
+                    isProbingDetailLines = false,
+                    detailPreferredLineIndex = 0,
                 )
             }
             runCatching {
@@ -480,13 +498,35 @@ class IrisAppViewModel(
                 val fav = activeCore.isFavorite(detail.mediaKey)
                 detail to fav
             }.onSuccess { (detail, isFav) ->
+                val probeTag = buildLineProbeCacheKey(detail)
+                activeDetailProbeTag = probeTag
+                val cachedProbe = synchronized(lineProbeCache) { lineProbeCache[probeTag] }
+                val initialPreferredIdx = if (cachedProbe != null) {
+                    selectPreferredLineIndex(detail.lines, cachedProbe, currentIndex = 0)
+                } else {
+                    0
+                }
+                val cachedSwitchNotice = if (cachedProbe != null && initialPreferredIdx != 0) {
+                    val bestLine = detail.lines.getOrNull(initialPreferredIdx)
+                    val bestName = bestLine?.name?.ifBlank { "线路${initialPreferredIdx + 1}" }
+                    bestName?.let { "已自动优选可用线路「$it」" }
+                } else {
+                    null
+                }
                 _uiState.update {
                     it.copy(
                         detail = detail,
                         detailIsFavorite = isFav,
                         isLoadingDetail = false,
                         detailError = null,
+                        detailLineProbeMap = cachedProbe.orEmpty(),
+                        isProbingDetailLines = false,
+                        detailPreferredLineIndex = initialPreferredIdx,
+                        statusMessage = cachedSwitchNotice ?: it.statusMessage,
                     )
+                }
+                if (cachedProbe == null && detail.lines.isNotEmpty()) {
+                    probeDetailLines(activeCore = activeCore, detail = detail, probeTag = probeTag)
                 }
             }.onFailure { error ->
                 _uiState.update {
@@ -499,8 +539,83 @@ class IrisAppViewModel(
         }
     }
 
+    fun selectDetailLine(lineIndex: Int) {
+        val lines = _uiState.value.detail?.lines.orEmpty()
+        if (lines.isEmpty()) return
+        userSelectedDetailLine = true
+        val clamped = lineIndex.coerceIn(0, lines.lastIndex)
+        _uiState.update { it.copy(detailPreferredLineIndex = clamped) }
+    }
+
+    private fun probeDetailLines(
+        activeCore: FfiIrisCoreInterface,
+        detail: FfiMediaDetail,
+        probeTag: String,
+    ) {
+        lineProbeJob?.cancel()
+        lineProbeJob = viewModelScope.launch(ioDispatcher) {
+            _uiState.update {
+                if (activeDetailProbeTag == probeTag) {
+                    it.copy(isProbingDetailLines = true)
+                } else {
+                    it
+                }
+            }
+            val statuses = runCatching {
+                activeCore.probePlayLines(detail.lines, DEFAULT_LINE_PROBE_MAX_LINES)
+            }.getOrDefault(emptyList())
+
+            val probeMap = LinkedHashMap<String, FfiLineProbeStatus>(statuses.size)
+            for (st in statuses) {
+                val key = st.lineKey.ifBlank { st.lineName }
+                if (key.isNotBlank()) {
+                    probeMap[key] = st
+                }
+            }
+            if (probeMap.isNotEmpty()) {
+                synchronized(lineProbeCache) {
+                    lineProbeCache.remove(probeTag)
+                    lineProbeCache[probeTag] = probeMap
+                    if (lineProbeCache.size > MAX_LINE_PROBE_CACHE_SIZE) {
+                        val oldestKey = lineProbeCache.entries.firstOrNull()?.key
+                        if (oldestKey != null) lineProbeCache.remove(oldestKey)
+                    }
+                }
+            }
+
+            if (activeDetailProbeTag != probeTag) return@launch
+
+            _uiState.update { current ->
+                val currentIdx = current.detailPreferredLineIndex.coerceIn(0, (detail.lines.size - 1).coerceAtLeast(0))
+                val nextIdx = if (userSelectedDetailLine) {
+                    currentIdx
+                } else {
+                    selectPreferredLineIndex(detail.lines, probeMap, currentIndex = currentIdx)
+                }
+                val notice = if (nextIdx != currentIdx) {
+                    val chosen = detail.lines.getOrNull(nextIdx)
+                    val chosenName = chosen?.name?.ifBlank { "线路${nextIdx + 1}" } ?: "线路${nextIdx + 1}"
+                    "已自动优选可用线路「$chosenName」"
+                } else {
+                    null
+                }
+                val shouldSyncPlayerMap = activePlayerDetail?.mediaKey == detail.mediaKey
+                current.copy(
+                    detailLineProbeMap = probeMap,
+                    isProbingDetailLines = false,
+                    detailPreferredLineIndex = nextIdx,
+                    activePlayerLineProbeMap = if (shouldSyncPlayerMap) probeMap else current.activePlayerLineProbeMap,
+                    statusMessage = notice ?: current.statusMessage,
+                )
+            }
+        }
+    }
+
     fun closeDetail() {
         detailJob?.cancel()
+        lineProbeJob?.cancel()
+        userSelectedDetailLine = false
+        activeDetailProbeTag = null
         _uiState.update {
             it.copy(
                 detail = null,
@@ -508,7 +623,106 @@ class IrisAppViewModel(
                 detailIsFavorite = false,
                 isLoadingDetail = false,
                 detailError = null,
+                detailLineProbeMap = emptyMap(),
+                isProbingDetailLines = false,
+                detailPreferredLineIndex = 0,
             )
+        }
+    }
+
+    fun setDanmakuEnabled(enabled: Boolean) {
+        val wasEnabled = _uiState.value.danmakuEnabled
+        _uiState.update {
+            it.copy(
+                danmakuEnabled = enabled,
+                isLoadingDanmaku = if (!enabled) false else it.isLoadingDanmaku,
+            )
+        }
+        val activeCore = core
+        if (activeCore != null) {
+            viewModelScope.launch(ioDispatcher) {
+                runCatching {
+                    activeCore.setSetting(IrisUiState.SETTING_DANMAKU_ENABLED, enabled.toString())
+                }
+            }
+        }
+        if (!enabled) {
+            danmakuJob?.cancel()
+            return
+        }
+        val playback = _uiState.value.activePlayback
+        val detail = activePlayerDetail
+        val episode = activePlayerEpisode
+        if (!wasEnabled && activeCore != null && playback != null && detail != null && episode != null && _uiState.value.activeDanmakuItems.isEmpty()) {
+            fetchDanmakuForPlayback(
+                activeCore = activeCore,
+                detail = detail,
+                episode = episode,
+                requestId = playback.requestId,
+            )
+        }
+    }
+
+    fun reloadActiveDanmaku() {
+        val activeCore = core ?: return
+        val playback = _uiState.value.activePlayback ?: return
+        val detail = activePlayerDetail ?: return
+        val episode = activePlayerEpisode ?: return
+        if (!_uiState.value.danmakuEnabled) return
+        fetchDanmakuForPlayback(
+            activeCore = activeCore,
+            detail = detail,
+            episode = episode,
+            requestId = playback.requestId,
+        )
+    }
+
+    private fun fetchDanmakuForPlayback(
+        activeCore: FfiIrisCoreInterface,
+        detail: FfiMediaDetail,
+        episode: FfiEpisodeItem,
+        requestId: Long,
+    ) {
+        danmakuJob?.cancel()
+        if (!_uiState.value.danmakuEnabled || detail.title.isBlank()) {
+            _uiState.update {
+                if (it.activePlayback?.requestId == requestId) {
+                    it.copy(activeDanmakuItems = emptyList(), isLoadingDanmaku = false)
+                } else {
+                    it
+                }
+            }
+            return
+        }
+        danmakuJob = viewModelScope.launch(ioDispatcher) {
+            _uiState.update {
+                if (it.activePlayback?.requestId == requestId) {
+                    it.copy(isLoadingDanmaku = true)
+                } else {
+                    it
+                }
+            }
+            val items = runCatching {
+                activeCore.fetchDanmakuByTitle(
+                    title = detail.title,
+                    episodeName = episode.name,
+                    year = detail.year?.takeIf { it.isNotBlank() },
+                    directUrl = null,
+                )
+            }.getOrDefault(emptyList())
+
+            _uiState.update { current ->
+                if (current.activePlayback?.requestId == requestId && current.danmakuEnabled) {
+                    current.copy(
+                        activeDanmakuItems = items,
+                        isLoadingDanmaku = false,
+                    )
+                } else if (current.activePlayback?.requestId == requestId) {
+                    current.copy(isLoadingDanmaku = false)
+                } else {
+                    current
+                }
+            }
         }
     }
 
@@ -928,8 +1142,12 @@ class IrisAppViewModel(
         playerSwitchNotice: String?,
     ) {
         activePlayerDetail = detail
+        activePlayerEpisode = episode
         activePlayerEpisodeIndex = episodeIndex
         val requestId = nextPlaybackRequestId++
+        danmakuJob?.cancel()
+        val cachedProbe = synchronized(lineProbeCache) { lineProbeCache[buildLineProbeCacheKey(detail)] }
+        val effectiveProbeMap = _uiState.value.detailLineProbeMap.ifEmpty { cachedProbe.orEmpty() }
         runCatching {
             activeCore.saveWatchHistory(
                 FfiWatchHistoryRecord(
@@ -955,7 +1173,10 @@ class IrisAppViewModel(
                 activePlayerLines = detail.lines,
                 activePlayerLineIndex = lineIndex.coerceAtLeast(0),
                 activePlayerEpisodeName = episode.name,
+                activePlayerLineProbeMap = effectiveProbeMap,
                 playerSwitchNotice = playerSwitchNotice,
+                activeDanmakuItems = emptyList(),
+                isLoadingDanmaku = false,
                 activePlayback = PlaybackLaunchSpec(
                     title = "${detail.title} · ${episode.name}",
                     url = req.url,
@@ -965,11 +1186,21 @@ class IrisAppViewModel(
                 ),
             )
         }
+        if (_uiState.value.danmakuEnabled) {
+            fetchDanmakuForPlayback(
+                activeCore = activeCore,
+                detail = detail,
+                episode = episode,
+                requestId = requestId,
+            )
+        }
     }
 
     fun launchDirectPlayback(title: String, url: String) {
         playbackJob?.cancel()
+        danmakuJob?.cancel()
         activePlayerDetail = null
+        activePlayerEpisode = null
         activePlayerEpisodeIndex = 0
         autoSwitchAttempts = 0
         triedPlayerLineIndices.clear()
@@ -984,7 +1215,10 @@ class IrisAppViewModel(
                 activePlayerLines = emptyList(),
                 activePlayerLineIndex = 0,
                 activePlayerEpisodeName = "",
+                activePlayerLineProbeMap = emptyMap(),
                 playerSwitchNotice = null,
+                activeDanmakuItems = emptyList(),
+                isLoadingDanmaku = false,
                 isResolvingEpisode = false,
             )
         }
@@ -992,7 +1226,9 @@ class IrisAppViewModel(
 
     fun closePlayback() {
         playbackJob?.cancel()
+        danmakuJob?.cancel()
         activePlayerDetail = null
+        activePlayerEpisode = null
         activePlayerEpisodeIndex = 0
         autoSwitchAttempts = 0
         triedPlayerLineIndices.clear()
@@ -1002,7 +1238,10 @@ class IrisAppViewModel(
                 activePlayerLines = emptyList(),
                 activePlayerLineIndex = 0,
                 activePlayerEpisodeName = "",
+                activePlayerLineProbeMap = emptyMap(),
                 playerSwitchNotice = null,
+                activeDanmakuItems = emptyList(),
+                isLoadingDanmaku = false,
                 isResolvingEpisode = false,
             )
         }
@@ -1198,6 +1437,8 @@ class IrisAppViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        lineProbeJob?.cancel()
+        danmakuJob?.cancel()
         (core as? AutoCloseable)?.let { closeable ->
             runCatching { closeable.close() }
         }
@@ -1227,15 +1468,68 @@ class IrisAppViewModel(
         val history: List<FfiWatchHistoryRecord>,
         val favorites: List<FfiFavoriteRecord>,
         val searchHistory: List<String>,
+        val danmakuEnabled: Boolean,
     )
 
     companion object {
         const val DEFAULT_DEMO_PLAY_URL = "https://example.com/irisoptic/demo/master.m3u8"
         const val MAX_AUTO_SWITCH_ATTEMPTS = 3
+        val DEFAULT_LINE_PROBE_MAX_LINES: UInt = 6u
+        private const val MAX_LINE_PROBE_CACHE_SIZE = 32
 
         private val EPISODE_WRAPPER_REGEX = Regex("[第集话期回\\s\\-_.#\\[\\]()（）]")
         private val EPISODE_PREFIX_REGEX = Regex("^(?:ep|e)(?=\\d)", RegexOption.IGNORE_CASE)
         private val DIGITS_REGEX = Regex("\\d+")
+
+        internal fun buildLineProbeCacheKey(detail: FfiMediaDetail): String {
+            val lineSig = detail.lines.joinToString("|") { it.key.ifBlank { it.name } }
+            return "${detail.mediaKey.configId}::${detail.mediaKey.siteKey}::${detail.mediaKey.itemId}::$lineSig"
+        }
+
+        internal fun selectPreferredLineIndex(
+            lines: List<FfiPlayLine>,
+            probeMap: Map<String, FfiLineProbeStatus>,
+            currentIndex: Int = 0,
+        ): Int {
+            if (lines.isEmpty()) return 0
+            val safeCurrent = currentIndex.coerceIn(0, lines.lastIndex)
+            if (probeMap.isEmpty()) return safeCurrent
+
+            val currentLine = lines[safeCurrent]
+            val currentProbe = probeMap[currentLine.key] ?: probeMap[currentLine.name]
+            val currentFailed = currentProbe?.status == IrisUiState.LINE_PROBE_STATUS_FAILED
+            val currentHasEpisodes = currentLine.episodes.isNotEmpty()
+            if (!currentFailed && currentHasEpisodes) {
+                return safeCurrent
+            }
+
+            var bestIdx = -1
+            var bestRank = Int.MAX_VALUE
+            var bestLatency = ULong.MAX_VALUE
+            for ((idx, line) in lines.withIndex()) {
+                if (line.episodes.isEmpty()) continue
+                val st = probeMap[line.key] ?: probeMap[line.name] ?: continue
+                val rank = when (st.status) {
+                    IrisUiState.LINE_PROBE_STATUS_OK -> 0
+                    IrisUiState.LINE_PROBE_STATUS_SLOW -> 1
+                    else -> continue
+                }
+                val latency = st.latencyMs ?: ULong.MAX_VALUE
+                if (rank < bestRank || (rank == bestRank && latency < bestLatency)) {
+                    bestRank = rank
+                    bestLatency = latency
+                    bestIdx = idx
+                }
+            }
+            return if (bestIdx >= 0) bestIdx else safeCurrent
+        }
+
+        internal fun parseBooleanSetting(raw: String, default: Boolean): Boolean =
+            when (raw.trim().lowercase()) {
+                "true", "1", "yes", "on" -> true
+                "false", "0", "no", "off" -> false
+                else -> default
+            }
 
         fun matchEpisodeIndexForLine(
             line: FfiPlayLine,

@@ -46,7 +46,27 @@ mod tests {
         if preferred.is_file() {
             return preferred;
         }
-        PathBuf::from("python")
+        if let Ok(env_py) = std::env::var("PYTHON") {
+            let trimmed = env_py.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        let candidates: &[&str] = if cfg!(windows) {
+            &["python", "python3"]
+        } else {
+            &["python3", "python"]
+        };
+        for candidate in candidates {
+            if std::process::Command::new(candidate)
+                .arg("--version")
+                .output()
+                .is_ok()
+            {
+                return PathBuf::from(candidate);
+            }
+        }
+        PathBuf::from(candidates[0])
     }
 
     fn sample_site() -> SiteDescriptor {

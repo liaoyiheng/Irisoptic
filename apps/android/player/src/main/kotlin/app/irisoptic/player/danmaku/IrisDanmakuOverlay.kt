@@ -16,12 +16,47 @@ import com.kuaishou.akdanmaku.ui.DanmakuPlayer
 import com.kuaishou.akdanmaku.ui.DanmakuView
 import java.util.concurrent.atomic.AtomicLong
 
+enum class IrisDanmakuMode {
+    SCROLL,
+    TOP,
+    BOTTOM,
+}
+
+data class IrisDanmakuEntry(
+    val timeMs: Long,
+    val mode: IrisDanmakuMode = IrisDanmakuMode.SCROLL,
+    val colorRgb: Int = 0xFFFFFF,
+    val text: String,
+)
+
 data class DanmakuOverlayConfig(
     val enabled: Boolean = true,
     val alpha: Float = 0.85f,
     val textScale: Float = 1.0f,
     val speedFactor: Float = 1.0f,
 )
+
+internal fun mapIrisDanmakuEntryToAkItem(
+    entry: IrisDanmakuEntry,
+    danmakuId: Long,
+): DanmakuItemData {
+    val akMode = when (entry.mode) {
+        IrisDanmakuMode.SCROLL -> DanmakuItemData.DANMAKU_MODE_ROLLING
+        IrisDanmakuMode.TOP -> DanmakuItemData.DANMAKU_MODE_CENTER_TOP
+        IrisDanmakuMode.BOTTOM -> DanmakuItemData.DANMAKU_MODE_CENTER_BOTTOM
+    }
+    val argbColor = (0xFF shl 24) or (entry.colorRgb and 0x00FFFFFF)
+    return DanmakuItemData(
+        danmakuId = danmakuId,
+        position = entry.timeMs.coerceAtLeast(0L),
+        content = entry.text.trim(),
+        mode = akMode,
+        textSize = 22,
+        textColor = argbColor,
+        score = 5,
+        danmakuStyle = DanmakuItemData.DANMAKU_STYLE_NONE,
+    )
+}
 
 @Stable
 class IrisDanmakuController {
@@ -36,13 +71,44 @@ class IrisDanmakuController {
     )
     private var started = false
     private var sampleIndex = 0
+    private var boundView: DanmakuView? = null
+    private var currentDanmakuData: List<DanmakuItemData> = emptyList()
+    private var lastAppliedEntries: List<IrisDanmakuEntry>? = null
 
     internal fun bindView(view: DanmakuView) {
+        val isNewView = boundView !== view
         runCatching {
-            player.bindView(view)
+            if (isNewView) {
+                player.bindView(view)
+                boundView = view
+            }
             if (!started) {
                 player.start(config)
                 started = true
+            }
+            if (isNewView && currentDanmakuData.isNotEmpty()) {
+                player.updateData(currentDanmakuData)
+            }
+        }
+    }
+
+    fun setDanmakuList(items: List<IrisDanmakuEntry>) {
+        if (lastAppliedEntries == items) return
+        lastAppliedEntries = items
+        val mapped = items
+            .asSequence()
+            .filter { it.text.isNotBlank() }
+            .sortedBy { it.timeMs.coerceAtLeast(0L) }
+            .map { entry -> mapIrisDanmakuEntryToAkItem(entry, idGenerator.getAndIncrement()) }
+            .toList()
+        currentDanmakuData = mapped
+        runCatching {
+            if (boundView != null) {
+                if (!started) {
+                    player.start(config)
+                    started = true
+                }
+                player.updateData(mapped)
             }
         }
     }
@@ -110,6 +176,9 @@ class IrisDanmakuController {
     }
 
     fun release() {
+        boundView = null
+        currentDanmakuData = emptyList()
+        lastAppliedEntries = null
         runCatching {
             if (!player.isReleased) {
                 player.release()
@@ -151,9 +220,13 @@ fun IrisDanmakuOverlay(
     isPlaying: Boolean,
     positionMs: Long,
     modifier: Modifier = Modifier,
+    danmakuItems: List<IrisDanmakuEntry> = emptyList(),
 ) {
     LaunchedEffect(config) {
         controller.applyConfig(config)
+    }
+    LaunchedEffect(danmakuItems) {
+        controller.setDanmakuList(danmakuItems)
     }
     LaunchedEffect(isPlaying, positionMs / 1000L) {
         controller.syncPlayback(isPlaying = isPlaying, positionMs = positionMs)

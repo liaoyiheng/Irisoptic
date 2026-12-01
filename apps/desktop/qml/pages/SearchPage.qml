@@ -27,14 +27,8 @@ Item {
         ? liveSiteStatuses
         : (CoreBridge.activeSites || [])
 
-    readonly property var filteredResults: {
-        var list = []
-        for (var i = 0; i < liveResults.length; ++i) {
-            var it = liveResults[i]
-            if (selectedSiteFilter.length > 0 && it.site !== selectedSiteFilter) continue
-            list.push(it)
-        }
-        return list
+    ListModel {
+        id: filteredModel
     }
 
     function refreshHistory() {
@@ -52,6 +46,34 @@ Item {
     function clearHistory() {
         CoreBridge.clearSearchHistory()
         refreshHistory()
+    }
+
+    function rebuildFilteredModel() {
+        filteredModel.clear()
+        var filter = selectedSiteFilter
+        for (var i = 0; i < liveResults.length; ++i) {
+            var it = liveResults[i]
+            if (filter.length > 0 && it.site !== filter) continue
+            filteredModel.append(it)
+        }
+    }
+
+    function toPlainItem(m) {
+        return {
+            id: m.itemId,
+            itemId: m.itemId,
+            siteKey: m.siteKey,
+            configId: m.configId,
+            title: m.title,
+            subtitle: m.subtitle,
+            site: m.site,
+            year: m.year,
+            badge: m.badge,
+            posterUrl: m.posterUrl,
+            synopsis: m.synopsis,
+            posterTone: m.posterTone,
+            url: m.url
+        }
     }
 
     function mapSiteStatus(entry) {
@@ -107,7 +129,6 @@ Item {
     function submitSearch(q) {
         var trimmed = String(q || "").trim()
         queryText = trimmed
-        searchField.text = trimmed
         selectedSiteFilter = ""
         searchError = ""
 
@@ -116,6 +137,7 @@ Item {
             hasSearched = false
             liveSiteStatuses = []
             liveResults = []
+            filteredModel.clear()
             return
         }
 
@@ -124,6 +146,7 @@ Item {
             hasSearched = true
             liveSiteStatuses = []
             liveResults = []
+            filteredModel.clear()
             searchError = "尚未导入配置仓站点，请先在右上角或侧栏底部导入配置。"
             return
         }
@@ -132,9 +155,12 @@ Item {
         hasSearched = true
         liveSiteStatuses = []
         liveResults = []
+        filteredModel.clear()
         CoreBridge.searchActiveSitesAsync(trimmed)
         refreshHistory()
     }
+
+    onSelectedSiteFilterChanged: rebuildFilteredModel()
 
     Component.onCompleted: refreshHistory()
     onVisibleChanged: {
@@ -161,12 +187,24 @@ Item {
 
             var newItems = searchPage.mapSiteItems(siteEntry, searchPage.liveResults.length)
             if (newItems.length > 0) {
-                var kept = []
-                for (var k = 0; k < searchPage.liveResults.length; ++k) {
-                    if (searchPage.liveResults[k].siteKey !== statusObj.key) kept.push(searchPage.liveResults[k])
+                if (!replaced) {
+                    for (var m = 0; m < newItems.length; ++m) {
+                        var item = newItems[m]
+                        searchPage.liveResults.push(item)
+                        if (searchPage.selectedSiteFilter.length === 0 || item.site === searchPage.selectedSiteFilter) {
+                            filteredModel.append(item)
+                        }
+                    }
+                    searchPage.liveResultsChanged()
+                } else {
+                    var kept = []
+                    for (var k = 0; k < searchPage.liveResults.length; ++k) {
+                        if (searchPage.liveResults[k].siteKey !== statusObj.key) kept.push(searchPage.liveResults[k])
+                    }
+                    for (var n = 0; n < newItems.length; ++n) kept.push(newItems[n])
+                    searchPage.liveResults = kept
+                    searchPage.rebuildFilteredModel()
                 }
-                for (var m = 0; m < newItems.length; ++m) kept.push(newItems[m])
-                searchPage.liveResults = kept
             }
         }
         function onSearchCompleted(ok, siteResults, error) {
@@ -187,296 +225,311 @@ Item {
                 for (var j = 0; j < items.length; ++j) flat.push(items[j])
             }
             searchPage.liveSiteStatuses = statuses
+            var needRebuild = flat.length !== searchPage.liveResults.length
             searchPage.liveResults = flat
+            if (needRebuild) {
+                searchPage.rebuildFilteredModel()
+            }
         }
     }
 
-    Flickable {
-        id: searchScroll
+    GridView {
+        id: searchGrid
         anchors.fill: parent
-        contentWidth: width
-        contentHeight: searchCol.implicitHeight + 56
+        leftMargin: 32
+        rightMargin: 14
+        topMargin: 64
+        bottomMargin: 40
         clip: true
+        cacheBuffer: 900
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-        ColumnLayout {
-            id: searchCol
-            anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 64; leftMargin: 32; rightMargin: 32 }
-            spacing: 20
+        readonly property real gap: 18
+        cellWidth: Math.max(158, Math.floor((width - 64 + gap) / 5))
+        cellHeight: Math.round((cellWidth - gap) * 1.5) + 68
+        model: filteredModel
 
-            // Rounded Cinema Atelier Search Bar Panel (.dk-panel)
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 56
-                radius: 16
-                color: Theme.bgElev
-                border.width: 1
-                border.color: searchField.activeFocus ? Theme.accentLine : Theme.line2
+        header: Item {
+            width: Math.max(200, searchGrid.width - 64)
+            height: searchHeaderCol.implicitHeight + 20
 
-                RowLayout {
-                    anchors { fill: parent; leftMargin: 18; rightMargin: 12 }
-                    spacing: 12
-
-                    IrisIcon { name: "search"; size: 17; color: Theme.tx2 }
-
-                    TextField {
-                        id: searchField
-                        Layout.fillWidth: true
-                        placeholderText: "输入片名、演员或关键词，回车跨站流式检索..."
-                        color: Theme.tx
-                        placeholderTextColor: Theme.tx3
-                        font.pixelSize: 15
-                        background: Item {}
-                        onTextChanged: searchPage.queryText = text
-                        onAccepted: searchPage.submitSearch(text)
-                    }
-
-                    Button {
-                        visible: searchField.text.length > 0
-                        text: "清除"
-                        onClicked: searchPage.submitSearch("")
-                        contentItem: Text { text: parent.text; color: Theme.tx3; font.pixelSize: 12 }
-                        background: Rectangle { implicitWidth: 42; implicitHeight: 28; radius: 7; color: parent.hovered ? Theme.fill2 : "transparent" }
-                    }
-
-                    Text {
-                        visible: searchPage.hasSearched
-                        text: searchPage.searching
-                            ? (searchPage.liveSiteStatuses.length + " 站 · " + searchPage.liveResults.length + " 条")
-                            : (searchPage.filteredResults.length + " 条结果")
-                        color: Theme.tx3
-                        font.pixelSize: 12
-                        font.family: "Consolas"
-                    }
-
-                    Button {
-                        text: searchPage.searching ? "检索中..." : "全站检索"
-                        enabled: !searchPage.searching
-                        onClicked: searchPage.submitSearch(searchField.text)
-                        contentItem: Text { text: parent.text; color: Theme.priTx; font.pixelSize: 13; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        background: Rectangle { implicitWidth: 92; implicitHeight: 36; radius: 10; color: Theme.priBg; opacity: parent.hovered ? 0.92 : 1.0 }
-                    }
-                }
-            }
-
-            // History & Streaming Site Status Strip
             ColumnLayout {
-                visible: searchPage.historyTags.length > 0 || searchPage.displayedSites.length > 0 || searchPage.searchError.length > 0
-                Layout.fillWidth: true
-                spacing: 10
+                id: searchHeaderCol
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                spacing: 20
 
-                RowLayout {
-                    visible: searchPage.historyTags.length > 0
+                // Rounded Cinema Atelier Search Bar Panel (.dk-panel)
+                Rectangle {
                     Layout.fillWidth: true
-                    spacing: 8
-                    Text { text: "历史检索"; color: Theme.tx3; font.pixelSize: 12 }
-                    Flow {
-                        Layout.fillWidth: true; spacing: 6
-                        Repeater {
-                            model: searchPage.historyTags
-                            delegate: Button {
-                                required property string modelData
-                                text: modelData
-                                onClicked: searchPage.submitSearch(modelData)
-                                contentItem: Text { text: parent.text; color: Theme.tx2; font.pixelSize: 12 }
-                                background: Rectangle { implicitHeight: 26; implicitWidth: parent.contentItem.implicitWidth + 16; radius: 7; color: parent.hovered ? Theme.bgElev2 : Theme.bgElev; border.width: 1; border.color: Theme.line }
-                            }
+                    implicitHeight: 56
+                    radius: 16
+                    color: Theme.bgElev
+                    border.width: 1
+                    border.color: searchField.activeFocus ? Theme.accentLine : Theme.line2
+
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 18; rightMargin: 12 }
+                        spacing: 12
+
+                        IrisIcon { name: "search"; size: 17; color: Theme.tx2 }
+
+                        TextField {
+                            id: searchField
+                            Layout.fillWidth: true
+                            text: searchPage.queryText
+                            placeholderText: "输入片名、演员或关键词，回车跨站流式检索..."
+                            color: Theme.tx
+                            placeholderTextColor: Theme.tx3
+                            font.pixelSize: 15
+                            background: Item {}
+                            onTextEdited: searchPage.queryText = text
+                            onAccepted: searchPage.submitSearch(text)
+                        }
+
+                        Button {
+                            visible: searchField.text.length > 0
+                            text: "清除"
+                            onClicked: searchPage.submitSearch("")
+                            contentItem: Text { text: parent.text; color: Theme.tx3; font.pixelSize: 12 }
+                            background: Rectangle { implicitWidth: 42; implicitHeight: 28; radius: 7; color: parent.hovered ? Theme.fill2 : "transparent" }
+                        }
+
+                        Text {
+                            visible: searchPage.hasSearched
+                            text: searchPage.searching
+                                ? (searchPage.liveSiteStatuses.length + " 站 · " + filteredModel.count + " 条")
+                                : (filteredModel.count + " 条结果")
+                            color: Theme.tx3
+                            font.pixelSize: 12
+                            font.family: "Consolas"
+                        }
+
+                        Button {
+                            text: searchPage.searching ? "检索中..." : "全站检索"
+                            enabled: !searchPage.searching
+                            onClicked: searchPage.submitSearch(searchField.text)
+                            contentItem: Text { text: parent.text; color: Theme.priTx; font.pixelSize: 13; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { implicitWidth: 92; implicitHeight: 36; radius: 10; color: Theme.priBg; opacity: parent.hovered ? 0.92 : 1.0 }
                         }
                     }
-                    Button {
-                        text: "清空"; onClicked: searchPage.clearHistory()
-                        contentItem: Text { text: parent.text; color: Theme.tx3; font.pixelSize: 11 }
-                        background: Rectangle { implicitWidth: 40; implicitHeight: 24; radius: 6; color: parent.hovered ? Theme.fill : "transparent" }
-                    }
                 }
 
-                RowLayout {
-                    visible: searchPage.displayedSites.length > 0
+                // History & Streaming Site Status Strip
+                ColumnLayout {
+                    visible: searchPage.historyTags.length > 0 || searchPage.displayedSites.length > 0 || searchPage.searchError.length > 0
                     Layout.fillWidth: true
-                    spacing: 8
-                    Text { text: "参与站点"; color: Theme.tx3; font.pixelSize: 12 }
-                    Flow {
-                        Layout.fillWidth: true; spacing: 6
-                        Repeater {
-                            model: searchPage.displayedSites
-                            delegate: Button {
-                                required property var modelData
-                                readonly property string siteName: String(modelData.name || modelData.key || "未命名站点")
-                                readonly property bool selected: searchPage.selectedSiteFilter === siteName
-                                readonly property bool isWarn: modelData.status === "warn" || (Boolean(modelData.support_reason) && String(modelData.support_reason).length > 0)
-                                readonly property bool isMuted: modelData.status === "muted"
-                                onClicked: searchPage.selectedSiteFilter = selected ? "" : siteName
-                                contentItem: RowLayout {
-                                    spacing: 6
-                                    Rectangle { width: 6; height: 6; radius: 3; color: isWarn ? Theme.warn : (isMuted ? Theme.tx3 : Theme.ok) }
-                                    Text {
-                                        text: siteName + (modelData.latency ? (" · " + String(modelData.latency)) : "")
-                                        color: selected ? Theme.accent : Theme.tx2; font.pixelSize: 11
+                    spacing: 10
+
+                    RowLayout {
+                        visible: searchPage.historyTags.length > 0
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text { text: "历史检索"; color: Theme.tx3; font.pixelSize: 12 }
+                        Flow {
+                            Layout.fillWidth: true; spacing: 6
+                            Repeater {
+                                model: searchPage.historyTags
+                                delegate: Button {
+                                    required property string modelData
+                                    text: modelData
+                                    onClicked: searchPage.submitSearch(modelData)
+                                    contentItem: Text { text: parent.text; color: Theme.tx2; font.pixelSize: 12 }
+                                    background: Rectangle { implicitHeight: 26; implicitWidth: parent.contentItem.implicitWidth + 16; radius: 7; color: parent.hovered ? Theme.bgElev2 : Theme.bgElev; border.width: 1; border.color: Theme.line }
+                                }
+                            }
+                        }
+                        Button {
+                            text: "清空"; onClicked: searchPage.clearHistory()
+                            contentItem: Text { text: parent.text; color: Theme.tx3; font.pixelSize: 11 }
+                            background: Rectangle { implicitWidth: 40; implicitHeight: 24; radius: 6; color: parent.hovered ? Theme.fill : "transparent" }
+                        }
+                    }
+
+                    RowLayout {
+                        visible: searchPage.displayedSites.length > 0
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text { text: "参与站点"; color: Theme.tx3; font.pixelSize: 12 }
+                        Flow {
+                            Layout.fillWidth: true; spacing: 6
+                            Repeater {
+                                model: searchPage.displayedSites
+                                delegate: Button {
+                                    required property var modelData
+                                    readonly property string siteName: String(modelData.name || modelData.key || "未命名站点")
+                                    readonly property bool selected: searchPage.selectedSiteFilter === siteName
+                                    readonly property bool isWarn: modelData.status === "warn" || (Boolean(modelData.support_reason) && String(modelData.support_reason).length > 0)
+                                    readonly property bool isMuted: modelData.status === "muted"
+                                    onClicked: searchPage.selectedSiteFilter = selected ? "" : siteName
+                                    contentItem: RowLayout {
+                                        spacing: 6
+                                        Rectangle { width: 6; height: 6; radius: 3; color: isWarn ? Theme.warn : (isMuted ? Theme.tx3 : Theme.ok) }
+                                        Text {
+                                            text: siteName + (modelData.latency ? (" · " + String(modelData.latency)) : "")
+                                            color: selected ? Theme.accent : Theme.tx2; font.pixelSize: 11
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        implicitHeight: 26; implicitWidth: parent.contentItem.implicitWidth + 16; radius: 7
+                                        color: selected ? Theme.accentSoft : Theme.bgElev
+                                        border.width: 1; border.color: selected ? Theme.accentLine : Theme.line
                                     }
                                 }
-                                background: Rectangle {
-                                    implicitHeight: 26; implicitWidth: parent.contentItem.implicitWidth + 16; radius: 7
-                                    color: selected ? Theme.accentSoft : Theme.bgElev
-                                    border.width: 1; border.color: selected ? Theme.accentLine : Theme.line
-                                }
                             }
                         }
                     }
-                }
 
-                Text {
-                    visible: searchPage.searchError.length > 0
-                    text: searchPage.searchError
-                    color: Theme.warn; font.pixelSize: 12
-                }
-            }
-
-            // Empty / Searching State
-            Rectangle {
-                visible: searchPage.filteredResults.length === 0
-                Layout.fillWidth: true
-                implicitHeight: 200
-                radius: 16
-                color: Theme.bgElev
-                border.width: 1
-                border.color: Theme.line
-
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    spacing: 10
-                    IrisIcon { Layout.alignment: Qt.AlignHCenter; name: "search"; size: 28; color: Theme.tx3 }
                     Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: searchPage.searching
-                            ? ("正在跨站流式检索「" + searchPage.queryText + "」...")
-                            : (!searchPage.hasSearched
-                                ? "输入关键词，在所有已启用站点中并行检索"
-                                : (CoreBridge.activeSites.length === 0
-                                    ? "尚未导入配置站点，无法执行跨站检索"
-                                    : ("未找到与「" + searchPage.queryText + "」匹配的结果")))
-                        color: Theme.tx2; font.pixelSize: 13
+                        visible: searchPage.searchError.length > 0
+                        text: searchPage.searchError
+                        color: Theme.warn; font.pixelSize: 12
                     }
-                    Button {
-                        visible: CoreBridge.activeSites.length === 0
-                        Layout.alignment: Qt.AlignHCenter; text: "导入配置源"
-                        onClicked: searchPage.openSourceModal()
-                        contentItem: Text { text: parent.text; color: Theme.priTx; font.pixelSize: 12; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        background: Rectangle { implicitWidth: 106; implicitHeight: 34; radius: 10; color: Theme.priBg }
+                }
+
+                // Empty / Searching State
+                Rectangle {
+                    visible: filteredModel.count === 0
+                    Layout.fillWidth: true
+                    implicitHeight: 200
+                    radius: 16
+                    color: Theme.bgElev
+                    border.width: 1
+                    border.color: Theme.line
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        spacing: 10
+                        IrisIcon { Layout.alignment: Qt.AlignHCenter; name: "search"; size: 28; color: Theme.tx3 }
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: searchPage.searching
+                                ? ("正在跨站流式检索「" + searchPage.queryText + "」...")
+                                : (!searchPage.hasSearched
+                                    ? "输入关键词，在所有已启用站点中并行检索"
+                                    : (CoreBridge.activeSites.length === 0
+                                        ? "尚未导入配置站点，无法执行跨站检索"
+                                        : ("未找到与「" + searchPage.queryText + "」匹配的结果")))
+                            color: Theme.tx2; font.pixelSize: 13
+                        }
+                        Button {
+                            visible: CoreBridge.activeSites.length === 0
+                            Layout.alignment: Qt.AlignHCenter; text: "导入配置源"
+                            onClicked: searchPage.openSourceModal()
+                            contentItem: Text { text: parent.text; color: Theme.priTx; font.pixelSize: 12; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { implicitWidth: 106; implicitHeight: 34; radius: 10; color: Theme.priBg }
+                        }
                     }
                 }
             }
+        }
 
-            // 5-Column Fixed-Width 2:3 Poster Results Grid (.dk-poster-grid)
-            Flow {
-                id: searchPosterFlow
-                visible: searchPage.filteredResults.length > 0
-                Layout.fillWidth: true
-                spacing: 18
-                readonly property real cardWidth: Math.max(140, Math.floor((width - 4 * 18) / 5))
+        delegate: Item {
+            id: searchDelegate
+            required property var model
+            width: searchGrid.cellWidth
+            height: searchGrid.cellHeight
 
-                Repeater {
-                    model: searchPage.filteredResults
-                    delegate: Item {
-                        required property var modelData
-                        width: searchPosterFlow.cardWidth
-                        height: sArt.height + 46
-                        HoverHandler {
-                            id: sHover
-                            onHoveredChanged: {
-                                if (hovered && modelData.posterUrl && modelData.posterUrl.length > 0) {
-                                    searchPage.ambientHoverChanged(modelData.posterUrl)
-                                } else if (!hovered) {
-                                    searchPage.ambientHoverChanged("")
-                                }
+            Item {
+                width: searchGrid.cellWidth - searchGrid.gap
+                height: sArt.height + 46
+
+                HoverHandler {
+                    id: sHover
+                    onHoveredChanged: {
+                        if (hovered && model.posterUrl && model.posterUrl.length > 0) {
+                            searchPage.ambientHoverChanged(model.posterUrl)
+                        } else if (!hovered) {
+                            searchPage.ambientHoverChanged("")
+                        }
+                    }
+                }
+                transform: Translate {
+                    y: sHover.hovered ? -4 : 0
+                    Behavior on y { NumberAnimation { duration: Theme.durFastMs; easing.type: Easing.OutCubic } }
+                }
+
+                Rectangle {
+                    id: sArt
+                    width: parent.width; height: Math.round(width * 1.5); radius: 12
+                    color: model.posterTone; border.width: 1; border.color: sHover.hovered ? Theme.line2 : Theme.line; clip: true
+
+                    Image {
+                        id: posterImg
+                        anchors.fill: parent
+                        visible: model.posterUrl.length > 0
+                        source: CoreBridge.posterImageUrl(model.posterUrl)
+                        sourceSize.width: 360; sourceSize.height: 540
+                        fillMode: Image.PreserveAspectCrop; asynchronous: true; cache: true; smooth: true; mipmap: true
+                        scale: sHover.hovered ? 1.04 : 1.0
+                        Behavior on scale { NumberAnimation { duration: Theme.durSlowMs; easing.type: Easing.OutCubic } }
+                    }
+                    Text {
+                        visible: posterImg.status !== Image.Ready
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12 }
+                        text: model.title; color: Theme.tx; opacity: 0.18; font.pixelSize: 18; font.weight: Font.DemiBold; wrapMode: Text.WordWrap; maximumLineCount: 2
+                    }
+                    Rectangle {
+                        anchors { top: parent.top; right: parent.right; margins: 8 }
+                        implicitWidth: sBadge.implicitWidth + 10; implicitHeight: 20; radius: 5; color: Theme.bgOverlay; border.color: Theme.line2
+                        Text { id: sBadge; anchors.centerIn: parent; text: model.site; color: Theme.tx; font.pixelSize: 10 }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onClicked: function(mouse) {
+                            var plain = searchPage.toPlainItem(model)
+                            if (mouse.button === Qt.RightButton) {
+                                var pt = mapToItem(null, mouse.x, mouse.y)
+                                searchPage.contextMenuRequested(plain, pt.x, pt.y)
+                            } else {
+                                searchPage.openDetail(plain)
                             }
                         }
+                    }
+
+                    // Hover bottom action bar
+                    RowLayout {
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
+                        spacing: 6
+                        opacity: sHover.hovered ? 1.0 : 0.0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: Theme.durFastMs; easing.type: Easing.OutCubic } }
                         transform: Translate {
-                            y: sHover.hovered ? -4 : 0
+                            y: sHover.hovered ? 0 : 6
                             Behavior on y { NumberAnimation { duration: Theme.durFastMs; easing.type: Easing.OutCubic } }
                         }
 
-                        Rectangle {
-                            id: sArt
-                            width: parent.width; height: Math.round(width * 1.5); radius: 12
-                            color: modelData.posterTone; border.width: 1; border.color: sHover.hovered ? Theme.line2 : Theme.line; clip: true
-
-                            Image {
-                                id: posterImg
-                                anchors.fill: parent
-                                visible: modelData.posterUrl.length > 0
-                                source: CoreBridge.posterImageUrl(modelData.posterUrl)
-                                fillMode: Image.PreserveAspectCrop; asynchronous: true; cache: true; smooth: true; mipmap: true
-                                scale: sHover.hovered ? 1.04 : 1.0
-                                Behavior on scale { NumberAnimation { duration: Theme.durSlowMs; easing.type: Easing.OutCubic } }
+                        Button {
+                            Layout.fillWidth: true
+                            onClicked: searchPage.openDetail(searchPage.toPlainItem(model))
+                            scale: down ? 0.965 : 1.0
+                            Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
+                            contentItem: RowLayout {
+                                spacing: 4
+                                Item { Layout.fillWidth: true }
+                                IrisIcon { name: "play"; size: 11; color: Theme.priTx }
+                                Text { text: "放映"; color: Theme.priTx; font.pixelSize: 11; font.weight: Font.DemiBold }
+                                Item { Layout.fillWidth: true }
                             }
-                            Text {
-                                visible: posterImg.status !== Image.Ready
-                                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12 }
-                                text: modelData.title; color: Theme.tx; opacity: 0.18; font.pixelSize: 18; font.weight: Font.DemiBold; wrapMode: Text.WordWrap; maximumLineCount: 2
-                            }
-                            Rectangle {
-                                anchors { top: parent.top; right: parent.right; margins: 8 }
-                                implicitWidth: sBadge.implicitWidth + 10; implicitHeight: 20; radius: 5; color: Theme.bgOverlay; border.color: Theme.line2
-                                Text { id: sBadge; anchors.centerIn: parent; text: modelData.site; color: Theme.tx; font.pixelSize: 10 }
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                onClicked: function(mouse) {
-                                    if (mouse.button === Qt.RightButton) {
-                                        var pt = mapToItem(null, mouse.x, mouse.y)
-                                        searchPage.contextMenuRequested(modelData, pt.x, pt.y)
-                                    } else {
-                                        searchPage.openDetail(modelData)
-                                    }
-                                }
-                            }
-
-                            // Hover bottom action bar
-                            RowLayout {
-                                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
-                                spacing: 6
-                                opacity: sHover.hovered ? 1.0 : 0.0
-                                visible: opacity > 0.01
-                                Behavior on opacity { NumberAnimation { duration: Theme.durFastMs; easing.type: Easing.OutCubic } }
-                                transform: Translate {
-                                    y: sHover.hovered ? 0 : 6
-                                    Behavior on y { NumberAnimation { duration: Theme.durFastMs; easing.type: Easing.OutCubic } }
-                                }
-
-                                Button {
-                                    Layout.fillWidth: true
-                                    onClicked: searchPage.openDetail(modelData)
-                                    scale: down ? 0.965 : 1.0
-                                    Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
-                                    contentItem: RowLayout {
-                                        spacing: 4
-                                        Item { Layout.fillWidth: true }
-                                        IrisIcon { name: "play"; size: 11; color: Theme.priTx }
-                                        Text { text: "放映"; color: Theme.priTx; font.pixelSize: 11; font.weight: Font.DemiBold }
-                                        Item { Layout.fillWidth: true }
-                                    }
-                                    background: Rectangle { implicitHeight: 30; radius: 8; color: Theme.priBg }
-                                }
-                                Button {
-                                    onClicked: searchPage.openDetail(modelData)
-                                    scale: down ? 0.965 : 1.0
-                                    Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
-                                    contentItem: IrisIcon { anchors.centerIn: parent; name: "info"; size: 12; color: Theme.tx }
-                                    background: Rectangle { implicitWidth: 30; implicitHeight: 30; radius: 8; color: Theme.bgOverlay; border.color: Theme.line2 }
-                                }
-                            }
+                            background: Rectangle { implicitHeight: 30; radius: 8; color: Theme.priBg }
                         }
-
-                        Column {
-                            anchors { top: sArt.bottom; topMargin: 8 }
-                            width: parent.width; spacing: 2
-                            Text { width: parent.width; text: modelData.title; color: Theme.tx; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight }
-                            Text { width: parent.width; text: modelData.subtitle; color: Theme.tx3; font.pixelSize: 11; elide: Text.ElideRight }
+                        Button {
+                            onClicked: searchPage.openDetail(searchPage.toPlainItem(model))
+                            scale: down ? 0.965 : 1.0
+                            Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
+                            contentItem: IrisIcon { anchors.centerIn: parent; name: "info"; size: 12; color: Theme.tx }
+                            background: Rectangle { implicitWidth: 30; implicitHeight: 30; radius: 8; color: Theme.bgOverlay; border.color: Theme.line2 }
                         }
                     }
+                }
+
+                Column {
+                    anchors { top: sArt.bottom; topMargin: 8 }
+                    width: parent.width; spacing: 2
+                    Text { width: parent.width; text: model.title; color: Theme.tx; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                    Text { width: parent.width; text: model.subtitle; color: Theme.tx3; font.pixelSize: 11; elide: Text.ElideRight }
                 }
             }
         }

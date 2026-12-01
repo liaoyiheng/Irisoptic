@@ -56,11 +56,51 @@ jobs:
           host: 'windows'
           target: 'desktop'
           arch: 'win64_msvc2022_64'
+          modules: 'qtimageformats'
+
+      - name: Normalize Qt prefix and verify Ninja
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qtPrefix = $null
+          foreach ($raw in @($env:QT_ROOT_DIR, $env:Qt6_DIR)) {
+            if (-not $raw) { continue }
+            $cand = $raw.Trim().TrimEnd('\', '/')
+            if ($cand -match '^(.*)[\\/]+lib[\\/]+cmake[\\/]+Qt6$') {
+              $cand = $Matches[1]
+            }
+            if (Test-Path -LiteralPath (Join-Path $cand 'bin\windeployqt.exe') -PathType Leaf) {
+              $qtPrefix = (Resolve-Path -LiteralPath $cand).Path
+              break
+            }
+          }
+          if (-not $qtPrefix) {
+            throw "Could not resolve Qt 6 prefix from QT_ROOT_DIR='$env:QT_ROOT_DIR' or Qt6_DIR='$env:Qt6_DIR'"
+          }
+          Write-Host "Resolved IRIS_QT_PREFIX=$qtPrefix"
+          "IRIS_QT_PREFIX=$qtPrefix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsRoot = if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+            (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null) | Select-Object -First 1
+          } else { $null }
+          $vsNinja = if ($vsRoot) { Join-Path $vsRoot 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe' } else { $null }
+          if (-not ($vsNinja -and (Test-Path -LiteralPath $vsNinja -PathType Leaf)) -and -not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            Write-Host 'Installing ninja via Chocolatey...'
+            choco install ninja -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to install ninja via Chocolatey (exit code $LASTEXITCODE)"
+            }
+          }
 
       - name: Download libmpv-dev
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $mpvDest = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\third_party\libmpv'
+          if (Test-Path -LiteralPath $mpvDest) {
+            Remove-Item -LiteralPath $mpvDest -Recurse -Force
+          }
           New-Item -ItemType Directory -Force -Path $mpvDest | Out-Null
           $headers = @{ 'User-Agent' = 'Irisoptic-CI' }
           if ($env:GITHUB_TOKEN) {
@@ -72,7 +112,8 @@ jobs:
             $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64.*\.7z$' } | Select-Object -First 1
           }
           if (-not $asset) {
-            throw 'Could not locate mpv-dev-x86_64 archive in shinchiro/mpv-winbuild-cmake latest release.'
+            $assetNames = ($release.assets | ForEach-Object { $_.name }) -join ', '
+            throw "Could not locate mpv-dev-x86_64 archive in shinchiro/mpv-winbuild-cmake latest release. Assets: $assetNames"
           }
           $archivePath = Join-Path $env:RUNNER_TEMP $asset.name
           Write-Host "Downloading $($asset.browser_download_url)..."
@@ -81,37 +122,35 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "7z extraction failed with exit code $LASTEXITCODE"
           }
-          if (-not (Test-Path -LiteralPath (Join-Path $mpvDest 'libmpv-2.dll'))) {
+          if (-not (Test-Path -LiteralPath (Join-Path $mpvDest 'libmpv-2.dll') -PathType Leaf)) {
+            $nestedDll = Get-ChildItem -LiteralPath $mpvDest -Filter 'libmpv-2.dll' -Recurse -File | Select-Object -First 1
+            if ($nestedDll) {
+              $nestedRoot = $nestedDll.DirectoryName
+              Write-Host "Flattening nested libmpv directory: $nestedRoot -> $mpvDest"
+              Get-ChildItem -LiteralPath $nestedRoot -Force | Move-Item -Destination $mpvDest -Force
+            }
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $mpvDest 'libmpv-2.dll') -PathType Leaf)) {
             throw "libmpv-2.dll not found after extracting $($asset.name)"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $mpvDest 'include\mpv\client.h') -PathType Leaf)) {
+            throw "include\mpv\client.h not found after extracting $($asset.name)"
           }
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Ensure Visual Studio BuildTools path for build-desktop.ps1
-        shell: pwsh
-        run: |
-          $expectedVsRoot = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
-          if (-not (Test-Path -LiteralPath $expectedVsRoot)) {
-            $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
-            $actualVsRoot = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) | Select-Object -First 1
-            if (-not $actualVsRoot) {
-              throw 'Visual Studio 2022 installation with VC x64 tools not found.'
-            }
-            $parentDir = Split-Path -Parent $expectedVsRoot
-            New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
-            New-Item -ItemType Junction -Path $expectedVsRoot -Target $actualVsRoot | Out-Null
-            Write-Host "Linked $expectedVsRoot -> $actualVsRoot"
-          }
-
       - name: Build Windows Desktop app
         shell: pwsh
         run: |
-          & '.\apps\desktop\build-desktop.ps1' -QtPrefix "$env:Qt6_DIR" -BuildType Release
+          & '.\apps\desktop\build-desktop.ps1' -QtPrefix "$env:IRIS_QT_PREFIX" -BuildType Release
+          if ($LASTEXITCODE -ne 0) {
+            throw "build-desktop.ps1 failed with exit code $LASTEXITCODE"
+          }
 
       - name: Run Desktop smoke test
         shell: pwsh
         run: |
-          $env:PATH = "$env:Qt6_DIR\bin;$env:PATH"
+          $env:PATH = "$env:IRIS_QT_PREFIX\bin;$env:PATH"
           $env:QT_QPA_PLATFORM = 'offscreen'
           & '.\apps\desktop\build\irisoptic_desktop.exe' --smoke-test
           if ($LASTEXITCODE -ne 0) {
@@ -130,7 +169,10 @@ jobs:
       - name: Package portable Windows ZIP and SHA-256
         shell: pwsh
         run: |
-          & '.\apps\desktop\packaging\package-windows.ps1' -QtPrefix "$env:Qt6_DIR"
+          & '.\apps\desktop\packaging\package-windows.ps1' -QtPrefix "$env:IRIS_QT_PREFIX"
+          if ($LASTEXITCODE -ne 0) {
+            throw "package-windows.ps1 failed with exit code $LASTEXITCODE"
+          }
 
       - name: Upload portable ZIP artifact
         uses: actions/upload-artifact@v4

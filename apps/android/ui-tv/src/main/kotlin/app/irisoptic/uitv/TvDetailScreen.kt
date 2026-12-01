@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,7 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.irisoptic.designsystem.IrisPosterImage
 import app.irisoptic.designsystem.IrisTheme
+import app.irisoptic.featurestate.IrisUiState
 import uniffi.iris_ffi.FfiEpisodeItem
+import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiMediaDetail
 import uniffi.iris_ffi.FfiPlayLine
 
@@ -58,6 +61,10 @@ fun TvDetailScreen(
     onPlayEpisode: (FfiMediaDetail, FfiPlayLine, FfiEpisodeItem) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    lineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
+    isProbingLines: Boolean = false,
+    selectedLineIndex: Int = 0,
+    onSelectLine: (Int) -> Unit = {},
 ) {
     val palette = IrisTheme.palette
 
@@ -93,7 +100,12 @@ fun TvDetailScreen(
             error != null -> TvNoticeBox("详情加载失败：$error")
             detail == null -> TvNoticeBox("暂无详情数据，请返回重试。")
             else -> {
-                var selectedLineIdx by rememberSaveable(detail.mediaKey.itemId) { mutableIntStateOf(0) }
+                var selectedLineIdx by rememberSaveable(detail.mediaKey.itemId) {
+                    mutableIntStateOf(selectedLineIndex)
+                }
+                LaunchedEffect(detail.mediaKey.itemId, selectedLineIndex) {
+                    selectedLineIdx = selectedLineIndex
+                }
                 var reverseEpisodes by rememberSaveable(detail.mediaKey.itemId) { mutableStateOf(false) }
 
                 val safeLineIdx = selectedLineIdx.coerceIn(0, (detail.lines.size - 1).coerceAtLeast(0))
@@ -220,23 +232,51 @@ fun TvDetailScreen(
                     }
                 }
 
-                // Play lines
+                // Play lines with live probe status indicators
                 if (detail.lines.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val lineHint = when {
+                            isProbingLines -> "正在探测可用线路…"
+                            lineProbeMap.isNotEmpty() -> {
+                                val okCount = detail.lines.count { line ->
+                                    val st = (lineProbeMap[line.key] ?: lineProbeMap[line.name])?.status
+                                    st == IrisUiState.LINE_PROBE_STATUS_OK || st == IrisUiState.LINE_PROBE_STATUS_SLOW
+                                }
+                                "已探测 · $okCount 条可用 · 方向键选择线路"
+                            }
+                            else -> "方向键选择线路"
+                        }
                         TvSectionTitleRow(
                             title = "播放线路 (${detail.lines.size})",
-                            trailingHint = "方向键选择线路",
+                            trailingHint = lineHint,
                         )
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
                         ) {
                             itemsIndexed(detail.lines, key = { idx, line -> "tv-line-$idx-${line.key}" }) { idx, line ->
+                                val probe = lineProbeMap[line.key] ?: lineProbeMap[line.name]
+                                val dotColor = when (probe?.status) {
+                                    IrisUiState.LINE_PROBE_STATUS_OK -> palette.ok
+                                    IrisUiState.LINE_PROBE_STATUS_SLOW -> palette.warn
+                                    IrisUiState.LINE_PROBE_STATUS_FAILED -> palette.err
+                                    else -> if (isProbingLines) palette.tx3.copy(alpha = 0.55f) else null
+                                }
+                                val probeSuffix = when (probe?.status) {
+                                    IrisUiState.LINE_PROBE_STATUS_OK -> probe.latencyMs?.let { " · ${it}ms" } ?: " · 可用"
+                                    IrisUiState.LINE_PROBE_STATUS_SLOW -> probe.latencyMs?.let { " · 慢 ${it}ms" } ?: " · 慢速"
+                                    IrisUiState.LINE_PROBE_STATUS_FAILED -> " · 不可用"
+                                    else -> ""
+                                }
                                 TvFocusChip(
                                     text = line.name,
-                                    trailingText = "${line.episodes.size} 集",
+                                    leadingDotColor = dotColor,
+                                    trailingText = "${line.episodes.size} 集$probeSuffix",
                                     selected = idx == safeLineIdx,
-                                    onClick = { selectedLineIdx = idx },
+                                    onClick = {
+                                        selectedLineIdx = idx
+                                        onSelectLine(idx)
+                                    },
                                 )
                             }
                         }

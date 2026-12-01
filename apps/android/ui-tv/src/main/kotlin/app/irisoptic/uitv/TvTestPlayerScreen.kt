@@ -86,10 +86,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.irisoptic.player.danmaku.DanmakuOverlayConfig
+import app.irisoptic.player.danmaku.IrisDanmakuEntry
+import app.irisoptic.player.danmaku.IrisDanmakuMode
 import app.irisoptic.player.danmaku.IrisDanmakuOverlay
 import app.irisoptic.player.danmaku.rememberIrisDanmakuController
 import app.irisoptic.player.engine.PlaybackLifecycleState
 import app.irisoptic.player.engine.PlaybackMediaSpec
+import app.irisoptic.player.engine.PlayerProgress
 import app.irisoptic.player.engine.PlayerSnapshot
 import app.irisoptic.player.engine.PlayerEngineKind
 import app.irisoptic.player.engine.TrackOption
@@ -100,6 +103,10 @@ import app.irisoptic.player.util.ExternalPlayerLauncher
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import uniffi.iris_ffi.FfiDanmakuItem
+import uniffi.iris_ffi.FfiDanmakuMode
+import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiPlayLine
 
 private val TvCinemaBlack = Color(0xFF000000)
@@ -126,9 +133,15 @@ fun TvTestPlayerScreen(
     initialStartPositionMs: Long = 0L,
     playbackRequestId: Long = 0L,
     lines: List<FfiPlayLine> = emptyList(),
+    lineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
     currentLineIndex: Int = 0,
     currentEpisodeName: String = "",
     switchNotice: String? = null,
+    danmakuEnabled: Boolean = true,
+    danmakuItems: List<FfiDanmakuItem> = emptyList(),
+    isLoadingDanmaku: Boolean = false,
+    onDanmakuEnabledChange: (Boolean) -> Unit = {},
+    onReloadDanmaku: () -> Unit = {},
     onTryAutoFallbackLine: (String) -> Boolean = { false },
     onSwitchLineEpisode: (Int, Int) -> Unit = { _, _ -> },
     onClearSwitchNotice: () -> Unit = {},
@@ -140,8 +153,29 @@ fun TvTestPlayerScreen(
 
     var currentUrl by remember(initialUrl, playbackRequestId) { mutableStateOf(initialUrl ?: DEFAULT_TV_STREAM_URL) }
     var currentTitle by remember(initialTitle, playbackRequestId) { mutableStateOf(initialTitle ?: "TV 测试流") }
-    var danmakuConfig by remember { mutableStateOf(DanmakuOverlayConfig()) }
+    var danmakuConfig by remember { mutableStateOf(DanmakuOverlayConfig(enabled = danmakuEnabled)) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(danmakuEnabled) {
+        if (danmakuConfig.enabled != danmakuEnabled) {
+            danmakuConfig = danmakuConfig.copy(enabled = danmakuEnabled)
+        }
+    }
+
+    val mappedDanmakuItems = remember(danmakuItems) {
+        danmakuItems.map { item ->
+            IrisDanmakuEntry(
+                timeMs = item.timeMs.toLong(),
+                mode = when (item.mode) {
+                    FfiDanmakuMode.SCROLL -> IrisDanmakuMode.SCROLL
+                    FfiDanmakuMode.TOP -> IrisDanmakuMode.TOP
+                    FfiDanmakuMode.BOTTOM -> IrisDanmakuMode.BOTTOM
+                },
+                colorRgb = item.colorRgb.toInt(),
+                text = item.text,
+            )
+        }
+    }
 
     var hudVisible by remember { mutableStateOf(true) }
     var hudTick by remember { mutableIntStateOf(0) }
@@ -322,11 +356,12 @@ fun TvTestPlayerScreen(
             aspectMode = snapshot.aspectMode,
             modifier = Modifier.fillMaxSize(),
         )
-        IrisDanmakuOverlay(
+        TvDanmakuLayer(
             controller = danmakuController,
             config = danmakuConfig,
             isPlaying = snapshot.isPlaying,
-            positionMs = snapshot.positionMs,
+            progressFlow = controller.progress,
+            danmakuItems = mappedDanmakuItems,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -511,11 +546,12 @@ fun TvTestPlayerScreen(
         ) {
             TvPlayerBottomBar(
                 snapshot = snapshot,
+                progressFlow = controller.progress,
                 danmakuEnabled = danmakuConfig.enabled,
                 hasLines = lines.isNotEmpty(),
                 playButtonFocus = playButtonFocus,
                 onTogglePlayPause = {
-                    if (snapshot.durationMs <= 0L && !snapshot.isPlaying && currentUrl.isNotBlank()) {
+                    if (controller.progress.value.durationMs <= 0L && !snapshot.isPlaying && currentUrl.isNotBlank()) {
                         controller.load(
                             PlaybackMediaSpec(
                                 url = currentUrl,
@@ -529,11 +565,11 @@ fun TvTestPlayerScreen(
                     bumpHud()
                 },
                 onReplay10 = {
-                    controller.seekTo((snapshot.positionMs - 10_000L).coerceAtLeast(0L))
+                    controller.seekTo((controller.progress.value.positionMs - 10_000L).coerceAtLeast(0L))
                     bumpHud()
                 },
                 onForward10 = {
-                    controller.seekTo(snapshot.positionMs + 10_000L)
+                    controller.seekTo(controller.progress.value.positionMs + 10_000L)
                     bumpHud()
                 },
                 onOpenLineDrawer = {
@@ -547,7 +583,9 @@ fun TvTestPlayerScreen(
                     bumpHud()
                 },
                 onToggleDanmaku = {
-                    danmakuConfig = danmakuConfig.copy(enabled = !danmakuConfig.enabled)
+                    val nextEnabled = !danmakuConfig.enabled
+                    danmakuConfig = danmakuConfig.copy(enabled = nextEnabled)
+                    onDanmakuEnabledChange(nextEnabled)
                     bumpHud()
                 },
                 onOpenSettings = {
@@ -569,6 +607,7 @@ fun TvTestPlayerScreen(
                 lines = lines,
                 currentLineIndex = currentLineIndex,
                 currentEpisodeName = currentEpisodeName,
+                lineProbeMap = lineProbeMap,
                 initialFocus = lineDrawerFocus,
                 onSelectLineEpisode = { lineIdx, epIdx ->
                     showLineDrawer = false
@@ -592,6 +631,8 @@ fun TvTestPlayerScreen(
             TvPlayerSettingsDrawer(
                 snapshot = snapshot,
                 danmakuEnabled = danmakuConfig.enabled,
+                danmakuCount = danmakuItems.size,
+                isLoadingDanmaku = isLoadingDanmaku,
                 closeFocus = panelCloseFocus,
                 onClose = {
                     showSettingsPanel = false
@@ -602,7 +643,12 @@ fun TvTestPlayerScreen(
                 onSelectVideoTrack = controller::selectVideoTrack,
                 onSelectAudioTrack = controller::selectAudioTrack,
                 onSelectSubtitleTrack = controller::selectSubtitleTrack,
-                onToggleDanmaku = { danmakuConfig = danmakuConfig.copy(enabled = !danmakuConfig.enabled) },
+                onToggleDanmaku = {
+                    val nextEnabled = !danmakuConfig.enabled
+                    danmakuConfig = danmakuConfig.copy(enabled = nextEnabled)
+                    onDanmakuEnabledChange(nextEnabled)
+                },
+                onReloadDanmaku = onReloadDanmaku,
                 onSendSampleDanmaku = { danmakuController.sendSampleDanmaku() },
                 onReloadStream = {
                     controller.load(
@@ -710,8 +756,65 @@ private fun TvPlayerTopBar(
 }
 
 @Composable
+private fun TvDanmakuLayer(
+    controller: app.irisoptic.player.danmaku.IrisDanmakuController,
+    config: DanmakuOverlayConfig,
+    isPlaying: Boolean,
+    progressFlow: StateFlow<PlayerProgress>,
+    danmakuItems: List<IrisDanmakuEntry>,
+    modifier: Modifier = Modifier,
+) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    IrisDanmakuOverlay(
+        controller = controller,
+        config = config,
+        isPlaying = isPlaying,
+        positionMs = progress.positionMs,
+        danmakuItems = danmakuItems,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun TvTimelineRow(
+    progressFlow: StateFlow<PlayerProgress>,
+) {
+    val progressState by progressFlow.collectAsStateWithLifecycle()
+    val durationMs = progressState.durationMs.coerceAtLeast(0L)
+    val progress = if (durationMs > 0L) (progressState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val buffered = (progressState.bufferedPercent / 100f).coerceIn(0f, 1f)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            text = formatTvTime(progressState.positionMs),
+            color = TvCinemaTextPrimary,
+            fontSize = 14.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        TvCinemaProgressBar(
+            progress = progress,
+            buffered = buffered,
+            modifier = Modifier
+                .weight(1f)
+                .height(16.dp),
+        )
+        Text(
+            text = formatTvTime(durationMs),
+            color = TvCinemaTextSecondary,
+            fontSize = 14.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
+@Composable
 private fun TvPlayerBottomBar(
     snapshot: PlayerSnapshot,
+    progressFlow: StateFlow<PlayerProgress>,
     danmakuEnabled: Boolean,
     hasLines: Boolean,
     playButtonFocus: FocusRequester,
@@ -723,10 +826,6 @@ private fun TvPlayerBottomBar(
     onToggleDanmaku: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    val durationMs = snapshot.durationMs.coerceAtLeast(0L)
-    val progress = if (durationMs > 0L) (snapshot.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-    val buffered = (snapshot.bufferedPercent / 100f).coerceIn(0f, 1f)
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -738,32 +837,8 @@ private fun TvPlayerBottomBar(
             .padding(horizontal = 28.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Full-width precision progress bar + tabular timecodes
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(
-                text = formatTvTime(snapshot.positionMs),
-                color = TvCinemaTextPrimary,
-                fontSize = 14.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            TvCinemaProgressBar(
-                progress = progress,
-                buffered = buffered,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(16.dp),
-            )
-            Text(
-                text = formatTvTime(durationMs),
-                color = TvCinemaTextSecondary,
-                fontSize = 14.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
+        // Full-width precision progress bar with localized progress subscription
+        TvTimelineRow(progressFlow = progressFlow)
 
         // Icon-first transport bar with 3dp white focus rings
         Row(
@@ -980,6 +1055,8 @@ private fun TvFocusablePill(
 private fun TvPlayerSettingsDrawer(
     snapshot: PlayerSnapshot,
     danmakuEnabled: Boolean,
+    danmakuCount: Int,
+    isLoadingDanmaku: Boolean,
     closeFocus: FocusRequester,
     onClose: () -> Unit,
     onSwitchEngine: (PlayerEngineKind) -> Unit,
@@ -988,6 +1065,7 @@ private fun TvPlayerSettingsDrawer(
     onSelectAudioTrack: (String) -> Unit,
     onSelectSubtitleTrack: (String) -> Unit,
     onToggleDanmaku: () -> Unit,
+    onReloadDanmaku: () -> Unit,
     onSendSampleDanmaku: () -> Unit,
     onReloadStream: () -> Unit,
     onPickLocalFile: () -> Unit,
@@ -1072,6 +1150,17 @@ private fun TvPlayerSettingsDrawer(
                 TvTrackRow("字幕轨", snapshot.subtitleTracks, onSelectSubtitleTrack)
 
                 TvDrawerSectionTitle("弹幕 (AkDanmaku)")
+                val danmakuSummary = when {
+                    !danmakuEnabled -> "直连弹幕已关闭"
+                    isLoadingDanmaku -> "正在匹配直连弹幕…"
+                    danmakuCount > 0 -> "已加载 $danmakuCount 条直连弹幕"
+                    else -> "暂无匹配直连弹幕"
+                }
+                Text(
+                    text = danmakuSummary,
+                    color = TvCinemaTextMuted,
+                    fontSize = 12.sp,
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1081,6 +1170,13 @@ private fun TvPlayerSettingsDrawer(
                         selected = danmakuEnabled,
                         onClick = onToggleDanmaku,
                     )
+                    if (danmakuEnabled) {
+                        TvDrawerOption(
+                            label = if (isLoadingDanmaku) "拉取中…" else "重新拉取",
+                            selected = false,
+                            onClick = onReloadDanmaku,
+                        )
+                    }
                     TvDrawerOption(
                         label = "发送测试弹幕",
                         selected = false,

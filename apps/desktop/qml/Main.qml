@@ -135,14 +135,7 @@ ApplicationWindow {
         const sKey = String(item.siteKey || "")
         const iId = String(item.itemId || "")
         if (sKey.length === 0 || iId.length === 0) return false
-        const favs = CoreBridge.listFavorites(100) || []
-        for (let i = 0; i < favs.length; ++i) {
-            const mk = favs[i].media_key || {}
-            if (String(mk.site_key || "") === sKey && String(mk.item_id || "") === iId) {
-                return true
-            }
-        }
-        return false
+        return CoreBridge.isItemFavorited(sKey, iId)
     }
 
     function openContextMenu(item, gx, gy) {

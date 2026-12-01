@@ -4,12 +4,14 @@ on:
   push:
     paths:
       - 'shared/**'
+      - 'apps/desktop/rust/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/core.yml'
   pull_request:
     paths:
       - 'shared/**'
+      - 'apps/desktop/rust/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/core.yml'
@@ -30,6 +32,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Install Linux native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libdbus-1-dev python3
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -37,6 +44,9 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+
+      - name: Check iris-ffi (no-default-features)
+        run: cargo check -p iris-ffi --no-default-features
 
       - name: Run workspace unit tests
         run: cargo test --workspace

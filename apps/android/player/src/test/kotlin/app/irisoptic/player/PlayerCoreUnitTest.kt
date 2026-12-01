@@ -1,14 +1,19 @@
 package app.irisoptic.player
 
 import androidx.media3.common.PlaybackException
+import app.irisoptic.player.danmaku.IrisDanmakuEntry
+import app.irisoptic.player.danmaku.IrisDanmakuMode
+import app.irisoptic.player.danmaku.mapIrisDanmakuEntryToAkItem
 import app.irisoptic.player.engine.PlaybackLifecycleState
 import app.irisoptic.player.engine.PlaybackMediaSpec
 import app.irisoptic.player.engine.PlayerEngineKind
+import app.irisoptic.player.engine.PlayerProgress
 import app.irisoptic.player.engine.PlayerSnapshot
 import app.irisoptic.player.engine.TrackOption
 import app.irisoptic.player.engine.VideoAspectMode
 import app.irisoptic.player.exo.ExoErrorMapper
 import app.irisoptic.player.exo.PlaybackErrorCategory
+import com.kuaishou.akdanmaku.data.DanmakuItemData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -120,5 +125,71 @@ class PlayerCoreUnitTest {
         assertFalse(switched.isPlaying)
         assertTrue(switched.audioTracks.isEmpty())
         assertTrue(switched.subtitleTracks.isEmpty())
+    }
+
+    @Test
+    fun `mapIrisDanmakuEntryToAkItem converts modes clamps negative timestamps and forces opaque ARGB color`() {
+        val scroll = mapIrisDanmakuEntryToAkItem(
+            entry = IrisDanmakuEntry(
+                timeMs = -250L,
+                mode = IrisDanmakuMode.SCROLL,
+                colorRgb = 0x00FFAA33,
+                text = "  高能预警  ",
+            ),
+            danmakuId = 101L,
+        )
+        assertEquals(101L, scroll.danmakuId)
+        assertEquals(0L, scroll.position)
+        assertEquals("高能预警", scroll.content)
+        assertEquals(DanmakuItemData.DANMAKU_MODE_ROLLING, scroll.mode)
+        assertEquals(0xFFFFAA33.toInt(), scroll.textColor)
+
+        val top = mapIrisDanmakuEntryToAkItem(
+            entry = IrisDanmakuEntry(
+                timeMs = 12_500L,
+                mode = IrisDanmakuMode.TOP,
+                colorRgb = 0xFFFFFF,
+                text = "顶部弹幕",
+            ),
+            danmakuId = 102L,
+        )
+        assertEquals(12_500L, top.position)
+        assertEquals(DanmakuItemData.DANMAKU_MODE_CENTER_TOP, top.mode)
+        assertEquals(0xFFFFFFFF.toInt(), top.textColor)
+
+        val bottom = mapIrisDanmakuEntryToAkItem(
+            entry = IrisDanmakuEntry(
+                timeMs = 24_000L,
+                mode = IrisDanmakuMode.BOTTOM,
+                colorRgb = 0x00C8FF,
+                text = "底部弹幕",
+            ),
+            danmakuId = 103L,
+        )
+        assertEquals(DanmakuItemData.DANMAKU_MODE_CENTER_BOTTOM, bottom.mode)
+        assertEquals(0xFF00C8FF.toInt(), bottom.textColor)
+    }
+
+    @Test
+    fun `playerProgress updated clamps negative duration position and buffered percent`() {
+        val initial = PlayerProgress()
+        assertEquals(0L, initial.positionMs)
+        assertEquals(0L, initial.durationMs)
+        assertEquals(0, initial.bufferedPercent)
+
+        val clamped = initial.updated(position = 120_000L, duration = 90_000L, buffered = 180)
+        assertEquals(90_000L, clamped.positionMs)
+        assertEquals(90_000L, clamped.durationMs)
+        assertEquals(100, clamped.bufferedPercent)
+
+        val liveOrUnknownDuration = initial.updated(position = 15_000L, duration = -1L, buffered = -10)
+        assertEquals(15_000L, liveOrUnknownDuration.positionMs)
+        assertEquals(0L, liveOrUnknownDuration.durationMs)
+        assertEquals(0, liveOrUnknownDuration.bufferedPercent)
+
+        val negativePosition = clamped.updated(position = -500L, duration = 60_000L, buffered = 45)
+        assertEquals(0L, negativePosition.positionMs)
+        assertEquals(60_000L, negativePosition.durationMs)
+        assertEquals(45, negativePosition.bufferedPercent)
     }
 }

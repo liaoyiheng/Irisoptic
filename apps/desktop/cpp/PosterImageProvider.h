@@ -9,6 +9,7 @@
 #include <memory>
 
 class PosterNetworkWorker;
+class QThread;
 struct PosterCache;
 
 class PosterImageProvider : public QQuickAsyncImageProvider
@@ -21,5 +22,7 @@ public:
 
 private:
     std::shared_ptr<PosterCache> m_cache;
+    QString m_diskCacheDir;
+    QThread *m_netThread = nullptr;
     QPointer<PosterNetworkWorker> m_worker;
 };

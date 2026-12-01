@@ -1,9 +1,90 @@
 param(
-    [string]$QtPrefix = "D:\Dev\SDKs\Qt\6.8.3\msvc2022_64",
+    [string]$QtPrefix = "",
     [string]$BuildType = "Release"
 )
 
 $ErrorActionPreference = "Stop"
+
+function Normalize-QtPrefixPath {
+    param([string]$RawPath)
+    if (-not $RawPath) {
+        return $null
+    }
+    $trimmed = $RawPath.Trim().TrimEnd('\', '/')
+    if ($trimmed -match '^(.*)[\\/]+lib[\\/]+cmake[\\/]+Qt6$') {
+        return $Matches[1]
+    }
+    return $trimmed
+}
+
+function Resolve-QtPrefixPath {
+    param([string]$ExplicitPrefix)
+
+    $candidates = @(
+        $ExplicitPrefix,
+        $env:IRIS_QT_PREFIX,
+        $env:QT_ROOT_DIR,
+        $env:Qt6_DIR,
+        $env:QT_PREFIX,
+        "D:\Dev\SDKs\Qt\6.8.3\msvc2022_64"
+    )
+    foreach ($raw in $candidates) {
+        $norm = Normalize-QtPrefixPath -RawPath $raw
+        if ($norm -and (Test-Path -LiteralPath (Join-Path $norm "bin\qmake.exe") -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $norm).Path
+        }
+        if ($norm -and (Test-Path -LiteralPath (Join-Path $norm "lib\cmake\Qt6\Qt6Config.cmake") -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $norm).Path
+        }
+    }
+    throw "Qt 6 prefix not found. Pass -QtPrefix or set QT_ROOT_DIR / Qt6_DIR."
+}
+
+function Resolve-VsRootPath {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+        $detected = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        foreach ($path in @($detected)) {
+            if ($path) {
+                $candidates.Add($path.Trim())
+            }
+        }
+    }
+    foreach ($fallback in @(
+        "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools",
+        "C:\Program Files\Microsoft Visual Studio\2022\Enterprise",
+        "C:\Program Files\Microsoft Visual Studio\2022\Professional",
+        "C:\Program Files\Microsoft Visual Studio\2022\Community"
+    )) {
+        $candidates.Add($fallback)
+    }
+
+    foreach ($root in ($candidates | Select-Object -Unique)) {
+        $vcvars = Join-Path $root "VC\Auxiliary\Build\vcvars64.bat"
+        if (Test-Path -LiteralPath $vcvars -PathType Leaf) {
+            return $root
+        }
+    }
+    throw "Visual Studio installation with VC\Auxiliary\Build\vcvars64.bat not found."
+}
+
+function Resolve-BuildTool {
+    param(
+        [string]$ToolName,
+        [string[]]$PreferredPaths
+    )
+    foreach ($path in $PreferredPaths) {
+        if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+            return $path
+        }
+    }
+    $cmd = Get-Command $ToolName -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source) {
+        return $cmd.Source
+    }
+    throw "$ToolName not found in Visual Studio or PATH."
+}
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
@@ -18,26 +99,24 @@ $RustTargetDir = Join-Path $RepoRoot ("target\" + $CargoProfile)
 $BridgeDll = Join-Path $RustTargetDir "iris_desktop_bridge.dll"
 $BridgeLib = Join-Path $RustTargetDir "iris_desktop_bridge.dll.lib"
 
-$VsRoot = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
+$QtPrefix = Resolve-QtPrefixPath -ExplicitPrefix $QtPrefix
+$VsRoot = Resolve-VsRootPath
 $VcVars = Join-Path $VsRoot "VC\Auxiliary\Build\vcvars64.bat"
-$CmakeExe = Join-Path $VsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-$NinjaExe = Join-Path $VsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+$CmakeExe = Resolve-BuildTool -ToolName "cmake.exe" -PreferredPaths @(
+    (Join-Path $VsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe")
+)
+$NinjaExe = Resolve-BuildTool -ToolName "ninja.exe" -PreferredPaths @(
+    (Join-Path $VsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe")
+)
 
-if (-not (Test-Path $VcVars)) {
-    throw "vcvars64.bat not found at: $VcVars"
-}
-if (-not (Test-Path $CmakeExe)) {
-    throw "cmake.exe not found at: $CmakeExe"
-}
-if (-not (Test-Path $NinjaExe)) {
-    throw "ninja.exe not found at: $NinjaExe"
-}
-if (-not (Test-Path $QtPrefix)) {
-    throw "Qt prefix not found at: $QtPrefix"
-}
-if (-not (Test-Path $MpvDll)) {
+if (-not (Test-Path -LiteralPath $MpvDll -PathType Leaf)) {
     throw "libmpv-2.dll not found at: $MpvDll"
 }
+
+Write-Host "Using VS root  : $VsRoot"
+Write-Host "Using Qt prefix: $QtPrefix"
+Write-Host "Using CMake    : $CmakeExe"
+Write-Host "Using Ninja    : $NinjaExe"
 
 Write-Host "[1/5] Importing MSVC x64 environment..."
 $envLines = cmd.exe /c "`"$VcVars`" >nul && set"

@@ -10,6 +10,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QThread>
+#include <QThreadPool>
 #include <QUrl>
 #include <QWindow>
 
@@ -127,6 +129,7 @@ CoreBridge::CoreBridge(const QString &dbPath, QObject *parent)
     m_coreVersion = takeRustString(iris_bridge_core_version(m_handle));
     m_homeRecommendMode = getHomeRecommendMode();
     refreshActiveSites();
+    refreshFavoritesCache();
 }
 
 CoreBridge::~CoreBridge()
@@ -134,10 +137,9 @@ CoreBridge::~CoreBridge()
     m_searchGen.fetch_add(1, std::memory_order_relaxed);
     m_smtcPollTimer.stop();
     if (m_sniffer) m_sniffer->cancel();
-    for (const QPointer<QThread> &thread : m_workerThreads) {
-        if (thread) thread->wait();
+    for (int waitedMs = 0; m_inFlightTasks && m_inFlightTasks->load(std::memory_order_acquire) > 0 && waitedMs < 5000; waitedMs += 10) {
+        QThread::msleep(10);
     }
-    m_workerThreads.clear();
     if (m_handle) {
         iris_bridge_destroy(m_handle);
         m_handle = nullptr;
@@ -200,17 +202,22 @@ void CoreBridge::runAsyncJson(
     }
     BridgeHandle *handle = m_handle;
     QPointer<CoreBridge> self(this);
-    QThread *thread = QThread::create([self, handle, worker = std::move(worker), onDone = std::move(onDone)]() {
+    auto inFlight = m_inFlightTasks;
+    inFlight->fetch_add(1, std::memory_order_acq_rel);
+    QThreadPool::globalInstance()->start([self, handle, inFlight, worker = std::move(worker), onDone = std::move(onDone)]() mutable {
+        struct InFlightGuard {
+            std::shared_ptr<std::atomic<int>> counter;
+            ~InFlightGuard() {
+                if (counter) counter->fetch_sub(1, std::memory_order_acq_rel);
+            }
+        } guard{inFlight};
+
         const QString resultJson = worker(handle);
         if (!self) return;
         QMetaObject::invokeMethod(self, [self, resultJson, onDone = std::move(onDone)]() {
             if (self) onDone(resultJson);
         }, Qt::QueuedConnection);
     });
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    m_workerThreads.removeIf([](const QPointer<QThread> &t) { return t.isNull() || t->isFinished(); });
-    m_workerThreads.append(thread);
-    thread->start();
 }
 
 void CoreBridge::setLastError(const QString &error)
@@ -592,6 +599,33 @@ void CoreBridge::cancelSniff()
     if (m_sniffer) m_sniffer->cancel();
 }
 
+QString CoreBridge::favoriteLookupKey(const QString &siteKey, const QString &itemId)
+{
+    return siteKey.trimmed() + QLatin1Char('\x1f') + itemId.trimmed();
+}
+
+void CoreBridge::refreshFavoritesCache()
+{
+    m_favoriteKeys.clear();
+    const QVariantList favs = listFavorites(500);
+    for (const QVariant &entryVar : favs) {
+        const QVariantMap mk = entryVar.toMap().value(QStringLiteral("media_key")).toMap();
+        const QString sKey = mk.value(QStringLiteral("site_key")).toString();
+        const QString iId = mk.value(QStringLiteral("item_id")).toString();
+        if (!sKey.isEmpty() && !iId.isEmpty()) {
+            m_favoriteKeys.insert(favoriteLookupKey(sKey, iId));
+        }
+    }
+}
+
+bool CoreBridge::isItemFavorited(const QString &siteKey, const QString &itemId) const
+{
+    if (siteKey.trimmed().isEmpty() || itemId.trimmed().isEmpty()) {
+        return false;
+    }
+    return m_favoriteKeys.contains(favoriteLookupKey(siteKey, itemId));
+}
+
 QVariantList CoreBridge::listFavorites(int limit)
 {
     if (!m_handle) return {};
@@ -601,7 +635,19 @@ QVariantList CoreBridge::listFavorites(int limit)
         setLastError(err);
         return {};
     }
-    return obj.value(QStringLiteral("favorites")).toArray().toVariantList();
+    const QVariantList list = obj.value(QStringLiteral("favorites")).toArray().toVariantList();
+    if (limit >= 100) {
+        m_favoriteKeys.clear();
+        for (const QVariant &entryVar : list) {
+            const QVariantMap mk = entryVar.toMap().value(QStringLiteral("media_key")).toMap();
+            const QString sKey = mk.value(QStringLiteral("site_key")).toString();
+            const QString iId = mk.value(QStringLiteral("item_id")).toString();
+            if (!sKey.isEmpty() && !iId.isEmpty()) {
+                m_favoriteKeys.insert(favoriteLookupKey(sKey, iId));
+            }
+        }
+    }
+    return list;
 }
 
 bool CoreBridge::toggleFavorite(const QVariantMap &item)
@@ -618,6 +664,7 @@ bool CoreBridge::toggleFavorite(const QVariantMap &item)
             && emk.value(QStringLiteral("item_id")).toString() == itemId) {
             const QByteArray c = configId.toUtf8(), s = siteKey.toUtf8(), i = itemId.toUtf8();
             takeRustString(iris_bridge_remove_favorite_json(m_handle, c.constData(), s.constData(), i.constData()));
+            m_favoriteKeys.remove(favoriteLookupKey(siteKey, itemId));
             return false;
         }
     }
@@ -634,6 +681,7 @@ bool CoreBridge::toggleFavorite(const QVariantMap &item)
     const QByteArray raw = QJsonDocument(payload).toJson(QJsonDocument::Compact);
     QJsonObject obj; QString err;
     if (!parseBridgeJson(takeRustString(iris_bridge_upsert_favorite_json(m_handle, raw.constData())), obj, err)) { setLastError(err); return false; }
+    m_favoriteKeys.insert(favoriteLookupKey(siteKey, itemId));
     return true;
 }
 

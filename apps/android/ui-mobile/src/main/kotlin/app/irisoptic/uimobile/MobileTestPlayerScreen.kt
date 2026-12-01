@@ -83,10 +83,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.irisoptic.player.danmaku.DanmakuOverlayConfig
+import app.irisoptic.player.danmaku.IrisDanmakuEntry
+import app.irisoptic.player.danmaku.IrisDanmakuMode
 import app.irisoptic.player.danmaku.IrisDanmakuOverlay
 import app.irisoptic.player.danmaku.rememberIrisDanmakuController
 import app.irisoptic.player.engine.PlaybackLifecycleState
 import app.irisoptic.player.engine.PlaybackMediaSpec
+import app.irisoptic.player.engine.PlayerProgress
 import app.irisoptic.player.engine.PlayerSnapshot
 import app.irisoptic.player.engine.PlayerEngineKind
 import app.irisoptic.player.engine.TrackOption
@@ -98,6 +101,10 @@ import app.irisoptic.player.util.PipHelper
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import uniffi.iris_ffi.FfiDanmakuItem
+import uniffi.iris_ffi.FfiDanmakuMode
+import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiPlayLine
 
 private val CinemaBlack = Color(0xFF000000)
@@ -130,9 +137,15 @@ fun MobileTestPlayerScreen(
     initialStartPositionMs: Long = 0L,
     playbackRequestId: Long = 0L,
     lines: List<FfiPlayLine> = emptyList(),
+    lineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
     currentLineIndex: Int = 0,
     currentEpisodeName: String = "",
     switchNotice: String? = null,
+    danmakuEnabled: Boolean = true,
+    danmakuItems: List<FfiDanmakuItem> = emptyList(),
+    isLoadingDanmaku: Boolean = false,
+    onDanmakuEnabledChange: (Boolean) -> Unit = {},
+    onReloadDanmaku: () -> Unit = {},
     onTryAutoFallbackLine: (String) -> Boolean = { false },
     onSwitchLineEpisode: (Int, Int) -> Unit = { _, _ -> },
     onClearSwitchNotice: () -> Unit = {},
@@ -144,9 +157,30 @@ fun MobileTestPlayerScreen(
 
     var urlInput by remember(initialUrl, playbackRequestId) { mutableStateOf(initialUrl ?: DEFAULT_TEST_STREAM_URL) }
     var currentTitle by remember(initialTitle, playbackRequestId) { mutableStateOf(initialTitle ?: "Big Buck Bunny 测试流") }
-    var preferSoftDecode by remember { mutableStateOf(true) }
-    var danmakuConfig by remember { mutableStateOf(DanmakuOverlayConfig()) }
+    var preferSoftDecode by remember { mutableStateOf(false) }
+    var danmakuConfig by remember { mutableStateOf(DanmakuOverlayConfig(enabled = danmakuEnabled)) }
     var actionNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(danmakuEnabled) {
+        if (danmakuConfig.enabled != danmakuEnabled) {
+            danmakuConfig = danmakuConfig.copy(enabled = danmakuEnabled)
+        }
+    }
+
+    val mappedDanmakuItems = remember(danmakuItems) {
+        danmakuItems.map { item ->
+            IrisDanmakuEntry(
+                timeMs = item.timeMs.toLong(),
+                mode = when (item.mode) {
+                    FfiDanmakuMode.SCROLL -> IrisDanmakuMode.SCROLL
+                    FfiDanmakuMode.TOP -> IrisDanmakuMode.TOP
+                    FfiDanmakuMode.BOTTOM -> IrisDanmakuMode.BOTTOM
+                },
+                colorRgb = item.colorRgb.toInt(),
+                text = item.text,
+            )
+        }
+    }
 
     var hudVisible by remember { mutableStateOf(true) }
     var hudTick by remember { mutableIntStateOf(0) }
@@ -298,11 +332,12 @@ fun MobileTestPlayerScreen(
             aspectMode = snapshot.aspectMode,
             modifier = Modifier.fillMaxSize(),
         )
-        IrisDanmakuOverlay(
+        MobileDanmakuLayer(
             controller = danmakuController,
             config = danmakuConfig,
             isPlaying = snapshot.isPlaying,
-            positionMs = snapshot.positionMs,
+            progressFlow = controller.progress,
+            danmakuItems = mappedDanmakuItems,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -474,6 +509,7 @@ fun MobileTestPlayerScreen(
         ) {
             MobilePlayerBottomBar(
                 snapshot = snapshot,
+                progressFlow = controller.progress,
                 scrubPositionMs = scrubPositionMs,
                 danmakuEnabled = danmakuConfig.enabled,
                 hasLines = lines.isNotEmpty(),
@@ -487,7 +523,7 @@ fun MobileTestPlayerScreen(
                     bumpHud()
                 },
                 onTogglePlayPause = {
-                    if (snapshot.durationMs <= 0L && !snapshot.isPlaying && urlInput.isNotBlank()) {
+                    if (controller.progress.value.durationMs <= 0L && !snapshot.isPlaying && urlInput.isNotBlank()) {
                         controller.load(
                             PlaybackMediaSpec(
                                 url = urlInput.trim(),
@@ -501,11 +537,11 @@ fun MobileTestPlayerScreen(
                     bumpHud()
                 },
                 onReplay10 = {
-                    controller.seekTo((snapshot.positionMs - 10_000L).coerceAtLeast(0L))
+                    controller.seekTo((controller.progress.value.positionMs - 10_000L).coerceAtLeast(0L))
                     bumpHud()
                 },
                 onForward10 = {
-                    controller.seekTo(snapshot.positionMs + 10_000L)
+                    controller.seekTo(controller.progress.value.positionMs + 10_000L)
                     bumpHud()
                 },
                 onOpenLineSheet = {
@@ -520,7 +556,9 @@ fun MobileTestPlayerScreen(
                     bumpHud()
                 },
                 onToggleDanmaku = {
-                    danmakuConfig = danmakuConfig.copy(enabled = !danmakuConfig.enabled)
+                    val nextEnabled = !danmakuConfig.enabled
+                    danmakuConfig = danmakuConfig.copy(enabled = nextEnabled)
+                    onDanmakuEnabledChange(nextEnabled)
                     bumpHud()
                 },
                 onOpenSettings = {
@@ -542,6 +580,7 @@ fun MobileTestPlayerScreen(
                 lines = lines,
                 currentLineIndex = currentLineIndex,
                 currentEpisodeName = currentEpisodeName,
+                lineProbeMap = lineProbeMap,
                 onSelectLineEpisode = { lineIdx, epIdx ->
                     showLineSheet = false
                     onSwitchLineEpisode(lineIdx, epIdx)
@@ -566,6 +605,8 @@ fun MobileTestPlayerScreen(
                 activeTab = settingsTab,
                 preferSoftDecode = preferSoftDecode,
                 danmakuConfig = danmakuConfig,
+                danmakuCount = danmakuItems.size,
+                isLoadingDanmaku = isLoadingDanmaku,
                 urlInput = urlInput,
                 onSelectTab = { settingsTab = it },
                 onClose = {
@@ -582,7 +623,12 @@ fun MobileTestPlayerScreen(
                 onSelectVideoTrack = controller::selectVideoTrack,
                 onSelectAudioTrack = controller::selectAudioTrack,
                 onSelectSubtitleTrack = controller::selectSubtitleTrack,
-                onUpdateDanmaku = { danmakuConfig = it },
+                onUpdateDanmaku = { updated ->
+                    val toggled = updated.enabled != danmakuConfig.enabled
+                    danmakuConfig = updated
+                    if (toggled) onDanmakuEnabledChange(updated.enabled)
+                },
+                onReloadDanmaku = onReloadDanmaku,
                 onSendSampleDanmaku = { danmakuController.sendSampleDanmaku() },
                 onUrlChange = { urlInput = it },
                 onLoadUrl = {
@@ -704,8 +750,78 @@ private fun MobilePlayerTopBar(
 }
 
 @Composable
+private fun MobileDanmakuLayer(
+    controller: app.irisoptic.player.danmaku.IrisDanmakuController,
+    config: DanmakuOverlayConfig,
+    isPlaying: Boolean,
+    progressFlow: StateFlow<PlayerProgress>,
+    danmakuItems: List<IrisDanmakuEntry>,
+    modifier: Modifier = Modifier,
+) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    IrisDanmakuOverlay(
+        controller = controller,
+        config = config,
+        isPlaying = isPlaying,
+        positionMs = progress.positionMs,
+        danmakuItems = danmakuItems,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun MobileTimelineRow(
+    progressFlow: StateFlow<PlayerProgress>,
+    scrubPositionMs: Long?,
+    onScrubChange: (Long) -> Unit,
+    onScrubCommit: (Long) -> Unit,
+) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    val durationMs = progress.durationMs.coerceAtLeast(0L)
+    val displayPosMs = (scrubPositionMs ?: progress.positionMs).coerceIn(0L, durationMs.coerceAtLeast(1L))
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = formatTimeMs(displayPosMs),
+            color = CinemaTextPrimary,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        Slider(
+            value = if (durationMs > 0L) displayPosMs.toFloat() else 0f,
+            onValueChange = { if (durationMs > 0L) onScrubChange(it.toLong()) },
+            onValueChangeFinished = { scrubPositionMs?.let(onScrubCommit) },
+            valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+            enabled = durationMs > 0L,
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = CinemaAccent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.24f),
+                disabledThumbColor = Color.White.copy(alpha = 0.4f),
+                disabledActiveTrackColor = CinemaAccent.copy(alpha = 0.4f),
+                disabledInactiveTrackColor = Color.White.copy(alpha = 0.14f),
+            ),
+        )
+        Text(
+            text = formatTimeMs(durationMs),
+            color = CinemaTextSecondary,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
+@Composable
 private fun MobilePlayerBottomBar(
     snapshot: PlayerSnapshot,
+    progressFlow: StateFlow<PlayerProgress>,
     scrubPositionMs: Long?,
     danmakuEnabled: Boolean,
     hasLines: Boolean,
@@ -719,9 +835,6 @@ private fun MobilePlayerBottomBar(
     onToggleDanmaku: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    val durationMs = snapshot.durationMs.coerceAtLeast(0L)
-    val displayPosMs = (scrubPositionMs ?: snapshot.positionMs).coerceIn(0L, durationMs.coerceAtLeast(1L))
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -733,43 +846,13 @@ private fun MobilePlayerBottomBar(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Full-width precision timeline with tabular timecodes
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = formatTimeMs(displayPosMs),
-                color = CinemaTextPrimary,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Slider(
-                value = if (durationMs > 0L) displayPosMs.toFloat() else 0f,
-                onValueChange = { if (durationMs > 0L) onScrubChange(it.toLong()) },
-                onValueChangeFinished = { scrubPositionMs?.let(onScrubCommit) },
-                valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
-                enabled = durationMs > 0L,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(28.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = CinemaAccent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                    disabledThumbColor = Color.White.copy(alpha = 0.4f),
-                    disabledActiveTrackColor = CinemaAccent.copy(alpha = 0.4f),
-                    disabledInactiveTrackColor = Color.White.copy(alpha = 0.14f),
-                ),
-            )
-            Text(
-                text = formatTimeMs(durationMs),
-                color = CinemaTextSecondary,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
+        // Full-width precision timeline with localized progress subscription
+        MobileTimelineRow(
+            progressFlow = progressFlow,
+            scrubPositionMs = scrubPositionMs,
+            onScrubChange = onScrubChange,
+            onScrubCommit = onScrubCommit,
+        )
 
         // Icon-first transport row
         Row(
@@ -901,6 +984,8 @@ private fun MobilePlayerSettingsSheet(
     activeTab: MobileSettingsTab,
     preferSoftDecode: Boolean,
     danmakuConfig: DanmakuOverlayConfig,
+    danmakuCount: Int,
+    isLoadingDanmaku: Boolean,
     urlInput: String,
     onSelectTab: (MobileSettingsTab) -> Unit,
     onClose: () -> Unit,
@@ -912,6 +997,7 @@ private fun MobilePlayerSettingsSheet(
     onSelectAudioTrack: (String) -> Unit,
     onSelectSubtitleTrack: (String) -> Unit,
     onUpdateDanmaku: (DanmakuOverlayConfig) -> Unit,
+    onReloadDanmaku: () -> Unit,
     onSendSampleDanmaku: () -> Unit,
     onUrlChange: (String) -> Unit,
     onLoadUrl: () -> Unit,
@@ -1036,7 +1122,16 @@ private fun MobilePlayerSettingsSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("启用弹幕叠加", color = CinemaTextPrimary, fontSize = 14.sp)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("启用弹幕叠加", color = CinemaTextPrimary, fontSize = 14.sp)
+                                val danmakuStatusText = when {
+                                    !danmakuConfig.enabled -> "已关闭直连弹幕"
+                                    isLoadingDanmaku -> "正在匹配直连弹幕…"
+                                    danmakuCount > 0 -> "已加载 $danmakuCount 条直连弹幕"
+                                    else -> "暂无匹配直连弹幕"
+                                }
+                                Text(danmakuStatusText, color = CinemaTextSecondary, fontSize = 12.sp)
+                            }
                             Switch(
                                 checked = danmakuConfig.enabled,
                                 onCheckedChange = { onUpdateDanmaku(danmakuConfig.copy(enabled = it)) },
@@ -1067,12 +1162,25 @@ private fun MobilePlayerSettingsSheet(
                             range = 0.5f..2.0f,
                             onChange = { onUpdateDanmaku(danmakuConfig.copy(speedFactor = it)) },
                         )
-                        OutlinedButton(
-                            onClick = onSendSampleDanmaku,
-                            border = BorderStroke(1.dp, CinemaHairline),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CinemaTextPrimary),
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("发送测试弹幕", fontSize = 13.sp)
+                            OutlinedButton(
+                                onClick = onReloadDanmaku,
+                                enabled = danmakuConfig.enabled && !isLoadingDanmaku,
+                                border = BorderStroke(1.dp, CinemaHairline),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CinemaTextPrimary),
+                            ) {
+                                Text(if (isLoadingDanmaku) "拉取中…" else "重新拉取弹幕", fontSize = 13.sp)
+                            }
+                            OutlinedButton(
+                                onClick = onSendSampleDanmaku,
+                                border = BorderStroke(1.dp, CinemaHairline),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CinemaTextPrimary),
+                            ) {
+                                Text("发送测试弹幕", fontSize = 13.sp)
+                            }
                         }
                     }
 
