@@ -170,6 +170,58 @@ final class IpcServerTest {
         assertEquals("bye", byId.get(103).getString("data"));
     }
 
+    @Test
+    void forwardsCamelCaseAndSnakeCaseVipFlagsAndSiteKeyInIpcRequests(@TempDir Path tempDir) throws Exception {
+        Path jarPath = TestJarBuilder.buildSampleSpiderJar(tempDir.resolve("ipc-vip-build"));
+        DesktopContext ctx = new DesktopContext(tempDir.resolve("host-data"));
+
+        String playCamel = new JSONObject()
+                .put("id", 1)
+                .put("op", "play")
+                .put("jar_path", jarPath.toString())
+                .put("class_name", TestJarBuilder.SAMPLE_SPIDER_CLASS)
+                .put("site_key", "custom_ipc_key")
+                .put("params", new JSONObject()
+                        .put("flag", "qq")
+                        .put("id", "ep1")
+                        .put("vipFlags", List.of("qq", "iqiyi", "youku")))
+                .toString();
+        String playSnake = new JSONObject()
+                .put("id", 2)
+                .put("op", "play")
+                .put("jar_path", jarPath.toString())
+                .put("class_name", TestJarBuilder.SAMPLE_SPIDER_CLASS)
+                .put("params", new JSONObject()
+                        .put("flag", "mgtv")
+                        .put("id", "ep2")
+                        .put("vip_flags", List.of("mgtv", "bilibili")))
+                .toString();
+        String shutdown = new JSONObject().put("id", 3).put("op", "shutdown").toString();
+
+        String payload = String.join("\n", playCamel, playSnake, shutdown) + "\n";
+        ByteArrayInputStream in = new ByteArrayInputStream(payload.getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        try (JarSpiderHost host = new JarSpiderHost(ctx)) {
+            new IpcServer(host).serve(in, out);
+        }
+
+        String[] lines = out.toString(StandardCharsets.UTF_8).trim().split("\\R");
+        assertEquals(3, lines.length);
+
+        Map<Integer, JSONObject> byId = new HashMap<>();
+        for (String line : lines) {
+            JSONObject obj = new JSONObject(line);
+            byId.put(obj.getInt("id"), obj);
+        }
+
+        JSONObject r1Data = new JSONObject(byId.get(1).getString("data"));
+        assertEquals(3, r1Data.getInt("vip_count"));
+
+        JSONObject r2Data = new JSONObject(byId.get(2).getString("data"));
+        assertEquals(2, r2Data.getInt("vip_count"));
+    }
+
     private static Path buildSlowSpiderJar(Path workDir) throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {

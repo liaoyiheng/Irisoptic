@@ -3,7 +3,7 @@ use iris_model::{
     SiteDescriptor,
 };
 
-use crate::types::FfiSourceProtocol;
+use crate::types::{FfiHeaderEntry, FfiSourceProtocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiConfigDocumentKind {
@@ -35,6 +35,10 @@ pub struct FfiSiteDescriptor {
     pub changeable: bool,
     pub enabled: bool,
     pub support_reason: Option<String>,
+    pub jar: Option<String>,
+    pub player_type: Option<i32>,
+    pub timeout_sec: Option<u32>,
+    pub click: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -42,6 +46,8 @@ pub struct FfiParseEntry {
     pub name: String,
     pub raw_type: i32,
     pub url: String,
+    pub ext_flags: Vec<String>,
+    pub ext_headers: Vec<FfiHeaderEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -62,6 +68,7 @@ pub struct FfiConfigCandidate {
     pub spider: Option<String>,
     pub wallpaper: Option<String>,
     pub warnings: Vec<String>,
+    pub flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -133,6 +140,10 @@ impl From<SiteDescriptor> for FfiSiteDescriptor {
             changeable: value.changeable,
             enabled: value.enabled,
             support_reason: value.support_reason,
+            jar: value.jar,
+            player_type: value.player_type,
+            timeout_sec: value.timeout_sec,
+            click: value.click,
         }
     }
 }
@@ -153,6 +164,10 @@ impl From<FfiSiteDescriptor> for SiteDescriptor {
             changeable: value.changeable,
             enabled: value.enabled,
             support_reason: value.support_reason,
+            jar: value.jar,
+            player_type: value.player_type,
+            timeout_sec: value.timeout_sec,
+            click: value.click,
         }
     }
 }
@@ -163,6 +178,8 @@ impl From<ParseEntry> for FfiParseEntry {
             name: value.name,
             raw_type: value.raw_type,
             url: value.url,
+            ext_flags: value.ext_flags,
+            ext_headers: value.ext_headers.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -173,6 +190,8 @@ impl From<FfiParseEntry> for ParseEntry {
             name: value.name,
             raw_type: value.raw_type,
             url: value.url,
+            ext_flags: value.ext_flags,
+            ext_headers: value.ext_headers.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -209,6 +228,7 @@ impl From<ConfigCandidate> for FfiConfigCandidate {
             spider: value.spider,
             wallpaper: value.wallpaper,
             warnings: value.warnings,
+            flags: value.flags,
         }
     }
 }
@@ -225,6 +245,7 @@ impl From<FfiConfigCandidate> for ConfigCandidate {
             spider: value.spider,
             wallpaper: value.wallpaper,
             warnings: value.warnings,
+            flags: value.flags,
         }
     }
 }

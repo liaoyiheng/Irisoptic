@@ -217,6 +217,35 @@ pub(crate) fn resolve_cms_token(
         };
     }
 
+    if let Some(stripped_video) = strip_prefix_ignore_case(&clean_token, "video://") {
+        let trimmed_video = stripped_video.trim();
+        if trimmed_video.is_empty() {
+            return ResolveOutcome::Unsupported {
+                reason: "empty episode token".to_string(),
+            };
+        }
+        return ResolveOutcome::NeedsParser {
+            raw_url: trimmed_video.to_string(),
+            headers: inline_headers,
+        };
+    }
+
+    if has_prefix_ignore_case(&clean_token, "proxy://") {
+        return ResolveOutcome::Direct(PlayRequest {
+            media_key,
+            episode_key: episode.key.clone(),
+            line_key: line_key.to_string(),
+            format_hint: None,
+            url: clean_token,
+            headers: inline_headers,
+            subtitles: Vec::new(),
+            start_position_ms: 0,
+            request_generation: generation,
+            danmaku_url: None,
+            format_hint_override: None,
+        });
+    }
+
     if is_direct_media_url(&clean_token) {
         return ResolveOutcome::Direct(PlayRequest {
             media_key,
@@ -228,6 +257,8 @@ pub(crate) fn resolve_cms_token(
             subtitles: Vec::new(),
             start_position_ms: 0,
             request_generation: generation,
+            danmaku_url: None,
+            format_hint_override: None,
         });
     }
 
@@ -303,6 +334,19 @@ pub fn parse_tvbox_player_content(
     let mut headers = parse_headers(obj.get("header").or_else(|| obj.get("headers")));
     merge_headers(&mut headers, inline_headers);
 
+    let is_proxy_url = has_prefix_ignore_case(&url, "proxy://");
+    let mut forced_video_parse = false;
+    if let Some(stripped_video) = strip_prefix_ignore_case(&url, "video://") {
+        let trimmed_video = stripped_video.trim();
+        if trimmed_video.is_empty() {
+            return Ok(ResolveOutcome::Unsupported {
+                reason: format!("{source_label} returned empty video:// url"),
+            });
+        }
+        url = trimmed_video.to_string();
+        forced_video_parse = true;
+    }
+
     let play_url = obj
         .get("playUrl")
         .or_else(|| obj.get("play_url"))
@@ -310,7 +354,7 @@ pub fn parse_tvbox_player_content(
         .map(str::trim)
         .unwrap_or_default();
     let has_valid_play_url =
-        play_url.starts_with("http://") || play_url.starts_with("https://");
+        !is_proxy_url && (play_url.starts_with("http://") || play_url.starts_with("https://"));
     if has_valid_play_url && !url.starts_with(play_url) {
         url = if play_url.ends_with('=') || play_url.ends_with('?') {
             format!("{play_url}{}", percent_encode_url_component(&url))
@@ -319,8 +363,18 @@ pub fn parse_tvbox_player_content(
         };
     }
 
-    let parse_flag = parse_flag_value(obj.get("parse"));
-    let jx_flag = parse_flag_value(obj.get("jx"));
+    let parse_flag = if is_proxy_url {
+        0
+    } else if forced_video_parse {
+        1
+    } else {
+        parse_flag_value(obj.get("parse"))
+    };
+    let jx_flag = if is_proxy_url {
+        0
+    } else {
+        parse_flag_value(obj.get("jx"))
+    };
     let play_url_needs_parser = has_valid_play_url && !is_direct_media_url(&url);
 
     if parse_flag == 1 || jx_flag == 1 || play_url_needs_parser {
@@ -331,17 +385,49 @@ pub fn parse_tvbox_player_content(
     }
 
     let subtitles = parse_subtitles(obj.get("sub").or_else(|| obj.get("subs")));
+    let danmaku_url = obj
+        .get("danmaku")
+        .or_else(|| obj.get("danmuku"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let format_hint = infer_format_hint(&url);
+    let format_hint_override = obj
+        .get("format")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
     Ok(ResolveOutcome::Direct(PlayRequest {
         media_key,
         episode_key: episode.key.clone(),
         line_key: line_key.to_string(),
-        format_hint: infer_format_hint(&url),
+        format_hint,
         url,
         headers,
         subtitles,
         start_position_ms: 0,
         request_generation: generation,
+        danmaku_url,
+        format_hint_override,
     }))
+}
+
+fn has_prefix_ignore_case(value: &str, prefix: &str) -> bool {
+    value
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+fn strip_prefix_ignore_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    if has_prefix_ignore_case(value, prefix) {
+        Some(&value[prefix.len()..])
+    } else {
+        None
+    }
 }
 
 fn extract_play_url(val: Option<&Value>) -> String {

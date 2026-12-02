@@ -132,6 +132,10 @@ mod tests {
             changeable: false,
             enabled: true,
             support_reason: None,
+            jar: None,
+            player_type: None,
+            timeout_sec: None,
+            click: None,
         };
         let adapter = JsSpiderAdapter::new(
             "cfg-js",

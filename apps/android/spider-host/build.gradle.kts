@@ -24,5 +24,11 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
 
+    api("com.squareup.okhttp3:okhttp:4.12.0")
+    api("org.jsoup:jsoup:1.17.2")
+    api("com.google.code.gson:gson:2.10.1")
+    api("org.nanohttpd:nanohttpd:2.3.1")
+    api("org.apache.commons:commons-lang3:3.14.0")
+
     testImplementation("junit:junit:4.13.2")
 }

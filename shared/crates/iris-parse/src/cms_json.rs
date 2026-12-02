@@ -73,7 +73,7 @@ pub fn parse_cms_json_detail(
             item_id,
         },
         title,
-        poster_url: get_opt_string(item, "vod_pic"),
+        poster_url: get_opt_string(item, "vod_pic_hd").or_else(|| get_opt_string(item, "vod_pic")),
         remarks: get_opt_string(item, "vod_remarks"),
         year: get_opt_string(item, "vod_year"),
         area: get_opt_string(item, "vod_area"),
@@ -81,6 +81,7 @@ pub fn parse_cms_json_detail(
         director: get_opt_string(item, "vod_director"),
         description: get_opt_string(item, "vod_content"),
         lines,
+        backdrop_url: get_opt_string(item, "vod_pic_landscape"),
     })
 }
 
@@ -179,10 +180,12 @@ fn parse_media_cards(config_id: &str, site_key: &str, root: &Map<String, Value>)
                 item_id,
             },
             title,
-            poster_url: get_opt_string(obj, "vod_pic"),
+            poster_url: get_opt_string(obj, "vod_pic_hd").or_else(|| get_opt_string(obj, "vod_pic")),
             remarks: get_opt_string(obj, "vod_remarks"),
             year: get_opt_string(obj, "vod_year"),
             is_folder,
+            backdrop_url: get_opt_string(obj, "vod_pic_landscape"),
+            synopsis: None,
         });
     }
     out
@@ -280,5 +283,56 @@ mod tests {
         assert_eq!(page.page, 2);
         assert_eq!(page.page_count, None);
         assert!(page.items.is_empty());
+    }
+
+    #[test]
+    fn prefers_vod_pic_hd_and_maps_vod_pic_landscape_for_cards_and_detail() {
+        let raw = r#"{
+            "page": 1,
+            "pagecount": 1,
+            "list": [
+                {
+                    "vod_id": "1",
+                    "vod_name": "HD Cover",
+                    "vod_pic": "https://img.example/sd.jpg",
+                    "vod_pic_hd": "https://img.example/hd.jpg",
+                    "vod_pic_landscape": "https://img.example/land.jpg"
+                },
+                {
+                    "vod_id": "2",
+                    "vod_name": "Empty HD Fallback",
+                    "vod_pic": "https://img.example/sd2.jpg",
+                    "vod_pic_hd": "   ",
+                    "vod_pic_landscape": ""
+                }
+            ]
+        }"#;
+
+        let page = parse_cms_json_list("cfg1", "demo_json", raw, 1).expect("parse list");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].poster_url.as_deref(), Some("https://img.example/hd.jpg"));
+        assert_eq!(page.items[0].backdrop_url.as_deref(), Some("https://img.example/land.jpg"));
+        assert_eq!(page.items[1].poster_url.as_deref(), Some("https://img.example/sd2.jpg"));
+        assert_eq!(page.items[1].backdrop_url, None);
+
+        let detail = parse_cms_json_detail("cfg1", "demo_json", raw).expect("parse detail");
+        assert_eq!(detail.poster_url.as_deref(), Some("https://img.example/hd.jpg"));
+        assert_eq!(detail.backdrop_url.as_deref(), Some("https://img.example/land.jpg"));
+
+        let fallback_detail_raw = r#"{
+            "list": [
+                {
+                    "vod_id": "2",
+                    "vod_name": "Fallback Detail",
+                    "vod_pic": "https://img.example/sd2.jpg",
+                    "vod_pic_hd": "",
+                    "vod_pic_landscape": "https://img.example/land2.jpg"
+                }
+            ]
+        }"#;
+        let fallback_detail =
+            parse_cms_json_detail("cfg1", "demo_json", fallback_detail_raw).expect("parse fallback detail");
+        assert_eq!(fallback_detail.poster_url.as_deref(), Some("https://img.example/sd2.jpg"));
+        assert_eq!(fallback_detail.backdrop_url.as_deref(), Some("https://img.example/land2.jpg"));
     }
 }

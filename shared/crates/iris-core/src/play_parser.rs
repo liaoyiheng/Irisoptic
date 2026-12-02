@@ -1,12 +1,15 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use iris_model::{HeaderEntry, ParseEntry};
+use iris_model::{HeaderEntry, ParseEntry, SubtitleTrack};
 use iris_net::HttpFetcher;
 use iris_parse::resolve_relative_url;
 use iris_source::{
-    is_direct_media_url, merge_headers, percent_encode_url_component, split_tvbox_inline_headers,
+    DEFAULT_VIP_FLAGS, is_direct_media_url, merge_headers, percent_encode_url_component,
+    split_tvbox_inline_headers,
 };
 use serde_json::{Map, Value};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 #[path = "html_sniffer.rs"]
@@ -23,30 +26,56 @@ const HTML_SNIFF_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_WEB_PARSERS: usize = 3;
 const WEB_PARSER_TIMEOUT: Duration = Duration::from_secs(4);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParsedPlayResult {
+    pub url: String,
+    pub headers: Vec<HeaderEntry>,
+    pub subtitles: Vec<SubtitleTrack>,
+    pub danmaku_url: Option<String>,
+    pub format_hint_override: Option<String>,
+}
+
 /// Executes the full TVBox playback resolution chain for a `NeedsParser` HTTP(S) URL:
 /// 1. Direct media check
-/// 2. Type 1 JSON API parsers (`parses` with `raw_type == 1`, max 5, 5s each)
+/// 2. Type 1 JSON API parsers (`parses` with `raw_type == 1`, filtered by `play_flag`/`flags`,
+///    raced concurrently like TVBoxOS `JsonParallel`, max 5, 5s timeout)
 /// 3. Enhanced HTML / MacCMS (`encrypt=1/2`) / 1-hop `iframe` sniffing (6s)
 /// 4. Type 0 Web parser sniffing fallback (`parses` with `raw_type == 0`, max 3, 4s each)
 pub(super) async fn resolve_needs_parser(
-    fetcher: &dyn HttpFetcher,
+    fetcher: Arc<dyn HttpFetcher>,
     raw_url: &str,
     headers: &[HeaderEntry],
     parses: &[ParseEntry],
+    play_flag: &str,
+    config_flags: &[String],
     cancel: CancellationToken,
-) -> Option<(String, Vec<HeaderEntry>)> {
+) -> Option<ParsedPlayResult> {
     if cancel.is_cancelled() {
         return None;
     }
 
     // Step 1: Direct media URL can be promoted immediately without network calls.
     if is_direct_media_url(raw_url) {
-        return Some((raw_url.to_string(), headers.to_vec()));
+        return Some(ParsedPlayResult {
+            url: raw_url.to_string(),
+            headers: headers.to_vec(),
+            subtitles: Vec::new(),
+            danmaku_url: None,
+            format_hint_override: None,
+        });
     }
 
-    // Step 2: Type 1 JSON API parsers.
-    if let Some(resolved) =
-        try_json_parsers(fetcher, raw_url, headers, parses, cancel.clone()).await
+    // Step 2: Concurrent Type 1 JSON API parsers (JsonParallel).
+    if let Some(resolved) = try_json_parsers_parallel(
+        Arc::clone(&fetcher),
+        raw_url,
+        headers,
+        parses,
+        play_flag,
+        config_flags,
+        cancel.clone(),
+    )
+    .await
     {
         return Some(resolved);
     }
@@ -55,60 +84,167 @@ pub(super) async fn resolve_needs_parser(
     }
 
     // Step 3: Direct page HTML / MacCMS / 1-hop iframe sniffing.
-    if let Some(resolved) =
-        try_sniff_html_media_url(fetcher, raw_url, headers, HTML_SNIFF_TIMEOUT, cancel.clone())
-            .await
+    if let Some((url, sniffed_headers)) = try_sniff_html_media_url(
+        fetcher.as_ref(),
+        raw_url,
+        headers,
+        HTML_SNIFF_TIMEOUT,
+        cancel.clone(),
+    )
+    .await
     {
-        return Some(resolved);
+        return Some(ParsedPlayResult {
+            url,
+            headers: sniffed_headers,
+            subtitles: Vec::new(),
+            danmaku_url: None,
+            format_hint_override: None,
+        });
     }
     if cancel.is_cancelled() {
         return None;
     }
 
     // Step 4: Type 0 Web parser sniffing fallback.
-    try_web_parsers(fetcher, raw_url, headers, parses, cancel).await
+    let (url, sniffed_headers) =
+        try_web_parsers(fetcher.as_ref(), raw_url, headers, parses, play_flag, cancel).await?;
+    Some(ParsedPlayResult {
+        url,
+        headers: sniffed_headers,
+        subtitles: Vec::new(),
+        danmaku_url: None,
+        format_hint_override: None,
+    })
 }
 
-async fn try_json_parsers(
-    fetcher: &dyn HttpFetcher,
+fn select_parsers_for_flag<'a>(
+    parses: &'a [ParseEntry],
+    raw_type: i32,
+    play_flag: &str,
+    config_flags: &[String],
+    limit: usize,
+) -> Vec<&'a ParseEntry> {
+    let flag_trimmed = play_flag.trim();
+    let eligible: Vec<&ParseEntry> = parses
+        .iter()
+        .filter(|p| p.raw_type == raw_type && is_http_url(p.url.trim()))
+        .collect();
+
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+
+    let mut matched_specific: Vec<&ParseEntry> = Vec::new();
+    let mut generic: Vec<&ParseEntry> = Vec::new();
+
+    for p in &eligible {
+        if p.ext_flags.is_empty() {
+            generic.push(*p);
+        } else if !flag_trimmed.is_empty()
+            && p.ext_flags
+                .iter()
+                .any(|f| f.trim().eq_ignore_ascii_case(flag_trimmed))
+        {
+            matched_specific.push(*p);
+        }
+    }
+
+    let is_vip_or_flagged = !flag_trimmed.is_empty()
+        && (config_flags
+            .iter()
+            .any(|f| f.trim().eq_ignore_ascii_case(flag_trimmed))
+            || DEFAULT_VIP_FLAGS
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(flag_trimmed)));
+
+    let mut ordered = Vec::with_capacity(limit);
+    for p in matched_specific {
+        if ordered.len() >= limit {
+            break;
+        }
+        ordered.push(p);
+    }
+    if is_vip_or_flagged || ordered.is_empty() {
+        for p in generic {
+            if ordered.len() >= limit {
+                break;
+            }
+            ordered.push(p);
+        }
+    }
+    if ordered.is_empty() {
+        for p in eligible {
+            if ordered.len() >= limit {
+                break;
+            }
+            ordered.push(p);
+        }
+    }
+    ordered
+}
+
+async fn try_json_parsers_parallel(
+    fetcher: Arc<dyn HttpFetcher>,
     raw_url: &str,
     original_headers: &[HeaderEntry],
     parses: &[ParseEntry],
+    play_flag: &str,
+    config_flags: &[String],
     cancel: CancellationToken,
-) -> Option<(String, Vec<HeaderEntry>)> {
-    let ua_headers = vec![HeaderEntry {
-        name: "User-Agent".to_string(),
-        value: CHROME_USER_AGENT.to_string(),
-    }];
+) -> Option<ParsedPlayResult> {
+    let selected = select_parsers_for_flag(parses, 1, play_flag, config_flags, MAX_JSON_PARSERS);
+    if selected.is_empty() {
+        return None;
+    }
 
-    for parser in parses
-        .iter()
-        .filter(|p| p.raw_type == 1 && is_http_url(p.url.trim()))
-        .take(MAX_JSON_PARSERS)
-    {
-        if cancel.is_cancelled() {
-            return None;
-        }
+    let race_cancel = cancel.child_token();
+    let mut join_set = JoinSet::new();
+
+    for parser in selected {
         let req_url = build_parser_request_url(&parser.url, raw_url);
-        let attempt_cancel = cancel.child_token();
-        let fetched = tokio::time::timeout(
-            JSON_PARSER_TIMEOUT,
-            fetcher.get_text(&req_url, &ua_headers, attempt_cancel.clone()),
-        )
-        .await;
-        let body = match fetched {
-            Ok(Ok(text)) => text,
-            Ok(Err(_)) => continue,
-            Err(_) => {
-                attempt_cancel.cancel();
-                continue;
-            }
-        };
-        if let Some(resolved) = parse_json_parser_response(&body, raw_url, original_headers) {
-            return Some(resolved);
+        let mut req_headers = parser.ext_headers.clone();
+        if !req_headers
+            .iter()
+            .any(|h| h.name.eq_ignore_ascii_case("user-agent"))
+        {
+            req_headers.push(HeaderEntry {
+                name: "User-Agent".to_string(),
+                value: CHROME_USER_AGENT.to_string(),
+            });
+        }
+        let f = Arc::clone(&fetcher);
+        let raw_owned = raw_url.to_string();
+        let orig_headers = original_headers.to_vec();
+        let attempt_cancel = race_cancel.child_token();
+
+        join_set.spawn(async move {
+            let fetched = tokio::time::timeout(
+                JSON_PARSER_TIMEOUT,
+                f.get_text(&req_url, &req_headers, attempt_cancel.clone()),
+            )
+            .await;
+            let body = match fetched {
+                Ok(Ok(text)) => text,
+                Ok(Err(_)) => return None,
+                Err(_) => {
+                    attempt_cancel.cancel();
+                    return None;
+                }
+            };
+            parse_json_parser_response(&body, &raw_owned, &orig_headers)
+        });
+    }
+
+    let mut winner = None;
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(Some(resolved)) = joined {
+            race_cancel.cancel();
+            winner = Some(resolved);
+            break;
         }
     }
-    None
+    join_set.abort_all();
+    winner
 }
 
 async fn try_web_parsers(
@@ -116,21 +252,21 @@ async fn try_web_parsers(
     raw_url: &str,
     original_headers: &[HeaderEntry],
     parses: &[ParseEntry],
+    play_flag: &str,
     cancel: CancellationToken,
 ) -> Option<(String, Vec<HeaderEntry>)> {
-    for parser in parses
-        .iter()
-        .filter(|p| p.raw_type == 0 && is_http_url(p.url.trim()))
-        .take(MAX_WEB_PARSERS)
-    {
+    let selected = select_parsers_for_flag(parses, 0, play_flag, &[], MAX_WEB_PARSERS);
+    for parser in selected {
         if cancel.is_cancelled() {
             return None;
         }
         let req_url = build_parser_request_url(&parser.url, raw_url);
+        let mut req_headers = original_headers.to_vec();
+        merge_headers(&mut req_headers, parser.ext_headers.clone());
         if let Some(resolved) = try_sniff_html_media_url(
             fetcher,
             &req_url,
-            original_headers,
+            &req_headers,
             WEB_PARSER_TIMEOUT,
             cancel.clone(),
         )
@@ -198,8 +334,10 @@ fn build_parser_request_url(parser_url: &str, raw_url: &str) -> String {
     let encoded = percent_encode_url_component(raw_url);
     if base.ends_with('=') || base.ends_with('?') || base.ends_with('&') {
         format!("{base}{encoded}")
+    } else if base.contains('?') {
+        format!("{base}&url={encoded}")
     } else {
-        format!("{base}{encoded}")
+        format!("{base}?url={encoded}")
     }
 }
 
@@ -207,7 +345,7 @@ fn parse_json_parser_response(
     body: &str,
     raw_url: &str,
     original_headers: &[HeaderEntry],
-) -> Option<(String, Vec<HeaderEntry>)> {
+) -> Option<ParsedPlayResult> {
     let cleaned = body.trim_start_matches('\u{feff}').trim();
     let value: Value = serde_json::from_str(cleaned).ok()?;
     let obj = value.as_object()?;
@@ -229,7 +367,91 @@ fn parse_json_parser_response(
     merge_headers(&mut headers, inline_headers);
     merge_headers(&mut headers, original_headers.to_vec());
 
-    Some((clean_url, headers))
+    let subtitles = parse_json_subtitles(
+        obj.get("subs")
+            .or_else(|| obj.get("subtitles"))
+            .or_else(|| data_obj.and_then(|d| d.get("subs").or_else(|| d.get("subtitles")))),
+    );
+    let danmaku_url = extract_non_empty_str(
+        obj.get("danmaku")
+            .or_else(|| obj.get("danmuku"))
+            .or_else(|| data_obj.and_then(|d| d.get("danmaku").or_else(|| d.get("danmuku")))),
+    );
+    let format_hint_override = extract_non_empty_str(
+        obj.get("format")
+            .or_else(|| data_obj.and_then(|d| d.get("format"))),
+    );
+
+    Some(ParsedPlayResult {
+        url: clean_url,
+        headers,
+        subtitles,
+        danmaku_url,
+        format_hint_override,
+    })
+}
+
+fn extract_non_empty_str(val: Option<&Value>) -> Option<String> {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn parse_json_subtitles(val: Option<&Value>) -> Vec<SubtitleTrack> {
+    let Some(v) = val else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    match v {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.push(SubtitleTrack {
+                    url: trimmed.to_string(),
+                    title: None,
+                    language: None,
+                    format: None,
+                });
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                match item {
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            out.push(SubtitleTrack {
+                                url: trimmed.to_string(),
+                                title: None,
+                                language: None,
+                                format: None,
+                            });
+                        }
+                    }
+                    Value::Object(map) => {
+                        let Some(url) = map
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        out.push(SubtitleTrack {
+                            url: url.to_string(),
+                            title: extract_non_empty_str(map.get("name").or_else(|| map.get("title"))),
+                            language: extract_non_empty_str(map.get("lang").or_else(|| map.get("language"))),
+                            format: extract_non_empty_str(map.get("format")),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 fn extract_url_field(val: Option<&Value>) -> Option<String> {
@@ -349,3 +571,35 @@ fn with_default_user_agent(base_headers: &[HeaderEntry]) -> Vec<HeaderEntry> {
 #[cfg(test)]
 #[path = "play_parser_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod build_url_tests {
+    use super::build_parser_request_url;
+
+    #[test]
+    fn builds_parser_request_url_for_all_base_endings() {
+        let raw = "https://v.qq.com/x/cover/abc.html?a=1";
+        let expected_encoded = "https%3A%2F%2Fv.qq.com%2Fx%2Fcover%2Fabc.html%3Fa%3D1";
+
+        assert_eq!(
+            build_parser_request_url("https://jx.test/api?url=", raw),
+            format!("https://jx.test/api?url={expected_encoded}")
+        );
+        assert_eq!(
+            build_parser_request_url("https://jx.test/api?", raw),
+            format!("https://jx.test/api?{expected_encoded}")
+        );
+        assert_eq!(
+            build_parser_request_url("https://jx.test/api?k=1&", raw),
+            format!("https://jx.test/api?k=1&{expected_encoded}")
+        );
+        assert_eq!(
+            build_parser_request_url(" https://jx.test/api?key=abc ", raw),
+            format!("https://jx.test/api?key=abc&url={expected_encoded}")
+        );
+        assert_eq!(
+            build_parser_request_url("https://jx.test/api", raw),
+            format!("https://jx.test/api?url={expected_encoded}")
+        );
+    }
+}

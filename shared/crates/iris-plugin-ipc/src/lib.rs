@@ -10,7 +10,8 @@ mod hash;
 mod protocol;
 
 pub use adapter::{IpcSpiderAdapter, IpcSpiderConfig};
-pub use client::PluginProcessClient;
+pub use async_trait::async_trait;
+pub use client::{PluginInvoker, PluginProcessClient};
 pub use hash::{sha256_bytes_hex, sha256_file_hex, verify_file_sha256};
 pub use protocol::{PluginHostKind, PluginLaunchSpec, PluginOp, PluginRequest, PluginResponse};
 
@@ -84,6 +85,10 @@ mod tests {
             changeable: true,
             enabled: true,
             support_reason: None,
+            jar: None,
+            player_type: None,
+            timeout_sec: None,
+            click: None,
         }
     }
 
@@ -172,7 +177,7 @@ mod tests {
                 class_name: None,
                 request_timeout: Some(Duration::from_secs(5)),
             },
-            Arc::clone(&client),
+            Arc::clone(&client) as Arc<dyn PluginInvoker>,
         );
 
         // 2. Home

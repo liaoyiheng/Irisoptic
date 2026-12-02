@@ -1,17 +1,26 @@
 #pragma once
 
-#include <QQuickFramebufferObject>
+#include <QElapsedTimer>
+#include <QQuickRhiItem>
 #include <QString>
 #include <QVariantList>
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 
 #include <mpv/client.h>
 
 class MpvStreamFilter;
+class MpvVideoItem;
 
-class MpvVideoItem : public QQuickFramebufferObject
+struct MpvUpdateGate {
+    std::mutex mutex;
+    MpvVideoItem *item = nullptr;
+    std::atomic<bool> updateQueued{false};
+};
+
+class MpvVideoItem : public QQuickRhiItem
 {
     Q_OBJECT
 
@@ -25,6 +34,7 @@ class MpvVideoItem : public QQuickFramebufferObject
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY mutedChanged)
     Q_PROPERTY(int bufferingPercent READ bufferingPercent NOTIFY bufferingPercentChanged)
     Q_PROPERTY(QString aspectMode READ aspectMode WRITE setAspectMode NOTIFY aspectModeChanged)
+    Q_PROPERTY(QString hwdecMode READ hwdecMode NOTIFY hwdecModeChanged)
     Q_PROPERTY(QVariantList videoTracks READ videoTracks NOTIFY tracksChanged)
     Q_PROPERTY(QVariantList audioTracks READ audioTracks NOTIFY tracksChanged)
     Q_PROPERTY(QVariantList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
@@ -36,8 +46,6 @@ class MpvVideoItem : public QQuickFramebufferObject
 public:
     explicit MpvVideoItem(QQuickItem *parent = nullptr);
     ~MpvVideoItem() override;
-
-    Renderer *createRenderer() const override;
 
     bool playing() const { return m_playing; }
     double position() const { return m_position; }
@@ -60,6 +68,8 @@ public:
     QString aspectMode() const { return m_aspectMode; }
     void setAspectMode(const QString &mode);
 
+    QString hwdecMode() const { return m_hwdecMode; }
+
     QVariantList videoTracks() const { return m_videoTracks; }
     QVariantList audioTracks() const { return m_audioTracks; }
     QVariantList subtitleTracks() const { return m_subtitleTracks; }
@@ -78,6 +88,11 @@ public:
 
     std::shared_ptr<mpv_handle> mpvHandle() const { return m_mpv; }
     std::shared_ptr<std::atomic<bool>> aliveToken() const { return m_alive; }
+    std::shared_ptr<MpvUpdateGate> updateGate() const { return m_updateGate; }
+
+    bool isRhiRenderActive() const { return m_rhiRenderActive.load(std::memory_order_acquire); }
+    QString activeRenderBackend() const;
+    void setRhiRenderStatus(bool active, const QString &backendName);
 
     Q_INVOKABLE void loadMedia(const QString &url, const QString &userAgent = QString(), const QString &referer = QString());
     Q_INVOKABLE void loadMediaWithHeaders(const QString &url, const QVariantList &headers);
@@ -102,10 +117,14 @@ signals:
     void mutedChanged();
     void bufferingPercentChanged();
     void aspectModeChanged();
+    void hwdecModeChanged();
     void tracksChanged();
     void subtitleDelayChanged();
     void videoFiltersChanged();
     void playbackError(const QString &detail);
+
+protected:
+    QQuickRhiItemRenderer *createRenderer() override;
 
 private slots:
     void onMpvEvents();
@@ -118,24 +137,37 @@ private:
     void updateTracksFromJson(const QByteArray &jsonUtf8);
     void refreshTracks();
     void setPlaying(bool value);
-    void setPosition(double value);
+    void setPosition(double value, bool forceEmit = false);
+    void flushPositionIfPending();
     void setDuration(double value);
     void setStateText(const QString &value);
     void setBufferingPercent(int value);
+    void setHwdecMode(const QString &value);
+    void syncPlaybackStateText();
     void dispatchMpvLoadFile(const QString &effectiveTarget);
 
     std::unique_ptr<MpvStreamFilter> m_streamFilter;
     std::shared_ptr<mpv_handle> m_mpv;
     std::shared_ptr<std::atomic<bool>> m_alive;
+    std::shared_ptr<MpvUpdateGate> m_updateGate;
+    std::atomic<bool> m_rhiRenderActive{false};
+    mutable std::mutex m_renderStatusMutex;
+    QString m_activeRenderBackend = QStringLiteral("Uninitialized");
     bool m_playing = false;
     bool m_paused = false;
+    bool m_fileLoaded = false;
+    bool m_seeking = false;
+    bool m_pausedForCache = false;
     double m_position = 0.0;
+    double m_lastEmittedPosition = -1.0;
+    QElapsedTimer m_positionEmitTimer;
     double m_duration = 0.0;
     double m_speed = 1.0;
     double m_volume = 100.0;
     bool m_muted = false;
     int m_bufferingPercent = 100;
     QString m_aspectMode = QStringLiteral("auto");
+    QString m_hwdecMode = QStringLiteral("d3d11va,auto-safe");
     QVariantList m_videoTracks;
     QVariantList m_audioTracks;
     QVariantList m_subtitleTracks;

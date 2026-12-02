@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -23,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
@@ -39,7 +43,6 @@ private const val CHROME_USER_AGENT =
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 private const val ACCEPT_HEADER =
     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-private const val DOUBAN_REFERER = "https://movie.douban.com/"
 private const val DISK_CACHE_DIR = "iris_poster_cache"
 private const val DISK_CACHE_MAX_BYTES = 100L * 1024L * 1024L
 
@@ -116,26 +119,17 @@ private fun parsePosterUrl(rawUrl: String?): ParsedPosterUrl? {
     )
 }
 
-private fun isDoubanHost(host: String): Boolean {
-    val lower = host.lowercase(Locale.ROOT)
-    return lower.contains("doubanio.com") || lower.contains("douban.com")
-}
-
 private object IrisPosterAntiHotlinkInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         val explicitReferer = original.header("Referer")?.takeIf { it.isNotBlank() }
         val explicitUserAgent = original.header("User-Agent")?.takeIf { it.isNotBlank() }
         val host = original.url.host
-        val isDouban = isDoubanHost(host)
 
         val firstRequestBuilder = original.newBuilder()
             .header("User-Agent", explicitUserAgent ?: CHROME_USER_AGENT)
         if (original.header("Accept").isNullOrBlank()) {
             firstRequestBuilder.header("Accept", ACCEPT_HEADER)
-        }
-        if (explicitReferer == null && isDouban) {
-            firstRequestBuilder.header("Referer", DOUBAN_REFERER)
         }
 
         val firstRequest = firstRequestBuilder.build()
@@ -143,7 +137,6 @@ private object IrisPosterAntiHotlinkInterceptor : Interceptor {
 
         val shouldRetryWithOriginReferer = (firstResponse.code == 403 || firstResponse.code == 418) &&
             explicitReferer == null &&
-            !isDouban &&
             original.url.scheme.isNotBlank() &&
             host.isNotBlank()
 
@@ -182,6 +175,8 @@ private object IrisPosterImageLoader {
 
         return ImageLoader.Builder(appContext)
             .okHttpClient(okHttpClient)
+            .allowRgb565(true)
+            .bitmapFactoryMaxParallelism(4)
             .memoryCache {
                 MemoryCache.Builder(appContext)
                     .maxSizePercent(0.20)
@@ -207,26 +202,31 @@ fun IrisPosterImage(
     fallbackTone: Color = IrisTheme.palette.bgElev2,
     fallbackTitle: String = "",
     contentScale: ContentScale = ContentScale.Crop,
+    onImageReady: (() -> Unit)? = null,
 ) {
     val parsed = remember(url) { parsePosterUrl(url) }
+    var imageLoaded by remember(parsed) { mutableStateOf(false) }
 
     Box(
         modifier = modifier.background(fallbackTone),
         contentAlignment = Alignment.Center,
     ) {
-        PosterFallbackSurface(
-            fallbackTone = fallbackTone,
-            fallbackTitle = fallbackTitle,
-        )
+        if (!imageLoaded) {
+            PosterFallbackSurface(
+                fallbackTone = fallbackTone,
+                fallbackTitle = fallbackTitle,
+            )
+        }
 
         if (parsed != null) {
             val context = LocalContext.current
             val imageLoader = remember(context) { IrisPosterImageLoader.get(context) }
-            val request = remember(context, parsed) {
+            val crossfade = onImageReady == null
+            val request = remember(context, parsed, crossfade) {
                 ImageRequest.Builder(context)
                     .data(parsed.cleanUrl)
                     .precision(Precision.INEXACT)
-                    .crossfade(true)
+                    .crossfade(crossfade)
                     .apply {
                         parsed.explicitReferer?.let { setHeader("Referer", it) }
                         parsed.explicitUserAgent?.let { setHeader("User-Agent", it) }
@@ -241,6 +241,15 @@ fun IrisPosterImage(
                 imageLoader = imageLoader,
                 contentScale = contentScale,
                 filterQuality = FilterQuality.Medium,
+                onState = { state ->
+                    val success = state is AsyncImagePainter.State.Success
+                    if (success && !imageLoaded) {
+                        imageLoaded = true
+                        onImageReady?.invoke()
+                    } else if (!success && imageLoaded) {
+                        imageLoaded = false
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }

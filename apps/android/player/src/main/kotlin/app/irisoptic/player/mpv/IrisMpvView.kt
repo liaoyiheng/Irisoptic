@@ -17,11 +17,20 @@ class IrisMpvView @JvmOverloads constructor(
         mpv.setOptionString("profile", "fast")
         mpv.setOptionString("gpu-context", "android")
         mpv.setOptionString("opengl-es", "yes")
-        mpv.setOptionString("hwdec", if (preferHardwareDecode) "mediacodec-copy" else "no")
+        mpv.setOptionString("hwdec", hwdecValue(preferHardwareDecode))
         mpv.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
         mpv.setOptionString("ao", "audiotrack,opensles")
         mpv.setOptionString("keep-open", "yes")
         mpv.setOptionString("cache", "yes")
+    }
+
+    fun setHardwareDecodeEnabled(enabled: Boolean) {
+        preferHardwareDecode = enabled
+        val value = hwdecValue(enabled)
+        if (mpv.isInitialized) {
+            runCatching { mpv.setOptionString("hwdec", value) }
+            runCatching { mpv.setPropertyString("hwdec", value) }
+        }
     }
 
     override fun postInitOptions() {
@@ -36,8 +45,17 @@ class IrisMpvView @JvmOverloads constructor(
         mpv.observeProperty("duration", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("speed", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("cache-buffering-state", MPV.mpvFormat.MPV_FORMAT_INT64)
+        mpv.observeProperty("hwdec-current", MPV.mpvFormat.MPV_FORMAT_STRING)
         mpv.observeProperty("aid", MPV.mpvFormat.MPV_FORMAT_STRING)
         mpv.observeProperty("sid", MPV.mpvFormat.MPV_FORMAT_STRING)
         mpv.observeProperty("vid", MPV.mpvFormat.MPV_FORMAT_STRING)
+    }
+
+    companion object {
+        private const val HWDEC_ENABLED_VALUE = "auto-safe"
+        private const val HWDEC_DISABLED_VALUE = "no"
+
+        internal fun hwdecValue(enabled: Boolean): String =
+            if (enabled) HWDEC_ENABLED_VALUE else HWDEC_DISABLED_VALUE
     }
 }

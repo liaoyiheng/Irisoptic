@@ -1,16 +1,14 @@
 package app.irisoptic.uitv
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,274 +16,353 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.irisoptic.designsystem.IrisAppleSwitch
+import app.irisoptic.designsystem.IrisAppleSwitchSize
+import app.irisoptic.designsystem.IrisCinemaButton
+import app.irisoptic.designsystem.IrisCinemaButtonVariant
+import app.irisoptic.designsystem.IrisGlassVariant
+import app.irisoptic.designsystem.IrisHairlineRow
+import app.irisoptic.designsystem.IrisHairlineSectionHeader
+import app.irisoptic.designsystem.IrisMotion
 import app.irisoptic.designsystem.IrisTheme
+import app.irisoptic.designsystem.IrisTypography
+import app.irisoptic.designsystem.irisGlass
+import app.irisoptic.designsystem.irisPrismFocusRing
+import app.irisoptic.designsystem.overlayFade
+import app.irisoptic.designsystem.rememberReducedMotion
+import app.irisoptic.designsystem.tabularNums
 import app.irisoptic.featurestate.IrisUiState
+import uniffi.iris_ffi.FfiConfigRecord
+import uniffi.iris_ffi.FfiSiteDescriptor
 
 @Composable
 fun TvSourceDrawer(
     state: IrisUiState,
-    lanPushUrl: String,
     onSwitchConfig: (String) -> Unit,
-    onSelectSite: (String) -> Unit,
+    onToggleSiteEnabled: (siteKey: String, enabled: Boolean) -> Unit,
+    onBenchmarkSites: () -> Unit,
     onImportConfig: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val (fadeIn, fadeOut) = overlayFade()
+    val reduced = rememberReducedMotion()
+    val offset = with(LocalDensity.current) { 20.dp.roundToPx() }
+    TvAnimatedModal(
+        enter = fadeIn + slideInHorizontally(IrisMotion.springPanel(reduced)) { offset },
+        exit = fadeOut + slideOutHorizontally(IrisMotion.springPanel(reduced)) { offset },
+        onClosed = onDismiss,
+        alignment = Alignment.CenterEnd,
+    ) { close ->
+        val closeFocus = remember { FocusRequester() }
+        val firstSiteFocus = remember { FocusRequester() }
+        Column(
+            modifier
+                .width(560.dp)
+                .fillMaxHeight()
+                .padding(16.dp)
+                .irisGlass(IrisGlassVariant.Sheet, RoundedCornerShape(28.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TvSourceDrawerHeading(
+                benchmarking = state.siteBenchmarking,
+                onBenchmark = onBenchmarkSites,
+                onClose = close,
+                closeFocus = closeFocus,
+            )
+            HorizontalDivider(color = IrisTheme.palette.line)
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                TvSourceConfigList(state, onSwitchConfig)
+                TvSourceSiteList(
+                    state = state,
+                    firstSiteFocus = firstSiteFocus,
+                    onToggleEnabled = onToggleSiteEnabled,
+                )
+                TvSourceImport(state, onImportConfig)
+                TvLanPushAddress(state.localLanAddress)
+            }
+        }
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            val focused = if (state.activeSites.isNotEmpty()) {
+                runCatching { firstSiteFocus.requestFocus() }.isSuccess
+            } else {
+                false
+            }
+            if (!focused) runCatching { closeFocus.requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun TvSourceDrawerHeading(
+    benchmarking: Boolean,
+    onBenchmark: () -> Unit,
+    onClose: () -> Unit,
+    closeFocus: FocusRequester,
+) {
+    val palette = IrisTheme.palette
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "多仓与站源调度",
+                style = IrisTypography.modalTitle.copy(fontSize = 20.sp),
+                color = palette.tx,
+            )
+            Text("TVBox 多仓订阅 · 测速与站源启停", style = IrisTypography.caption, color = palette.tx3)
+        }
+        IrisCinemaButton(
+            onClick = onBenchmark,
+            variant = IrisCinemaButtonVariant.SurfaceGlass,
+            enabled = !benchmarking,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
+        ) {
+            Icon(Icons.Rounded.Speed, null, Modifier.size(17.dp))
+            Text(if (benchmarking) "测速中…" else "全站测速", style = IrisTypography.label)
+        }
+        IrisCinemaButton(
+            onClick = onClose,
+            variant = IrisCinemaButtonVariant.SurfaceGlass,
+            modifier = Modifier.focusRequester(closeFocus),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+        ) {
+            Icon(Icons.Rounded.Close, null, Modifier.size(17.dp))
+            Text("关闭", style = IrisTypography.label)
+        }
+    }
+}
+
+@Composable
+private fun TvSourceConfigList(state: IrisUiState, onSwitchConfig: (String) -> Unit) {
+    Column {
+        IrisHairlineSectionHeader(
+            title = "多仓配置源 · ${state.configs.size}",
+            showDivider = true,
+            titleStyle = IrisTypography.sectionTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+        )
+        if (state.configs.isEmpty()) {
+            TvNoticeBox("暂无已导入配置，请输入配置地址或通过局域网推送。")
+        }
+        state.configs.forEach { config ->
+            TvSourceConfigRow(config, state.activeSites.size) {
+                if (!config.active) onSwitchConfig(config.id)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvSourceConfigRow(config: FfiConfigRecord, activeSiteCount: Int, onClick: () -> Unit) {
+    val palette = IrisTheme.palette
+    val subtitle = listOfNotNull(
+        if (config.active) "$activeSiteCount 个点播站" else null,
+        config.sourceUrl,
+        config.lastError,
+    ).joinToString(" · ")
+    IrisHairlineRow(
+        title = config.name,
+        subtitle = subtitle,
+        tvFocusRing = true,
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 12.dp),
+        onClick = onClick,
+        trailing = {
+            TvSourceSelection(config.active, "切换")
+        },
+        titleStyle = IrisTypography.label.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+        subtitleStyle = IrisTypography.caption.copy(fontSize = 13.sp),
+    )
+}
+
+@Composable
+private fun TvSourceSiteList(
+    state: IrisUiState,
+    firstSiteFocus: FocusRequester,
+    onToggleEnabled: (siteKey: String, enabled: Boolean) -> Unit,
+) {
+    Column {
+        IrisHairlineSectionHeader(
+            title = "当前配置站点 · ${state.activeSites.size}",
+            showDivider = true,
+            titleStyle = IrisTypography.sectionTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+        )
+        if (state.activeSites.isEmpty()) {
+            TvNoticeBox("当前配置下暂无点播站点。")
+        }
+        state.activeSites.forEachIndexed { index, site ->
+            val rowFocus = if (index == 0) Modifier.focusRequester(firstSiteFocus) else Modifier
+            TvSourceSiteRow(
+                site = site,
+                latencyMs = state.siteLatenciesMs[site.key],
+                rowModifier = rowFocus,
+                onToggleEnabled = { onToggleEnabled(site.key, !site.enabled) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvSourceSiteRow(
+    site: FfiSiteDescriptor,
+    latencyMs: Long?,
+    rowModifier: Modifier = Modifier,
+    onToggleEnabled: () -> Unit,
+) {
+    val palette = IrisTheme.palette
+    val statusColor = when {
+        !site.enabled || (latencyMs != null && latencyMs < 0L) -> palette.warn
+        latencyMs != null && latencyMs >= 0L -> palette.ok
+        else -> palette.tx3
+    }
+    val latencyLabel = latencyMs?.let { if (it >= 0L) " · ${it} ms" else " · 超时" }.orEmpty()
+    val statusMsg = if (site.enabled) null else (site.supportReason?.takeIf { it.isNotBlank() } ?: "已停用")
+    val subtitle = buildString {
+        append("${site.protocol.name} · 搜${if (site.searchable) "✓" else "—"} 筛${if (site.filterable) "✓" else "—"}$latencyLabel")
+        if (!statusMsg.isNullOrBlank()) append(" · $statusMsg")
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IrisHairlineRow(
+            title = site.name,
+            subtitle = subtitle,
+            modifier = rowModifier.weight(1f),
+            enabled = true,
+            tvFocusRing = true,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+            onClick = onToggleEnabled,
+            leading = {
+                Box(Modifier.size(8.dp).background(statusColor, CircleShape))
+            },
+            trailing = {
+                if (!site.enabled) {
+                    Text("已停用", style = IrisTypography.caption.copy(fontSize = 14.sp), color = palette.tx3)
+                }
+            },
+            titleStyle = IrisTypography.label.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+            subtitleStyle = IrisTypography.caption.copy(fontSize = 14.sp),
+        )
+        var switchFocused by remember { mutableStateOf(false) }
+        IrisAppleSwitch(
+            checked = site.enabled,
+            onCheckedChange = { onToggleEnabled() },
+            modifier = Modifier
+                .padding(end = 2.dp)
+                .onFocusChanged { switchFocused = it.hasFocus }
+                .irisPrismFocusRing(focused = switchFocused, shape = CircleShape),
+            size = IrisAppleSwitchSize.Tv,
+            tvFocusRing = false,
+            contentDescription = "${site.name} 开关",
+        )
+    }
+}
+
+@Composable
+private fun TvSourceSelection(selected: Boolean, label: String) {
+    val palette = IrisTheme.palette
+    if (selected) {
+        Icon(Icons.Rounded.Check, contentDescription = "当前选中", Modifier.size(18.dp), tint = palette.accent)
+    } else {
+        Text(label, style = IrisTypography.caption, color = palette.tx3)
+    }
+}
+
+@Composable
+private fun TvSourceImport(state: IrisUiState, onImportConfig: (String) -> Unit) {
     val palette = IrisTheme.palette
     var importText by remember { mutableStateOf("") }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.bgSunk.copy(alpha = 0.72f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        IrisHairlineSectionHeader(
+            title = "导入配置地址或 JSON",
+            titleStyle = IrisTypography.sectionTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+        )
+        OutlinedTextField(
+            value = importText,
+            onValueChange = { importText = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("https://… 或粘贴 JSON") },
+            singleLine = true,
+            colors = tvOutlinedTextFieldColors(),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    if (!state.isImportingConfig && importText.isNotBlank()) {
+                        onImportConfig(importText)
+                    }
+                },
             ),
-    ) {
-        Surface(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(20.dp)
-                .width(480.dp)
-                .fillMaxHeight()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-            shape = RoundedCornerShape(20.dp),
-            color = palette.bgElev,
-            border = BorderStroke(1.dp, palette.line2),
+        )
+        state.configImportError?.let { Text(it, style = IrisTypography.caption, color = palette.err) }
+        IrisCinemaButton(
+            onClick = { onImportConfig(importText) },
+            variant = IrisCinemaButtonVariant.PrimaryWhite,
+            enabled = !state.isImportingConfig && importText.isNotBlank(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "源管理与配置导入",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.tx,
-                        )
-                        Text(
-                            text = "导入远程配置 URL / JSON、切换配置与点播子站",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.tx2,
-                        )
-                    }
-                    TvFocusButton(
-                        text = "关闭",
-                        icon = Icons.Rounded.Close,
-                        onClick = onDismiss,
-                    )
-                }
+            Text(
+                text = if (state.isImportingConfig) "导入中…" else "导入并启用",
+                style = IrisTypography.label.copy(fontWeight = FontWeight.SemiBold),
+            )
+        }
+    }
+}
 
-                // Import Config URL / JSON
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.bgSunk,
-                    border = BorderStroke(1.dp, palette.line),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "导入配置地址或 JSON",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.tx,
-                        )
-                        OutlinedTextField(
-                            value = importText,
-                            onValueChange = { importText = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("https://... 或粘贴 JSON") },
-                            minLines = 1,
-                            maxLines = 3,
-                        )
-                        state.configImportError?.let { err ->
-                            Text(text = err, style = MaterialTheme.typography.bodySmall, color = palette.err)
-                        }
-                        TvFocusButton(
-                            text = if (state.isImportingConfig) "导入中…" else "导入并启用",
-                            primary = true,
-                            enabled = !state.isImportingConfig && importText.isNotBlank(),
-                            onClick = { onImportConfig(importText) },
-                        )
-                    }
-                }
-
-                // Config list
-                Text(
-                    text = "已导入配置 (${state.configs.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.tx3,
-                )
-                if (state.configs.isEmpty()) {
-                    TvNoticeBox("暂无已导入配置，请在上方输入配置 URL 或通过局域网推送。")
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.configs.forEach { cfg ->
-                            TvFocusRow(
-                                selected = cfg.active,
-                                onClick = { if (!cfg.active) onSwitchConfig(cfg.id) },
-                            ) { _ ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = cfg.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = palette.tx,
-                                        )
-                                        Text(
-                                            text = cfg.sourceUrl,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = palette.tx2,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Text(
-                                        text = if (cfg.active) "当前" else "切换",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (cfg.active) palette.accent else palette.tx3,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Sites list
-                Text(
-                    text = "当前配置站点 (${state.activeSites.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.tx3,
-                )
-                if (state.activeSites.isEmpty()) {
-                    TvNoticeBox("当前配置下暂无点播站点。")
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.activeSites.forEach { site ->
-                            val selected = site.key == state.selectedSite?.key
-                            TvFocusRow(
-                                selected = selected,
-                                onClick = {
-                                    if (site.enabled) {
-                                        onSelectSite(site.key)
-                                        onDismiss()
-                                    }
-                                },
-                            ) { _ ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(if (site.enabled) palette.ok else palette.tx3),
-                                        )
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = site.name,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (site.enabled) palette.tx else palette.tx3,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = "${site.protocol.name} · 搜${if (site.searchable) "✓" else "—"} 筛${if (site.filterable) "✓" else "—"}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = palette.tx2,
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = if (selected) "当前" else if (site.enabled) "启用" else "禁用",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) palette.accent else palette.tx3,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // LAN Push QR Hint
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.bgSunk,
-                    border = BorderStroke(1.dp, palette.line),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCode2,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("手机扫码推送配置", style = MaterialTheme.typography.labelLarge, color = palette.tx)
-                            Text(lanPushUrl, style = MaterialTheme.typography.bodySmall, color = palette.tx2)
-                        }
-                    }
-                }
-            }
+@Composable
+private fun TvLanPushAddress(localLanAddress: String) {
+    val palette = IrisTheme.palette
+    val cleanLan = localLanAddress.trim()
+    val pushUrl = if (cleanLan.isNotEmpty()) "http://$cleanLan:9978/push" else "未连接局域网"
+    Row(
+        Modifier.fillMaxWidth().background(palette.fill, RoundedCornerShape(14.dp)).padding(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TvQrVisualBox(payload = if (cleanLan.isNotEmpty()) pushUrl else "", size = 76.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("手机局域网推送配置", style = IrisTypography.label, color = palette.tx)
+            Text(pushUrl, style = IrisTypography.body.tabularNums(), color = palette.accent)
+            Text(
+                if (cleanLan.isNotEmpty()) "同一 Wi-Fi 下浏览器或扫码打开推送地址" else "请将电视连接至局域网后刷新",
+                style = IrisTypography.caption,
+                color = palette.tx3,
+            )
         }
     }
 }

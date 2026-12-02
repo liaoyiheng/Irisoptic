@@ -1,6 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
+import Irisoptic.Desktop
 import Irisoptic.Core 1.0
 
 Item {
@@ -8,17 +11,21 @@ Item {
 
     property bool opened: false
     property int selectedIndex: 0
-    property var filteredItems: []
+    property list<var> filteredItems: []
+    property Item backdropSource: null
+    readonly property string keyword: queryInput.text.trim()
+    readonly property int searchableSiteCount: Array.from(CoreBridge.activeSites || []).filter(function(site) {
+        return site.enabled && site.searchable
+    }).length
 
     signal navigateRequested(string pageId)
     signal sourceModalRequested()
     signal siteSelected(string siteKey, string siteName)
     signal searchRequested(string query)
-    signal toggleSidebarRequested()
     signal closed()
 
     anchors.fill: parent
-    visible: opened
+    visible: opened || card.visible || scrim.visible
     z: 110
 
     function openPalette() {
@@ -26,11 +33,11 @@ Item {
         selectedIndex = 0
         rebuildItems()
         opened = true
-        paletteEnterAnim.restart()
         queryInput.forceActiveFocus()
     }
 
     function closePalette() {
+        if (!opened) return
         opened = false
         closed()
     }
@@ -110,24 +117,16 @@ Item {
                 payload: "settings"
             },
             {
-                icon: "list",
-                label: "折叠 / 展开左侧导航栏",
-                sub: "快捷键 Ctrl+B",
-                keys: "侧栏 折叠 展开 sidebar collapse",
-                action: "toggleSidebar",
-                payload: ""
-            },
-            {
                 icon: Theme.darkMode ? "sun" : "moon",
                 label: Theme.darkMode ? "切换为浅色主题" : "切换为深色主题",
-                sub: "Cinema Atelier 深黑哑光 / 纯白哑光",
+                sub: "Optical Prism 深色 / 浅色光学主题",
                 keys: "主题 深色 浅色 暗色 亮色 theme dark light",
                 action: "toggleTheme",
                 payload: ""
             }
         ]
 
-        var sites = CoreBridge.activeSites
+        var sites = CoreBridge.activeSites || []
         for (var i = 0; i < sites.length; i++) {
             var s = sites[i]
             var sKey = String(s.key || "")
@@ -165,94 +164,68 @@ Item {
             }
         }
 
+        if (kw.length > 0) {
+            var searchLabel = searchableSiteCount > 0
+                ? ("在全部 " + searchableSiteCount + " 个子站并发搜索“" + keyword + "”")
+                : ("在全部子站并发搜索“" + keyword + "”")
+            result.unshift({
+                icon: "search",
+                label: searchLabel,
+                sub: "跨站并发模糊检索 · 回车直达",
+                keys: keyword.toLowerCase(),
+                action: "search",
+                payload: keyword
+            })
+        }
         filteredItems = result
-        selectedIndex = result.length > 0 ? Math.min(selectedIndex, result.length - 1) : 0
+        selectedIndex = Math.max(0, Math.min(selectedIndex, result.length - 1))
     }
 
     function executeItem(item) {
+        if (!opened) return
         closePalette()
-        if (item.action === "sourceModal") {
+        if (item.action === "search") {
+            searchRequested(item.payload)
+        } else if (item.action === "sourceModal") {
             sourceModalRequested()
         } else if (item.action === "nav") {
             navigateRequested(item.payload)
         } else if (item.action === "toggleTheme") {
             Theme.darkMode = !Theme.darkMode
-        } else if (item.action === "toggleSidebar") {
-            toggleSidebarRequested()
         } else if (item.action === "site") {
             siteSelected(item.payload, item.siteName || item.payload)
         }
     }
 
     function triggerEnter() {
-        if (filteredItems.length > 0 && selectedIndex >= 0 && selectedIndex < filteredItems.length) {
-            executeItem(filteredItems[selectedIndex])
-            return
-        }
-        var q = queryInput.text.trim()
-        if (q.length > 0) {
-            closePalette()
-            searchRequested(q)
-        }
+        if (filteredItems.length > 0) executeItem(filteredItems[selectedIndex])
     }
 
-    ParallelAnimation {
-        id: paletteEnterAnim
-        NumberAnimation {
-            target: paletteBackdrop
-            property: "opacity"
-            from: 0.0
-            to: 1.0
-            duration: 180
-            easing.type: Easing.OutCubic
-        }
-        NumberAnimation {
-            target: card
-            property: "opacity"
-            from: 0.0
-            to: 1.0
-            duration: 240
-            easing.type: Easing.OutCubic
-        }
-        NumberAnimation {
-            target: card
-            property: "scale"
-            from: 0.96
-            to: 1.0
-            duration: 240
-            easing.type: Easing.OutCubic
-        }
-    }
-
-    // Dimmed backdrop with wheel trap
-    Rectangle {
-        id: paletteBackdrop
+    ModalScrim {
+        id: scrim
         anchors.fill: parent
-        color: Theme.darkMode ? "#99000000" : "#440B0B0E"
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: paletteRoot.closePalette()
-            onWheel: function(wheel) { wheel.accepted = true }
-        }
+        shown: paletteRoot.opened
+        backdropSource: paletteRoot.backdropSource
+        onDismissed: paletteRoot.closePalette()
     }
 
-    // Top-centered command card (560px)
-    Rectangle {
+    SheetTransition {
         id: card
+        shown: paletteRoot.opened
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: 72
+        anchors.topMargin: 80
         transformOrigin: Item.Top
-        width: Math.min(560, Math.max(360, paletteRoot.width - 48))
-        height: Math.min(460, cmdCol.implicitHeight)
-        radius: Theme.radiusXl
-        color: Theme.bgElev
-        border.width: 1
-        border.color: Theme.line2
-        clip: true
+        width: Math.min(620, paletteRoot.width * 0.92)
+        height: cmdCol.implicitHeight
 
-        // Fallback wheel & click shield
+        GlassSurface {
+            anchors.fill: parent
+            backdropSource: paletteRoot.backdropSource
+            variant: "sheet"
+            radius: Theme.radiusCard
+        }
+
         MouseArea {
             anchors.fill: parent
             onWheel: function(wheel) { wheel.accepted = true }
@@ -260,31 +233,34 @@ Item {
 
         ColumnLayout {
             id: cmdCol
-            anchors.left: parent.left
-            anchors.right: parent.right
+            anchors {
+                left: parent.left
+                right: parent.right
+            }
             spacing: 0
 
-            // Input bar (50px)
-            Rectangle {
+            Item {
                 Layout.fillWidth: true
-                height: 50
-                color: Theme.bgElev
+                implicitHeight: 56
 
                 Rectangle {
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    height: 1; color: Theme.line
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                    height: 1
+                    color: Theme.line
                 }
 
                 RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 14
-                    spacing: 10
+                    anchors {
+                        fill: parent
+                        leftMargin: 20
+                        rightMargin: 20
+                    }
+                    spacing: 12
 
                     IrisIcon {
                         name: "search"
-                        size: 16
-                        color: Theme.tx2
+                        size: 18
+                        color: Theme.tx3
                     }
 
                     TextInput {
@@ -293,15 +269,15 @@ Item {
                         color: Theme.tx
                         selectionColor: Theme.accentSoft
                         selectedTextColor: Theme.tx
-                        font.pixelSize: 14
+                        font.pixelSize: Theme.fontSectionTitle
                         clip: true
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             visible: queryInput.text.length === 0
-                            text: "搜索影片、切站或执行命令..."
+                            text: "输入片名、首字母（如 MCJJ / GDZW），回车并发检索多子站"
                             color: Theme.tx3
-                            font.pixelSize: 14
+                            font.pixelSize: Theme.fontSectionTitle
                         }
 
                         onTextChanged: {
@@ -326,132 +302,198 @@ Item {
                         Keys.onEnterPressed: paletteRoot.triggerEnter()
                     }
 
+                    CinemaPillButton {
+                        visible: queryInput.text.length > 0
+                        variant: "glass"
+                        buttonHeight: 28
+                        fontSize: Theme.fontCaption
+                        leftPadding: 12
+                        rightPadding: 12
+                        focusPolicy: Qt.NoFocus
+                        text: "清空"
+                        backdropSource: paletteRoot.backdropSource
+                        onClicked: {
+                            queryInput.clear()
+                            queryInput.forceActiveFocus()
+                        }
+                    }
+
                     Rectangle {
-                        implicitWidth: escTxt.implicitWidth + 10
-                        implicitHeight: 20
-                        radius: 5
-                        color: Theme.bgSunk
+                        implicitWidth: escTxt.implicitWidth + 14
+                        implicitHeight: 22
+                        radius: Theme.radiusSm
+                        color: Theme.surfaceWell
                         border.width: 1
-                        border.color: Theme.line
+                        border.color: Theme.line2
 
                         Text {
                             id: escTxt
                             anchors.centerIn: parent
-                            text: "Esc"
+                            text: "ESC"
                             color: Theme.tx3
-                            font.pixelSize: 10
-                            font.family: "Consolas"
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            font.features: ({ "tnum": 1 })
                         }
                     }
                 }
             }
 
-            // Empty match hint
-            Item {
-                visible: paletteRoot.filteredItems.length === 0
-                Layout.fillWidth: true
-                height: 76
-
-                Text {
-                    anchors.centerIn: parent
-                    width: parent.width - 40
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    text: "未匹配到「" + queryInput.text.trim() + "」，按 Enter 可执行多站聚合搜索"
-                    color: Theme.tx3
-                    font.pixelSize: 13
-                }
-            }
-
-            // Filtered command list
             ListView {
                 id: cmdListView
-                visible: paletteRoot.filteredItems.length > 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(384, paletteRoot.filteredItems.length * 52)
+                Layout.margins: 8
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                Layout.preferredHeight: Math.min(416, cmdListView.contentHeight,
+                    Math.max(52, paletteRoot.height - card.anchors.topMargin - 180))
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: paletteRoot.filteredItems
                 currentIndex: paletteRoot.selectedIndex
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: CatalogScrollBar {}
 
-                delegate: Rectangle {
+                SlidingPill {
+                    parent: cmdListView.contentItem
+                    targetItem: cmdListView.currentItem
+                    z: -1
+                    radius: Theme.radiusMd
+                    color: Theme.fill2
+                }
+
+                delegate: HairlineRow {
+                    id: commandRow
                     required property int index
                     required property var modelData
                     readonly property bool active: paletteRoot.selectedIndex === index
+                    readonly property bool searchAction: modelData.action === "search"
+                    readonly property string posterUrl: modelData.posterUrl ? String(modelData.posterUrl) : ""
+                    readonly property bool hasPoster: posterUrl.length > 0
+                    readonly property bool canPlayItem: Boolean(modelData.canPlay) || hasPoster
 
                     width: cmdListView.width
-                    height: 52
-                    color: active ? Theme.accentSoft : (cmdHover.containsMouse ? Theme.fill : "transparent")
+                    minHeight: hasPoster ? 68 : 52
+                    verticalPadding: 10
+                    horizontalPadding: 12
+                    iconName: ""
+                    title: String(modelData.label || "")
+                    subtitle: searchAction ? "" : String(modelData.sub || "")
+                    highlighted: searchAction
+                    showDivider: index < cmdListView.count - 1
+                    onClicked: paletteRoot.executeItem(modelData)
 
-                    Rectangle {
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                        height: 1; color: Theme.line
-                    }
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        spacing: 12
+                    leading: Item {
+                        Layout.preferredWidth: commandRow.hasPoster ? 32 : 16
+                        Layout.preferredHeight: commandRow.hasPoster ? 48 : 16
+                        Layout.alignment: Qt.AlignVCenter
 
                         IrisIcon {
-                            name: modelData.icon
+                            anchors.centerIn: parent
+                            visible: !commandRow.hasPoster
+                            name: String(commandRow.modelData.icon || "info")
                             size: 16
-                            color: active ? Theme.accent : Theme.tx2
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: modelData.label
-                                color: Theme.tx
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
-                                elide: Text.ElideRight
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: modelData.sub
-                                color: Theme.tx2
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                            }
+                            color: commandRow.searchAction || commandRow.active ? Theme.accent : Theme.tx2
                         }
 
                         Rectangle {
-                            visible: active
-                            implicitWidth: enterTxt.implicitWidth + 10
-                            implicitHeight: 20
-                            radius: 5
-                            color: Theme.bgSunk
-                            border.width: 1
-                            border.color: Theme.line
+                            id: posterMask
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            visible: false
+                            layer.enabled: true
+                        }
 
-                            Text {
-                                id: enterTxt
-                                anchors.centerIn: parent
-                                text: "Enter"
-                                color: Theme.tx3
-                                font.pixelSize: 10
-                                font.family: "Consolas"
+                        Image {
+                            anchors.fill: parent
+                            visible: commandRow.hasPoster
+                            source: commandRow.posterUrl
+                            sourceSize: Qt.size(64, 96)
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            mipmap: true
+                            layer.enabled: commandRow.hasPoster
+                            layer.effect: MultiEffect {
+                                maskEnabled: true
+                                maskSource: posterMask
+                                maskThresholdMin: 0.5
+                                maskSpreadAtMin: 0.5
                             }
                         }
                     }
 
-                    MouseArea {
-                        id: cmdHover
-                        anchors.fill: parent
+                    HoverHandler {
+                        onHoveredChanged: {
+                            if (hovered) paletteRoot.selectedIndex = commandRow.index
+                        }
+                    }
+
+                    Text {
+                        visible: commandRow.searchAction
+                        text: "回车直达"
+                        color: Theme.accent
+                        font.pixelSize: Theme.fontCaption
+                        font.weight: Font.Medium
+                    }
+
+                    Button {
+                        id: rowPlayBtn
+                        visible: commandRow.canPlayItem
+                        width: 34
+                        height: 34
+                        padding: 0
                         hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onEntered: paletteRoot.selectedIndex = index
-                        onClicked: paletteRoot.executeItem(modelData)
+                        Accessible.name: "播放 " + commandRow.title
+                        onClicked: paletteRoot.executeItem(commandRow.modelData)
+                        PressScale { pressed: rowPlayBtn.down; hoverScale: 1.05; pressScale: 0.95 }
+                        background: Rectangle {
+                            radius: 17
+                            color: Theme.priBg
+                            opacity: rowPlayBtn.hovered && !rowPlayBtn.down ? 0.92 : 1.0
+                        }
+                        contentItem: Item {
+                            IrisIcon {
+                                anchors.centerIn: parent
+                                anchors.horizontalCenterOffset: 1
+                                name: "play"
+                                size: 14
+                                color: Theme.priTx
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: commandRow.active && !commandRow.searchAction && !commandRow.canPlayItem
+                        implicitWidth: enterTxt.implicitWidth + 10
+                        implicitHeight: 20
+                        radius: Theme.radiusSm
+                        color: Theme.surfaceWell
+                        border.width: 1
+                        border.color: Theme.line2
+
+                        Text {
+                            id: enterTxt
+                            anchors.centerIn: parent
+                            text: "Enter"
+                            color: Theme.tx3
+                            font.pixelSize: Theme.fontMicro
+                            font.weight: Font.Medium
+                            font.features: ({ "tnum": 1 })
+                        }
                     }
                 }
+            }
+
+            Text {
+                visible: paletteRoot.keyword.length > 0 && paletteRoot.filteredItems.length === 1
+                Layout.fillWidth: true
+                Layout.margins: 14
+                Layout.topMargin: 16
+                Layout.bottomMargin: 28
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: "未找到本地缓存匹配，按回车仍可向全部子站发起实时并发检索"
+                color: Theme.tx3
+                font.pixelSize: Theme.fontBody
             }
         }
     }

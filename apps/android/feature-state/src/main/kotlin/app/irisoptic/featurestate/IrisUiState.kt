@@ -1,16 +1,29 @@
 package app.irisoptic.featurestate
 
+import uniffi.iris_ffi.FfiAppUpdateCheckResult
+import uniffi.iris_ffi.FfiAppUpdateConfig
+import uniffi.iris_ffi.FfiAppUpdateDownloadStatus
 import uniffi.iris_ffi.FfiConfigCandidate
 import uniffi.iris_ffi.FfiConfigRecord
 import uniffi.iris_ffi.FfiDanmakuItem
+import uniffi.iris_ffi.FfiDlnaDevice
+import uniffi.iris_ffi.FfiEpgGuide
 import uniffi.iris_ffi.FfiFavoriteRecord
 import uniffi.iris_ffi.FfiFilterGroup
 import uniffi.iris_ffi.FfiLineProbeStatus
+import uniffi.iris_ffi.FfiLiveGroup
 import uniffi.iris_ffi.FfiMediaCard
 import uniffi.iris_ffi.FfiMediaDetail
+import uniffi.iris_ffi.FfiPanAccountSummary
+import uniffi.iris_ffi.FfiPanCapability
+import uniffi.iris_ffi.FfiPanNotice
+import uniffi.iris_ffi.FfiPanQrSession
+import uniffi.iris_ffi.FfiPanVerifyResult
 import uniffi.iris_ffi.FfiPlayLine
+import uniffi.iris_ffi.FfiQualityOption
 import uniffi.iris_ffi.FfiSiteDescriptor
 import uniffi.iris_ffi.FfiSiteHomeData
+import uniffi.iris_ffi.FfiSourcePackStatus
 import uniffi.iris_ffi.FfiWatchHistoryRecord
 
 enum class SiteSearchState {
@@ -36,7 +49,24 @@ data class PlaybackLaunchSpec(
     val headers: Map<String, String> = emptyMap(),
     val startPositionMs: Long = 0L,
     val requestId: Long = 0L,
-)
+    val candidateId: String? = null,
+    val verifiedStartupLatencyMs: UInt? = null,
+    val isLive: Boolean = false,
+    val skipIntroMs: Long = 0L,
+    val skipOutroMs: Long = 0L,
+    val effectiveStartMs: Long = 0L,
+) {
+    fun matches(requestId: Long, candidateId: String?): Boolean =
+        this.requestId == requestId && this.candidateId == candidateId
+}
+
+sealed interface CastResult {
+    data class Success(val deviceName: String) : CastResult
+    data class Failure(val message: String) : CastResult
+}
+
+fun isDlnaCastUrl(url: String): Boolean =
+    url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
 
 data class DemoPlayResult(
     val url: String,
@@ -56,18 +86,30 @@ data class IrisUiState(
     val lastError: String? = null,
     val statusMessage: String? = null,
 
-    // Home recommendations
-    val homeRecommendMode: String = HOME_MODE_DOUBAN,
-    val doubanCategory: String = DOUBAN_CATEGORY_ALL,
-    val doubanRecommendations: List<FfiMediaCard> = emptyList(),
-    val isLoadingDouban: Boolean = false,
-    val doubanError: String? = null,
+    // Home recommendations & TMDB configuration
+    val homeRecommendMode: String = HOME_MODE_TMDB,
+    val tmdbConfig: TmdbConfigState = TmdbConfigState(),
+    val tmdbTesting: Boolean = false,
+    val tmdbTestResult: TmdbTestUiResult? = null,
+    val tmdbHomeFeed: TmdbHomeFeedState = TmdbHomeFeedState(),
+    val tmdbHomeLoading: Boolean = false,
+    val tmdbHomeError: String? = null,
+    val tmdbMissingKey: Boolean = false,
 
-    // Configs, active sites, and dynamic catalog
+    // TMDB media detail & navigation back stack
+    val tmdbDetailOpen: Boolean = false,
+    val tmdbDetailLoading: Boolean = false,
+    val tmdbDetailError: String? = null,
+    val tmdbDetail: TmdbDetailState? = null,
+    val tmdbDetailHistory: List<Pair<String, Long>> = emptyList(),
+    val selectedTmdbSeasonNumber: Int? = null,
+    val tmdbSeasonLoading: Boolean = false,
+    val tmdbSeasonDetail: TmdbSeasonDetailState? = null,
+    val tmdbCollectionDetail: TmdbCollectionDetailState? = null,
+
+    // Configs, active sites, and TMDB Discover catalog
     val configs: List<FfiConfigRecord> = emptyList(),
     val activeSites: List<FfiSiteDescriptor> = emptyList(),
-    val selectedSiteKey: String? = DOUBAN_CATALOG_SITE_KEY,
-    val nonCatalogSiteKeys: Set<String> = emptySet(),
     val siteHome: FfiSiteHomeData? = null,
     val isLoadingSiteHome: Boolean = false,
     val siteHomeError: String? = null,
@@ -110,35 +152,72 @@ data class IrisUiState(
     val activePlayerEpisodeName: String = "",
     val activePlayerLineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
     val playerSwitchNotice: String? = null,
+    val castDevices: List<FfiDlnaDevice> = emptyList(),
+    val castDiscovering: Boolean = false,
+    val castError: String? = null,
+    val castSending: Boolean = false,
+    val castResult: CastResult? = null,
 
     // Direct danmaku
     val danmakuEnabled: Boolean = true,
     val activeDanmakuItems: List<FfiDanmakuItem> = emptyList(),
     val isLoadingDanmaku: Boolean = false,
+
+    // Playback & UI preferences
+    val playbackPrefs: IrisPlaybackPrefs = IrisPlaybackPrefs(),
+    val darkTheme: Boolean = true,
+
+    // Live TV & EPG
+    val liveSources: List<IrisLiveSourceEntry> = emptyList(),
+    val liveGroups: List<FfiLiveGroup> = emptyList(),
+    val customLiveChannels: List<IrisCustomLiveChannel> = emptyList(),
+    val selectedLiveGroupIndex: Int = 0,
+    val liveEpgGuide: FfiEpgGuide? = null,
+    val liveLoading: Boolean = false,
+    val liveError: String? = null,
+
+    // Multi-repo site benchmark
+    val siteLatenciesMs: Map<String, Long> = emptyMap(),
+    val siteBenchmarking: Boolean = false,
+
+    // Local backup, LAN address & mounts
+    val backupStatusMessage: String? = null,
+    val lastExportedBackupJson: String? = null,
+    val localLanAddress: String = "",
+    val userMounts: List<IrisMountEntry> = emptyList(),
+
+    // Source pack & cloud drive (pan) credentials
+    val sourcePackStatus: FfiSourcePackStatus? = null,
+    val sourcePackBusy: Boolean = false,
+    val sourcePackMessage: String? = null,
+    val panCapabilities: List<FfiPanCapability> = emptyList(),
+    val panAccounts: List<FfiPanAccountSummary> = emptyList(),
+    val panVerifyResults: Map<String, FfiPanVerifyResult> = emptyMap(),
+    val panBusyIds: Set<String> = emptySet(),
+    val panMessage: String? = null,
+    val detailPanNotice: FfiPanNotice? = null,
+    val playerPanNotice: FfiPanNotice? = null,
+    val playerQualityOptions: List<FfiQualityOption> = emptyList(),
+    val playerFailedQualityUrls: Set<String> = emptySet(),
+    val playerActivePanId: String? = null,
+    val supportedPanQrIds: List<String> = emptyList(),
+    val activePanQrSession: FfiPanQrSession? = null,
+    val panQrState: String = "",
+    val panQrMessage: String? = null,
+    val panQrNickname: String? = null,
+    val panQrBusy: Boolean = false,
+
+    // App update
+    val appUpdateVersionName: String = "",
+    val appUpdateConfig: FfiAppUpdateConfig? = null,
+    val appUpdateCheckResult: FfiAppUpdateCheckResult? = null,
+    val appUpdateChecking: Boolean = false,
+    val appUpdateDownloadStatus: FfiAppUpdateDownloadStatus? = null,
+    val appUpdateMessage: String? = null,
+    val appUpdateHasAvailable: Boolean = false,
 ) {
     val activeConfig: FfiConfigRecord?
         get() = configs.firstOrNull { it.active } ?: configs.firstOrNull()
-
-    val effectiveCatalogSiteKey: String
-        get() = selectedSiteKey ?: DOUBAN_CATALOG_SITE_KEY
-
-    val isDoubanCatalogSelected: Boolean
-        get() = effectiveCatalogSiteKey == DOUBAN_CATALOG_SITE_KEY
-
-    val selectedSite: FfiSiteDescriptor?
-        get() = activeSites.firstOrNull { it.key == selectedSiteKey }
-            ?: activeSites.firstOrNull { it.enabled }
-            ?: activeSites.firstOrNull()
-
-    val selectedCatalogSiteName: String
-        get() = if (isDoubanCatalogSelected) {
-            DOUBAN_CATALOG_SITE_NAME
-        } else {
-            selectedSite?.name ?: DOUBAN_CATALOG_SITE_NAME
-        }
-
-    val catalogSites: List<FfiSiteDescriptor>
-        get() = activeSites.filter { it.enabled && it.key !in nonCatalogSiteKeys }
 
     val currentCategoryFilters: List<FfiFilterGroup>
         get() {
@@ -152,6 +231,22 @@ data class IrisUiState(
     val activeDanmakuCount: Int
         get() = activeDanmakuItems.size
 
+    val visiblePlayerQualityOptions: List<FfiQualityOption>
+        get() = playerQualityOptions.filter { it.url.isNotBlank() && it.url !in playerFailedQualityUrls }
+
+    val isAdaptiveSingleQualityStream: Boolean
+        get() = playerQualityOptions.size == 1 && playerQualityOptions[0].adaptive
+
+    val activePlayerQualityIndex: Int
+        get() {
+            val url = activePlayback?.url ?: return -1
+            val idx = visiblePlayerQualityOptions.indexOfFirst { it.url == url }
+            return if (idx >= 0) idx else if (visiblePlayerQualityOptions.isNotEmpty()) 0 else -1
+        }
+
+    val activePlayerQualityLabel: String
+        get() = visiblePlayerQualityOptions.getOrNull(activePlayerQualityIndex)?.label.orEmpty()
+
     fun detailProbeStatusFor(line: FfiPlayLine): FfiLineProbeStatus? =
         detailLineProbeMap[line.key] ?: detailLineProbeMap[line.name]
 
@@ -159,33 +254,23 @@ data class IrisUiState(
         activePlayerLineProbeMap[line.key] ?: activePlayerLineProbeMap[line.name]
 
     companion object {
-        const val DOUBAN_CATALOG_SITE_KEY = "douban"
-        const val DOUBAN_CATALOG_SITE_NAME = "豆瓣片库"
-        const val HOME_RECOMMEND_LIMIT = 10
+        const val CATALOG_SITE_KEY = TMDB_SITE_KEY
 
-        const val HOME_MODE_DOUBAN = "douban"
-        const val HOME_MODE_SITE = "site"
+        const val HOME_MODE_TMDB = "tmdb"
         const val HOME_MODE_OFF = "off"
 
         const val SETTING_DANMAKU_ENABLED = "player.danmaku_enabled"
+        const val SETTING_UI_THEME_MODE = "ui_theme_mode"
+        const val THEME_MODE_DARK = "dark"
+        const val THEME_MODE_LIGHT = "light"
 
         const val LINE_PROBE_STATUS_OK = "ok"
         const val LINE_PROBE_STATUS_SLOW = "slow"
         const val LINE_PROBE_STATUS_FAILED = "failed"
         const val LINE_PROBE_STATUS_UNKNOWN = "unknown"
 
-        const val DOUBAN_CATEGORY_ALL = "all"
-        const val DOUBAN_CATEGORY_MOVIE = "movie"
-        const val DOUBAN_CATEGORY_TV = "tv"
-        const val DOUBAN_CATEGORY_VARIETY = "variety"
-        const val DOUBAN_CATEGORY_ANIME = "anime"
-
-        val DOUBAN_CATEGORIES: List<Pair<String, String>> = listOf(
-            DOUBAN_CATEGORY_ALL to "全部",
-            DOUBAN_CATEGORY_MOVIE to "电影",
-            DOUBAN_CATEGORY_TV to "剧集",
-            DOUBAN_CATEGORY_VARIETY to "综艺",
-            DOUBAN_CATEGORY_ANIME to "动漫",
-        )
+        const val PAN_ERROR_AUTH_REQUIRED = "PAN_AUTH_REQUIRED"
+        const val PAN_ERROR_AUTH_EXPIRED = "PAN_AUTH_EXPIRED"
+        const val PAN_ERROR_QUOTA_FULL = "PAN_QUOTA_FULL"
     }
 }

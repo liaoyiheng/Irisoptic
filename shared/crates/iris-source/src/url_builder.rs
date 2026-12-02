@@ -85,7 +85,10 @@ pub(crate) fn build_search_url(
         }
         SourceProtocol::Type4Http => {
             let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("wd", keyword).append_pair("ac", "detail");
+            pairs
+                .append_pair("wd", keyword)
+                .append_pair("ac", "detail")
+                .append_pair("quick", "false");
             if page > 1 {
                 pairs.append_pair("pg", &page_str);
             }

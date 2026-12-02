@@ -187,3 +187,63 @@ fn parse_tvbox_player_content_handles_play_url_and_jx_flag() {
             if raw_url == "https://v.youku.com/v_show/id_123.html"
     ));
 }
+
+#[test]
+fn parse_tvbox_player_content_normalizes_danmaku_format_video_and_proxy_prefixes() {
+    // 1. danmaku / danmuku + format override when URL extension is unknown
+    let raw_meta = r#"{
+        "parse": 0,
+        "url": "https://cdn.test.local/play?id=42",
+        "danmuku": "https://dm.test.local/42.xml",
+        "format": "application/x-mpegURL"
+    }"#;
+    match parse_tvbox_player_content(raw_meta, "test", sample_key(), "L1", &sample_ep(), 7)
+        .expect("ok")
+    {
+        ResolveOutcome::Direct(req) => {
+            assert_eq!(req.format_hint, None);
+            assert_eq!(
+                req.format_hint_override.as_deref(),
+                Some("application/x-mpegURL")
+            );
+            assert_eq!(
+                req.danmaku_url.as_deref(),
+                Some("https://dm.test.local/42.xml")
+            );
+        }
+        other => panic!("expected Direct, got {other:?}"),
+    }
+
+    // 2. video:// prefix strips prefix and forces NeedsParser even when parse == 0
+    let raw_video = r#"{
+        "parse": 0,
+        "url": "video://https://v.qq.com/x/page/abc.html"
+    }"#;
+    match parse_tvbox_player_content(raw_video, "test", sample_key(), "L1", &sample_ep(), 8)
+        .expect("ok")
+    {
+        ResolveOutcome::NeedsParser { raw_url, .. } => {
+            assert_eq!(raw_url, "https://v.qq.com/x/page/abc.html");
+        }
+        other => panic!("expected NeedsParser, got {other:?}"),
+    }
+
+    // 3. proxy:// prefix preserves URL and forces Direct even when parse == 1
+    let raw_proxy = r#"{
+        "parse": 1,
+        "url": "proxy://do=ali&type=m3u8",
+        "danmaku": "https://dm.test.local/proxy.json"
+    }"#;
+    match parse_tvbox_player_content(raw_proxy, "test", sample_key(), "L1", &sample_ep(), 9)
+        .expect("ok")
+    {
+        ResolveOutcome::Direct(req) => {
+            assert_eq!(req.url, "proxy://do=ali&type=m3u8");
+            assert_eq!(
+                req.danmaku_url.as_deref(),
+                Some("https://dm.test.local/proxy.json")
+            );
+        }
+        other => panic!("expected Direct, got {other:?}"),
+    }
+}

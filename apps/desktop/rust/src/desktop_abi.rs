@@ -1,7 +1,7 @@
 use std::ffi::{CString, c_char, c_void};
 
-use iris_model::{EpisodeItem, PlayLine};
-use serde::Deserialize;
+use iris_model::{EpisodeItem, PlayLine, TmdbConfig};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::vod_abi::format_search_entry;
@@ -12,56 +12,129 @@ use crate::{
 
 pub type SiteSearchCallback = extern "C" fn(user_data: *mut c_void, item_json: *const c_char);
 
-#[unsafe(no_mangle)]
-pub extern "C" fn iris_desktop_free_string(ptr: *mut c_char) {
-    iris_bridge_free_string(ptr);
+fn ok_json<T: Serialize>(data: &T) -> *mut c_char {
+    into_c_string(json!({ "ok": true, "data": data }).to_string())
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn iris_desktop_douban_recommendations(
+fn with_bridge_json<T: Serialize>(
     handle: *mut BridgeHandle,
-    category_utf8: *const c_char,
-    page: u32,
+    op: impl FnOnce(&BridgeHandle) -> Result<T, String>,
 ) -> *mut c_char {
     catch_ffi_string(|| {
         let bridge = match handle_ref(handle) {
             Ok(b) => b,
             Err(err) => return json_error(err),
         };
-        let category = if category_utf8.is_null() {
-            "all".to_string()
+        match op(bridge) {
+            Ok(data) => ok_json(&data),
+            Err(err) => json_error(err),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_free_string(ptr: *mut c_char) {
+    iris_bridge_free_string(ptr);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_get_tmdb_config(handle: *mut BridgeHandle) -> *mut c_char {
+    with_bridge_json(handle, |bridge| {
+        bridge.core.get_tmdb_config().map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_set_tmdb_config(
+    handle: *mut BridgeHandle,
+    config_json_utf8: *const c_char,
+) -> *mut c_char {
+    with_bridge_json(handle, |bridge| {
+        let raw_json = c_str_to_string(config_json_utf8, "config_json_utf8")?;
+        let config: TmdbConfig = serde_json::from_str(&raw_json)
+            .map_err(|e| format!("invalid config_json_utf8: {e}"))?;
+        bridge
+            .core
+            .set_tmdb_config(config)
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_test_tmdb_connection(
+    handle: *mut BridgeHandle,
+    config_json_utf8: *const c_char,
+) -> *mut c_char {
+    with_bridge_json(handle, |bridge| {
+        let override_cfg: Option<TmdbConfig> = if config_json_utf8.is_null() {
+            None
         } else {
-            match c_str_to_string(category_utf8, "category_utf8") {
-                Ok(v) => v,
-                Err(err) => return json_error(err),
+            let raw_json = c_str_to_string(config_json_utf8, "config_json_utf8")?;
+            let trimmed = raw_json.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                serde_json::from_str::<Option<TmdbConfig>>(trimmed)
+                    .map_err(|e| format!("invalid config_json_utf8: {e}"))?
             }
         };
-
-        let page_num = page.max(1);
-        match bridge
+        bridge
             .runtime
-            .block_on(bridge.core.douban_recommendations(&category, page_num))
-        {
-            Ok(data) => {
-                let has_more = match data.page_count {
-                    Some(total) => data.page < total,
-                    None => !data.items.is_empty(),
-                };
-                into_c_string(
-                    json!({
-                        "ok": true,
-                        "data": {
-                            "page": data.page,
-                            "page_count": data.page_count,
-                            "items": data.items,
-                            "has_more": has_more,
-                        },
-                    })
-                    .to_string(),
-                )
-            }
-            Err(err) => json_error(err.to_string()),
-        }
+            .block_on(bridge.core.test_tmdb_connection(override_cfg))
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_tmdb_home_feed(handle: *mut BridgeHandle) -> *mut c_char {
+    with_bridge_json(handle, |bridge| {
+        bridge
+            .runtime
+            .block_on(bridge.core.tmdb_home_feed())
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_tmdb_detail(
+    handle: *mut BridgeHandle,
+    media_type_utf8: *const c_char,
+    tmdb_id: u64,
+) -> *mut c_char {
+    with_bridge_json(handle, |bridge| {
+        let media_type = c_str_to_string(media_type_utf8, "media_type_utf8")?;
+        bridge
+            .runtime
+            .block_on(bridge.core.tmdb_detail(&media_type, tmdb_id))
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_tmdb_season_detail(
+    handle: *mut BridgeHandle,
+    series_id: u64,
+    season_number: u32,
+) -> *mut c_char {
+    with_bridge_json(handle, |bridge| {
+        bridge
+            .runtime
+            .block_on(bridge.core.tmdb_season_detail(series_id, season_number))
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_tmdb_collection_detail(
+    handle: *mut BridgeHandle,
+    collection_id: u64,
+) -> *mut c_char {
+    with_bridge_json(handle, |bridge| {
+        bridge
+            .runtime
+            .block_on(bridge.core.tmdb_collection_detail(collection_id))
+            .map_err(|e| e.to_string())
     })
 }
 
@@ -151,29 +224,29 @@ pub extern "C" fn iris_desktop_search_active_sites_stream(
         };
         let effective_now_ms = if now_ms <= 0 { now_millis() } else { now_ms };
 
-        let result = bridge.runtime.block_on(
-            bridge
-                .core
-                .search_active_sites_streaming(&keyword, effective_now_ms, |site, status| {
-                    if let Some(cb) = on_site_cb {
-                        let text = format_search_entry(&site, &status).to_string();
-                        let sanitized = if text.as_bytes().contains(&0) {
-                            text.replace('\0', "")
-                        } else {
-                            text
-                        };
-                        if let Ok(cstr) = CString::new(sanitized) {
-                            cb(user_data, cstr.as_ptr());
-                        }
+        let result = bridge.runtime.block_on(bridge.core.search_active_sites_streaming_timed(
+            &keyword,
+            effective_now_ms,
+            |site, status, elapsed_ms| {
+                if let Some(cb) = on_site_cb {
+                    let text = format_search_entry(&site, &status, elapsed_ms).to_string();
+                    let sanitized = if text.as_bytes().contains(&0) {
+                        text.replace('\0', "")
+                    } else {
+                        text
+                    };
+                    if let Ok(cstr) = CString::new(sanitized) {
+                        cb(user_data, cstr.as_ptr());
                     }
-                }),
-        );
+                }
+            },
+        ));
 
         match result {
             Ok(entries) => {
                 let results: Vec<Value> = entries
                     .iter()
-                    .map(|(site, status)| format_search_entry(site, status))
+                    .map(|(site, status, elapsed_ms)| format_search_entry(site, status, *elapsed_ms))
                     .collect();
                 into_c_string(json!({ "ok": true, "data": results }).to_string())
             }
@@ -402,19 +475,28 @@ mod tests {
 
         let initial = take_json(iris_desktop_get_home_recommend_mode(handle));
         assert_eq!(initial["ok"], true);
-        assert_eq!(initial["data"], "douban");
+        assert_eq!(initial["data"], "tmdb");
 
-        let site_mode = CString::new("site").unwrap();
+        let off_mode = CString::new("off").unwrap();
         let set_res = take_json(iris_desktop_set_home_recommend_mode(
             handle,
-            site_mode.as_ptr(),
+            off_mode.as_ptr(),
         ));
         assert_eq!(set_res["ok"], true);
         assert_eq!(set_res["data"], true);
 
         let updated = take_json(iris_desktop_get_home_recommend_mode(handle));
         assert_eq!(updated["ok"], true);
-        assert_eq!(updated["data"], "site");
+        assert_eq!(updated["data"], "off");
+
+        let legacy_site = CString::new("site").unwrap();
+        let legacy_res = take_json(iris_desktop_set_home_recommend_mode(
+            handle,
+            legacy_site.as_ptr(),
+        ));
+        assert_eq!(legacy_res["ok"], true);
+        let migrated = take_json(iris_desktop_get_home_recommend_mode(handle));
+        assert_eq!(migrated["data"], "tmdb");
 
         let bad_mode = CString::new("invalid").unwrap();
         let err_res = take_json(iris_desktop_set_home_recommend_mode(
@@ -433,24 +515,90 @@ mod tests {
     }
 
     #[test]
-    fn desktop_abi_douban_rejects_invalid_category_and_null_handle() {
-        let null_res = take_json(iris_desktop_douban_recommendations(
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            1,
-        ));
-        assert_eq!(null_res["ok"], false);
+    fn desktop_abi_tmdb_config_and_validation() {
+        assert_eq!(
+            take_json(iris_desktop_get_tmdb_config(std::ptr::null_mut()))["ok"],
+            false
+        );
+        assert_eq!(
+            take_json(iris_desktop_tmdb_home_feed(std::ptr::null_mut()))["ok"],
+            false
+        );
 
         let handle = iris_bridge_create(std::ptr::null());
         assert!(!handle.is_null());
 
-        let bad_cat = CString::new("unknown_cat").unwrap();
-        let bad_res = take_json(iris_desktop_douban_recommendations(
+        let initial = take_json(iris_desktop_get_tmdb_config(handle));
+        assert_eq!(initial["ok"], true);
+        assert_eq!(initial["data"]["api_key"], "");
+        assert_eq!(initial["data"]["region"], "CN");
+        assert_eq!(initial["data"]["language"], "zh-CN");
+
+        let cfg_json = CString::new(
+            json!({
+                "api_key": "  v3_test_key  ",
+                "region": "us",
+                "language": "en-US",
+                "api_base_url": "https://tmdb-proxy.example/3/",
+                "image_base_url": "https://img-proxy.example/t/p/"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let saved = take_json(iris_desktop_set_tmdb_config(handle, cfg_json.as_ptr()));
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["data"], true);
+
+        let loaded = take_json(iris_desktop_get_tmdb_config(handle));
+        assert_eq!(loaded["ok"], true);
+        assert_eq!(loaded["data"]["api_key"], "v3_test_key");
+        assert_eq!(loaded["data"]["region"], "US");
+        assert_eq!(loaded["data"]["language"], "en-US");
+        assert_eq!(loaded["data"]["api_base_url"], "https://tmdb-proxy.example/3");
+        assert_eq!(
+            loaded["data"]["image_base_url"],
+            "https://img-proxy.example/t/p"
+        );
+
+        let empty_override = CString::new(r#"{"api_key":""}"#).unwrap();
+        let test_res = take_json(iris_desktop_test_tmdb_connection(
             handle,
-            bad_cat.as_ptr(),
-            1,
+            empty_override.as_ptr(),
         ));
-        assert_eq!(bad_res["ok"], false);
+        assert_eq!(test_res["ok"], true);
+        assert_eq!(test_res["data"]["ok"], false);
+        assert!(
+            test_res["data"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("TMDB_KEY_MISSING:")
+        );
+
+        let bad_media = CString::new("anime").unwrap();
+        let bad_detail = take_json(iris_desktop_tmdb_detail(handle, bad_media.as_ptr(), 550));
+        assert_eq!(bad_detail["ok"], false);
+
+        let null_media = take_json(iris_desktop_tmdb_detail(handle, std::ptr::null(), 550));
+        assert_eq!(null_media["ok"], false);
+
+        // Clear key and verify endpoints report missing-key error cleanly.
+        let clear_json = CString::new(r#"{"api_key":""}"#).unwrap();
+        assert_eq!(
+            take_json(iris_desktop_set_tmdb_config(handle, clear_json.as_ptr()))["ok"],
+            true
+        );
+        let feed_missing = take_json(iris_desktop_tmdb_home_feed(handle));
+        assert_eq!(feed_missing["ok"], false);
+        assert!(
+            feed_missing["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("TMDB_KEY_MISSING:")
+        );
+        let season_missing = take_json(iris_desktop_tmdb_season_detail(handle, 1399, 1));
+        assert_eq!(season_missing["ok"], false);
+        let col_missing = take_json(iris_desktop_tmdb_collection_detail(handle, 10));
+        assert_eq!(col_missing["ok"], false);
 
         iris_bridge_destroy(handle);
     }
@@ -531,6 +679,7 @@ mod tests {
         assert_eq!(final_arr.len(), 1);
         assert_eq!(final_arr[0]["site"]["key"], "unsupported_site");
         assert_eq!(final_arr[0]["status"], "failed");
+        assert!(final_arr[0]["elapsed_ms"].as_u64().is_some());
 
         let cb_items = streamed.lock().unwrap();
         assert_eq!(cb_items.len(), 1);

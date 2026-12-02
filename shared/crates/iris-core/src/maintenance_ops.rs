@@ -118,30 +118,19 @@ impl IrisCore {
             self.store.clear_search_history()?;
         }
 
-        let mut favorites_restored = 0usize;
-        for fav in &payload.favorites {
-            self.store.upsert_favorite(fav)?;
-            favorites_restored += 1;
-        }
+        self.store.upsert_favorites_batch(&payload.favorites)?;
+        let favorites_restored = payload.favorites.len();
 
-        let mut history_restored = 0usize;
-        for rec in &payload.watch_history {
-            self.store.upsert_watch_history(rec)?;
-            history_restored += 1;
-        }
+        self.store.upsert_watch_history_batch(&payload.watch_history)?;
+        let history_restored = payload.watch_history.len();
 
-        let mut search_history_restored = 0usize;
-        let total_keywords = payload.search_history.len();
-        for (idx, keyword) in payload.search_history.iter().enumerate() {
-            let trimmed = keyword.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let offset = i64::try_from(total_keywords.saturating_sub(idx)).unwrap_or(0);
-            let ts = payload.exported_at_ms.saturating_add(offset);
-            self.store.record_search_keyword(trimmed, ts)?;
-            search_history_restored += 1;
-        }
+        self.store
+            .record_search_keywords_batch(&payload.search_history)?;
+        let search_history_restored = payload
+            .search_history
+            .iter()
+            .filter(|kw| !kw.trim().is_empty())
+            .count();
 
         Ok(RestoreSummary {
             favorites_restored,

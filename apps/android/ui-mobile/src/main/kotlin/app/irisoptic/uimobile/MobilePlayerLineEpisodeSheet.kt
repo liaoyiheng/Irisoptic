@@ -1,217 +1,134 @@
 package app.irisoptic.uimobile
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.irisoptic.designsystem.IrisHairlineRow
+import app.irisoptic.designsystem.IrisTheme
+import app.irisoptic.designsystem.IrisTracking
+import app.irisoptic.designsystem.IrisTypography
+import app.irisoptic.designsystem.TabularNums
+import app.irisoptic.designsystem.pressScale
 import app.irisoptic.featurestate.IrisAppViewModel
 import app.irisoptic.featurestate.IrisUiState
 import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiPlayLine
 
-private val SheetBg = Color(0xEB121216)
-private val SheetHairline = Color(0x26FFFFFF)
-private val SheetAccent = Color(0xFF0A84FF)
-private val SheetStatusOk = Color(0xFF30D158)
-private val SheetStatusSlow = Color(0xFFFFD60A)
-private val SheetStatusFailed = Color(0xFFFF453A)
-private val SheetTextPrimary = Color(0xFFF5F5F7)
-private val SheetTextSecondary = Color(0xFFA1A1AA)
-private val SheetTextMuted = Color(0xFF71717A)
+private val SheetControl = Color.White.copy(alpha = .08f)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MobilePlayerLineEpisodeSheet(
     lines: List<FfiPlayLine>,
     currentLineIndex: Int,
     currentEpisodeName: String,
+    episodesOnly: Boolean,
     onSelectLineEpisode: (lineIndex: Int, episodeIndex: Int) -> Unit,
     onClose: () -> Unit,
-    lineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
+    lineProbeMap: Map<String, FfiLineProbeStatus>,
+    isProbingLines: Boolean = false,
+    onReprobeLines: (() -> Unit)? = null,
+    isSideDrawer: Boolean = false,
 ) {
-    val safeLineIndex = currentLineIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-    val activeLine = lines.getOrNull(safeLineIndex)
-    val activeEpisodeIndex = activeLine?.let { line ->
-        IrisAppViewModel.matchEpisodeIndexForLine(line, currentEpisodeName, 0).coerceAtLeast(0)
-    } ?: 0
-
-    Surface(
-        modifier = Modifier
+    val activeLine = lines.getOrNull(currentLineIndex)
+    val activeEpisodeIndex = activeLine?.let {
+        IrisAppViewModel.matchEpisodeIndexForLine(it, currentEpisodeName, 0)
+    } ?: -1
+    Column(
+        Modifier
             .fillMaxWidth()
-            .widthIn(max = 560.dp)
-            .fillMaxHeight(0.68f)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            ),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        color = SheetBg,
-        border = BorderStroke(1.dp, SheetHairline),
+            .then(if (isSideDrawer) Modifier.fillMaxHeight() else Modifier.heightIn(max = 320.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (episodesOnly) "分集选择 · 共 ${activeLine?.episodes?.size ?: 0} 集" else "切换线路",
+                    color = CinemaTextPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = IrisTracking.heading,
+                )
+                activeLine?.let {
                     Text(
-                        text = "线路与选集",
-                        color = SheetTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
+                        text = listOf(it.name, currentEpisodeName).filter(String::isNotBlank).joinToString(" · "),
+                        color = CinemaTextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (activeLine != null) {
-                        val epSuffix = currentEpisodeName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                        Text(
-                            text = "当前：${activeLine.name.ifBlank { "线路${safeLineIndex + 1}" }}$epSuffix",
-                            color = SheetTextSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onClose,
-                    shape = CircleShape,
-                    color = Color.Transparent,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭线路与选集面板",
-                            tint = SheetTextSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
                 }
             }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text = "切换线路（${lines.size}）",
-                    color = SheetTextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+            if (!episodesOnly && onReprobeLines != null && lines.isNotEmpty()) {
+                PlayerTextButton(
+                    label = if (isProbingLines) "测速中…" else "测速择优",
+                    onClick = { if (!isProbingLines) onReprobeLines() },
+                    icon = Icons.Rounded.Speed,
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    lines.forEachIndexed { idx, line ->
-                        val selected = idx == safeLineIndex
-                        val label = line.name.ifBlank { "线路${idx + 1}" }
-                        val countLabel = if (line.episodes.isNotEmpty()) " (${line.episodes.size})" else ""
-                        val probe = lineProbeMap[line.key] ?: lineProbeMap[line.name]
-                        val dotColor = when (probe?.status) {
-                            IrisUiState.LINE_PROBE_STATUS_OK -> SheetStatusOk
-                            IrisUiState.LINE_PROBE_STATUS_SLOW -> SheetStatusSlow
-                            IrisUiState.LINE_PROBE_STATUS_FAILED -> SheetStatusFailed
-                            else -> null
-                        }
-                        val statusBadge = when (probe?.status) {
-                            IrisUiState.LINE_PROBE_STATUS_OK -> probe.latencyMs?.let { "${it}ms" } ?: "可用"
-                            IrisUiState.LINE_PROBE_STATUS_SLOW -> probe.latencyMs?.let { "慢 ${it}ms" } ?: "慢速"
-                            IrisUiState.LINE_PROBE_STATUS_FAILED -> "不可用"
-                            else -> null
-                        }
-                        LineSheetChip(
-                            label = "$label$countLabel",
-                            selected = selected,
-                            statusDotColor = dotColor,
-                            statusBadge = statusBadge,
-                            onClick = {
-                                if (line.episodes.isNotEmpty()) {
-                                    val targetEpIdx = IrisAppViewModel.matchEpisodeIndexForLine(
-                                        line = line,
-                                        targetEpisodeName = currentEpisodeName,
-                                        fallbackIndex = activeEpisodeIndex,
-                                    ).coerceAtLeast(0)
-                                    onSelectLineEpisode(idx, targetEpIdx)
-                                }
-                            },
-                        )
-                    }
-                }
-
-                if (activeLine != null) {
-                    Text(
-                        text = "选集 · ${activeLine.name.ifBlank { "线路${safeLineIndex + 1}" }}（${activeLine.episodes.size}）",
-                        color = SheetTextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    if (activeLine.episodes.isEmpty()) {
-                        Text(
-                            text = "该线路暂无可选剧集",
-                            color = SheetTextMuted,
-                            fontSize = 12.sp,
-                        )
-                    } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            activeLine.episodes.forEachIndexed { epIdx, episode ->
-                                val isCurrentEp = if (currentEpisodeName.isNotBlank()) {
-                                    episode.name == currentEpisodeName || epIdx == activeEpisodeIndex
-                                } else {
-                                    epIdx == activeEpisodeIndex
-                                }
-                                LineSheetChip(
-                                    label = episode.name.ifBlank { "第${epIdx + 1}集" },
-                                    selected = isCurrentEp,
-                                    onClick = { onSelectLineEpisode(safeLineIndex, epIdx) },
-                                )
-                            }
-                        }
+            }
+            PlayerTextButton("收起", onClose)
+        }
+        if (episodesOnly) {
+            if (activeLine != null) {
+                EpisodeGrid(
+                    line = activeLine,
+                    selectedIndex = activeEpisodeIndex,
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                ) { onSelectLineEpisode(currentLineIndex, it) }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            ) {
+                itemsIndexed(
+                    items = lines,
+                    key = { idx, line -> "${line.key}_${line.name}_$idx" },
+                    contentType = { _, _ -> "player_line" },
+                ) { index, line ->
+                    SheetLineRow(
+                        line = line,
+                        index = index,
+                        selected = index == currentLineIndex,
+                        probe = lineProbeMap[line.key] ?: lineProbeMap[line.name],
+                        showDivider = index < lines.lastIndex,
+                    ) {
+                        val episode = IrisAppViewModel.matchEpisodeIndexForLine(line, currentEpisodeName, activeEpisodeIndex.coerceAtLeast(0))
+                        if (episode >= 0) onSelectLineEpisode(index, episode)
                     }
                 }
             }
@@ -219,47 +136,114 @@ internal fun MobilePlayerLineEpisodeSheet(
     }
 }
 
+private data class LineEvidence(val label: String, val color: Color, val active: Boolean = false)
+
+private fun probeEvidence(probe: FfiLineProbeStatus?): LineEvidence {
+    val latency = probe?.latencyMs?.let { "$it ms" }
+    return when (probe?.status) {
+        IrisUiState.LINE_PROBE_STATUS_OK -> LineEvidence(latency ?: "可用", CinemaOk, active = true)
+        IrisUiState.LINE_PROBE_STATUS_SLOW -> LineEvidence(latency?.let { "慢 $it" } ?: "慢速", CinemaWarn, active = true)
+        IrisUiState.LINE_PROBE_STATUS_FAILED -> LineEvidence("不可用", CinemaError)
+        else -> LineEvidence("待测速", CinemaTextSecondary)
+    }
+}
+
 @Composable
-private fun LineSheetChip(
-    label: String,
+private fun SheetLineRow(
+    line: FfiPlayLine,
+    index: Int,
     selected: Boolean,
+    probe: FfiLineProbeStatus?,
+    showDivider: Boolean,
     onClick: () -> Unit,
-    statusDotColor: Color? = null,
-    statusBadge: String? = null,
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) SheetAccent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
-        border = BorderStroke(1.dp, if (selected) SheetAccent else SheetHairline),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (statusDotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(statusDotColor),
+    val evidence = probeEvidence(probe)
+    IrisHairlineRow(
+        title = line.name.ifBlank { "线路${index + 1}" },
+        subtitle = if (line.episodes.isEmpty()) "暂无剧集" else "${line.episodes.size} 集",
+        leading = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = CinemaAccent,
+                    modifier = Modifier.size(16.dp),
                 )
             }
+        } else null,
+        trailing = {
+            if (selected) {
+                Text("当前", style = IrisTypography.micro.copy(fontWeight = FontWeight.SemiBold), color = CinemaAccent)
+            }
             Text(
-                text = label,
-                color = if (selected) SheetTextPrimary else SheetTextSecondary,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = evidence.label,
+                color = evidence.color,
+                style = IrisTypography.caption.merge(TabularNums).copy(fontWeight = FontWeight.SemiBold),
             )
-            if (statusBadge != null) {
+        },
+        onClick = onClick,
+        enabled = line.episodes.isNotEmpty(),
+        showDivider = showDivider,
+        cinemaStyle = true,
+    )
+}
+
+@Composable
+private fun EpisodeGrid(
+    line: FfiPlayLine,
+    selectedIndex: Int,
+    modifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit,
+) {
+    val palette = IrisTheme.palette
+    val cellShape = RoundedCornerShape(10.dp)
+    val prismBorder = Brush.linearGradient(listOf(palette.prismStart, palette.prismEnd))
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = selectedIndex.coerceIn(0, (line.episodes.size - 1).coerceAtLeast(0)),
+    )
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 84.dp),
+        state = gridState,
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        itemsIndexed(
+            items = line.episodes,
+            key = { idx, ep -> "${idx}_${ep.name}" },
+            contentType = { _, _ -> "player_episode" },
+        ) { index, episode ->
+            val selected = index == selectedIndex
+            val interactions = remember { MutableInteractionSource() }
+            val cellModifier = if (selected) {
+                Modifier
+                    .background(IrisTheme.prismSoftBrush, cellShape)
+                    .border(1.5.dp, prismBorder, cellShape)
+            } else {
+                Modifier
+                    .background(SheetControl, cellShape)
+                    .border(1.dp, CinemaHairline, cellShape)
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
+                    .pressScale(interactions, pressedScale = .95f)
+                    .clip(cellShape)
+                    .then(cellModifier)
+                    .selectable(selected, interactionSource = interactions, indication = null, role = Role.Button) { onSelect(index) }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
-                    text = statusBadge,
-                    color = statusDotColor ?: SheetTextMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
+                    text = episode.name.ifBlank { "${index + 1}" },
+                    style = TabularNums,
+                    color = if (selected) Color.White else CinemaTextSecondary,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

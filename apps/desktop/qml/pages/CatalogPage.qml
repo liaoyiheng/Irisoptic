@@ -1,7 +1,10 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Irisoptic.Core 1.0
+import Irisoptic.Desktop
 
 Item {
     id: catalogPage
@@ -9,17 +12,23 @@ Item {
     signal siteSelected(string siteKey, string siteName)
     signal searchTitle(string title)
     signal openDetail(var item)
+    signal openTmdbDetail(var item)
+    signal openTmdbSettings()
     signal playItem(var item)
     signal openSourceModal()
     signal ambientHoverChanged(string imageUrl)
     signal contextMenuRequested(var item, real gx, real gy)
 
+    property Item backdropSource
     property string activeSiteKey: ""
-    property string catalogSourceKey: "douban"
+    readonly property string catalogSourceKey: "tmdb"
     property string pendingHomeSourceKey: ""
     property string pendingListSourceKey: ""
+    property var pendingPreset: null
     property bool loadingCatalog: false
     property string catalogError: ""
+    property bool demoActive: false
+    property var demoAllItems: []
     property var liveCategories: []
     property var siteFiltersMap: ({})
     property string selectedLiveCatId: ""
@@ -27,128 +36,145 @@ Item {
     property int currentPage: 1
     property var liveItems: []
     property var siteHomeCache: ({})
-    property var nonCatalogSites: ({})
+    property string hoveredAmbientCardKey: ""
 
-    readonly property var tonePalette: ["#141418", "#16171C", "#181517", "#141819", "#17161B", "#15171A"]
-
-    readonly property var enabledSites: {
-        var all = CoreBridge.activeSites || []
-        var hidden = nonCatalogSites || ({})
-        var out = []
-        for (var i = 0; i < all.length; ++i) {
-            var s = all[i]
-            if (!Boolean(s.enabled)) continue
-            var k = String(s.key || "")
-            if (hidden[k]) continue
-            // Hide pure search-only sites (changeable === false && searchable === true) from catalog bar
-            if (s.changeable === false && Boolean(s.searchable)) continue
-            out.push(s)
-        }
-        return out.length > 0 ? out : all
-    }
-
-    readonly property bool isDoubanSource: catalogSourceKey === "douban"
-
-    readonly property var currentSiteObj: {
-        if (isDoubanSource) {
-            return { key: "douban", name: "豆瓣片库", filterable: true }
-        }
-        var all = CoreBridge.activeSites || []
-        for (var i = 0; i < all.length; ++i) {
-            if (String(all[i].key || "") === catalogSourceKey) return all[i]
-        }
-        return null
-    }
-
-    readonly property string currentSiteDisplayName: isDoubanSource
-        ? "豆瓣片库"
-        : (currentSiteObj
-            ? String(currentSiteObj.name || currentSiteObj.key || catalogSourceKey)
-            : (catalogSourceKey.length > 0 ? catalogSourceKey : "未选择站点"))
-
-    readonly property bool currentSiteFilterable: isDoubanSource
-        ? true
-        : (currentSiteObj ? Boolean(currentSiteObj.filterable) : false)
+    readonly property var tonePalette: Theme.darkMode
+        ? ["#141418", "#16171C", "#181517", "#141819", "#17161B", "#15171A"]
+        : ["#EAEEF5", "#E6ECF5", "#ECEFF4", "#E5EBF2", "#E8ECF3", "#E9EDF4"]
 
     readonly property var currentCategoryFilters: {
         if (!selectedLiveCatId || selectedLiveCatId.length === 0) return []
         var groups = siteFiltersMap[selectedLiveCatId]
         if (!groups || !groups.length) return []
-        return groups
+        return Array.from(groups).filter(function(group) { return group.options && group.options.length > 0 })
     }
+    readonly property bool hasSelectedFilters: Object.keys(selectedFilters).length > 0
+    readonly property var combinedFilterGroups: currentCategoryFilters
+    readonly property var combinedSelectedFilters: selectedFilters || ({})
+    readonly property bool missingTmdbKey: !demoActive
+        && (!CoreBridge.tmdbConfigured || String(catalogError || "").indexOf("TMDB_KEY_MISSING") >= 0)
 
-    readonly property bool isUnsupportedNativeError: {
-        var err = String(catalogError || "")
-        if (err.length === 0) return false
-        return err.indexOf("UNSUPPORTED_NATIVE_LIB") !== -1
-            || err.indexOf("ftyguard") !== -1
-            || err.indexOf(".so") !== -1
-            || err.indexOf("ARM") !== -1
-            || err.indexOf("Android") !== -1
-            || err.indexOf("JAR") !== -1
-    }
-
-    readonly property var fallbackUsableSite: {
-        var all = enabledSites || []
-        for (var i = 0; i < all.length; ++i) {
-            var s = all[i]
-            var k = String(s.key || "")
-            if (k === catalogSourceKey) continue
-            var hasReason = s.support_reason && String(s.support_reason).length > 0
-            if (!hasReason) return s
+    function openPreset(categoryId, sortValue) {
+        var targetCat = String(categoryId || "").trim()
+        var targetSort = String(sortValue || "").trim()
+        demoActive = false
+        if (liveCategories && liveCategories.length > 0) {
+            var matched = ""
+            for (var i = 0; i < liveCategories.length; ++i) {
+                var cid = String(liveCategories[i].id !== undefined ? liveCategories[i].id : (liveCategories[i].name || ""))
+                if (cid === targetCat) {
+                    matched = cid
+                    break
+                }
+            }
+            if (matched.length === 0) {
+                matched = String(liveCategories[0].id !== undefined ? liveCategories[0].id : (liveCategories[0].name || ""))
+            }
+            if (matched.length > 0) {
+                pendingPreset = null
+                selectedFilters = targetSort.length > 0 ? ({ sort: targetSort }) : ({})
+                loadCategoryPage(matched, 1)
+                return
+            }
         }
-        return null
-    }
-
-    function selectCatalogSource(key, name) {
-        var targetKey = String(key || "douban")
-        if (targetKey === catalogSourceKey) return
-        catalogSourceKey = targetKey
-        if (targetKey !== "douban") {
-            catalogPage.siteSelected(targetKey, name || targetKey)
-        }
+        pendingPreset = { categoryId: targetCat, sortValue: targetSort }
+        if (!loadingCatalog) refreshLiveCatalog()
     }
 
     function handleCardActivated(item) {
         if (!item) return
-        if (item.isDouban || catalogPage.isDoubanSource) {
+        if (item.isDemo) {
             catalogPage.searchTitle(item.title || "")
         } else {
-            catalogPage.openDetail(item)
+            catalogPage.openTmdbDetail(item)
         }
     }
 
     function mapCards(cards) {
         var out = []
         if (!cards) return out
-        var isDb = catalogPage.isDoubanSource
         for (var i = 0; i < cards.length; ++i) {
             var c = cards[i]
             var mk = c.media_key || {}
-            var sKey = String(mk.site_key || catalogSourceKey)
-            var iId = String(mk.item_id || "")
-            var rem = c.remarks ? String(c.remarks) : ""
-            var yr = c.year ? String(c.year) : ""
+            var sKey = String(mk.site_key || "tmdb")
+            var iId = String(mk.item_id || c.item_id || "").trim()
+            var parts = iId.split(":")
+            var mType = (parts.length === 2 && (parts[0] === "movie" || parts[0] === "tv"))
+                ? parts[0]
+                : String(c.media_type || "movie")
+            var tId = parts.length === 2 ? Number(parts[1] || 0) : Number(c.tmdb_id || 0)
+            var rem = c.remarks ? String(c.remarks).trim() : ""
+            var yr = c.year ? String(c.year).trim() : ""
+            var rawScore = c.score !== undefined && c.score !== null ? String(c.score).trim() : ""
+            if (rawScore.length === 0 && rem.length > 0) {
+                var scoreMatch = rem.match(/TMDB\s+(\d+(?:\.\d+)?)/i) || rem.match(/^(\d+(?:\.\d+)?)\s*分?$/)
+                if (scoreMatch) rawScore = scoreMatch[1]
+            }
+            var cleanGenre = rem.replace(/^TMDB\s+\d+(?:\.\d+)?\s*(?:·\s*)?/i, "").trim()
+            var typeLabel = mType === "tv" ? "剧集" : "电影"
+            var scoreBadge = rawScore.length > 0 ? ("TMDB " + rawScore) : "TMDB"
+            var rawPoster = c.poster_url ? String(c.poster_url) : ""
+            var rawBackdrop = c.backdrop_url ? String(c.backdrop_url) : (c.backdropUrl ? String(c.backdropUrl) : "")
             out.push({
                 id: iId,
                 itemId: iId,
+                mediaType: mType,
+                tmdbId: tId,
                 siteKey: sKey,
-                configId: String(mk.config_id || "desktop-active-config"),
-                title: String(c.title || "未命名影片"),
-                subtitle: (yr.length > 0 ? (yr + " · ") : "") + (rem.length > 0 ? rem : (isDb ? "豆瓣精选" : sKey)),
+                configId: String(mk.config_id || "builtin-tmdb"),
+                title: String(c.title || "未命名作品"),
+                subtitle: (yr.length > 0 ? (yr + " · ") : "") + (cleanGenre.length > 0 ? cleanGenre : typeLabel),
+                synopsis: String(c.synopsis || c.description || c.overview || ""),
+                score: rawScore,
                 year: yr,
-                site: isDb ? "豆瓣片库" : sKey,
-                badge: rem.length > 0 ? rem : (isDb ? "豆瓣" : "VOD"),
-                posterUrl: c.poster_url ? String(c.poster_url) : "",
+                site: "TMDB",
+                latencyMs: -1,
+                badge: scoreBadge,
+                posterUrl: rawPoster,
+                backdropUrl: rawBackdrop,
+                artworkUrl: rawPoster.length > 0 ? CoreBridge.posterImageUrl(rawPoster) : "",
                 posterTone: tonePalette[i % tonePalette.length],
-                isDouban: isDb,
+                isDemo: false,
                 url: ""
             })
         }
         return out
     }
 
+    function applyDemoFilters() {
+        var list = demoAllItems || []
+        var cat = selectedLiveCatId
+        var sel = selectedFilters || ({})
+        var region = String(sel.countries || "")
+        var yearRange = String(sel.year_range || "")
+        var sortBy = String(sel.sort || "")
+
+        var filtered = list.filter(function(item) {
+            if (cat && cat !== "all" && item.category !== cat) return false
+            if (region.length > 0 && item.region !== region) return false
+            if (yearRange.length > 0) {
+                var bounds = yearRange.split(",")
+                var yrNum = Number(item.year || 0)
+                if (bounds.length === 2 && (yrNum < Number(bounds[0]) || yrNum > Number(bounds[1]))) return false
+            }
+            return true
+        })
+
+        if (sortBy === "vote_average.desc") {
+            filtered.sort(function(a, b) { return Number(b.score || 0) - Number(a.score || 0) })
+        } else if (sortBy === "release_date.desc") {
+            filtered.sort(function(a, b) { return Number(b.year || 0) - Number(a.year || 0) })
+        }
+        liveItems = filtered
+    }
+
     function loadCategoryPage(catId, pageNum) {
+        if (demoActive) {
+            selectedLiveCatId = catId
+            currentPage = 1
+            applyDemoFilters()
+            return
+        }
         if (!catalogSourceKey || catalogSourceKey.length === 0 || !catId || catId.length === 0) return
         selectedLiveCatId = catId
         currentPage = Math.max(1, pageNum || 1)
@@ -171,12 +197,20 @@ Item {
         if (val.length === 0) delete next[groupKey]
         else next[groupKey] = val
         selectedFilters = next
-        loadCategoryPage(selectedLiveCatId, 1)
+        if (demoActive) {
+            applyDemoFilters()
+        } else {
+            loadCategoryPage(selectedLiveCatId, 1)
+        }
     }
 
-    function isFilterSelected(groupKey, optValue) {
-        var cur = selectedFilters && selectedFilters[groupKey] !== undefined ? String(selectedFilters[groupKey]) : ""
-        return cur === String(optValue || "")
+    function resetSecondaryFilters() {
+        selectedFilters = ({})
+        if (demoActive) {
+            applyDemoFilters()
+        } else {
+            loadCategoryPage(selectedLiveCatId, 1)
+        }
     }
 
     function applySiteHomeData(data) {
@@ -186,32 +220,33 @@ Item {
         liveCategories = cats
         siteFiltersMap = (data && data.filters) ? data.filters : ({})
 
-        if (!isDoubanSource && cats.length === 0) {
-            if (catalogSourceKey.length > 0) {
-                // Mark as non-catalog (no category tabs) so it is hidden from Catalog bar
-                var nextHidden = Object.assign({}, nonCatalogSites || ({}))
-                nextHidden[catalogSourceKey] = true
-                nonCatalogSites = nextHidden
-            }
-            if (recs.length > 0) {
-                liveItems = mapCards(recs)
-            }
-            loadingCatalog = false
-            return
-        }
-
         if (recs.length > 0) {
             liveItems = mapCards(recs)
         }
         if (cats.length > 0) {
-            var rawId = cats[0].id
-            var firstId = (rawId !== undefined && rawId !== null) ? String(rawId) : ""
-            if (firstId.length > 0) {
-                selectedLiveCatId = firstId
-                selectedFilters = ({})
-                // If home already gave recommendations, display them immediately AND still load first category if empty
-                if (recs.length === 0) {
-                    loadCategoryPage(firstId, 1)
+            var targetId = ""
+            var targetSort = ""
+            if (pendingPreset !== null) {
+                var wanted = String(pendingPreset.categoryId || "")
+                targetSort = String(pendingPreset.sortValue || "")
+                for (var i = 0; i < cats.length; ++i) {
+                    var cid = cats[i].id !== undefined && cats[i].id !== null ? String(cats[i].id) : ""
+                    if (cid === wanted) {
+                        targetId = cid
+                        break
+                    }
+                }
+                pendingPreset = null
+            }
+            if (targetId.length === 0) {
+                var rawId = cats[0].id
+                targetId = (rawId !== undefined && rawId !== null) ? String(rawId) : ""
+            }
+            if (targetId.length > 0) {
+                selectedLiveCatId = targetId
+                selectedFilters = targetSort.length > 0 ? ({ sort: targetSort }) : ({})
+                if (recs.length === 0 || targetSort.length > 0 || targetId !== String(cats[0].id)) {
+                    loadCategoryPage(targetId, 1)
                     return
                 }
             }
@@ -220,6 +255,7 @@ Item {
     }
 
     function refreshLiveCatalog() {
+        demoActive = false
         liveCategories = []
         siteFiltersMap = ({})
         selectedLiveCatId = ""
@@ -230,10 +266,6 @@ Item {
         pendingHomeSourceKey = ""
         pendingListSourceKey = ""
 
-        if (!catalogSourceKey || catalogSourceKey.length === 0) {
-            loadingCatalog = false
-            return
-        }
         if (siteHomeCache && siteHomeCache[catalogSourceKey]) {
             applySiteHomeData(siteHomeCache[catalogSourceKey])
             return
@@ -243,9 +275,129 @@ Item {
         CoreBridge.loadSiteHomeAsync(catalogSourceKey)
     }
 
-    onCatalogSourceKeyChanged: refreshLiveCatalog()
+    function loadCaptureDemo() {
+        demoActive = true
+        loadingCatalog = false
+        catalogError = ""
+        pendingHomeSourceKey = ""
+        pendingListSourceKey = ""
+        pendingPreset = null
+        currentPage = 1
+
+        const cats = [
+            { id: "movie", name: "电影" },
+            { id: "tv", name: "剧集" },
+            { id: "anime", name: "动漫" },
+            { id: "documentary", name: "纪录片" },
+            { id: "variety", name: "综艺" }
+        ]
+        const filterDefs = [
+            {
+                key: "genres",
+                name: "类型",
+                defaultValue: "",
+                options: [
+                    { value: "", label: "全部" },
+                    { value: "18", label: "剧情" },
+                    { value: "878", label: "科幻" },
+                    { value: "9648", label: "悬疑" }
+                ]
+            },
+            {
+                key: "countries",
+                name: "地区",
+                defaultValue: "",
+                options: [
+                    { value: "", label: "全部" },
+                    { value: "CN", label: "中国大陆" },
+                    { value: "US", label: "美国" },
+                    { value: "JP", label: "日本" },
+                    { value: "KR", label: "韩国" }
+                ]
+            },
+            {
+                key: "year_range",
+                name: "年代",
+                defaultValue: "",
+                options: [
+                    { value: "", label: "全部" },
+                    { value: "2025,2025", label: "2025" },
+                    { value: "2024,2024", label: "2024" },
+                    { value: "2023,2023", label: "2023" },
+                    { value: "2022,2022", label: "2022" }
+                ]
+            },
+            {
+                key: "sort",
+                name: "排序",
+                defaultValue: "popularity.desc",
+                options: [
+                    { value: "popularity.desc", label: "近期热门" },
+                    { value: "vote_average.desc", label: "口碑最高" },
+                    { value: "release_date.desc", label: "最新上映" }
+                ]
+            }
+        ]
+
+        var fMap = {}
+        for (var i = 0; i < cats.length; ++i) {
+            fMap[cats[i].id] = filterDefs
+        }
+        liveCategories = cats
+        siteFiltersMap = fMap
+        selectedLiveCatId = "movie"
+        selectedFilters = ({})
+
+        const darkArt = "qrc:/icons/optic_bg_dark.webp"
+        const lightArt = "qrc:/icons/optic_bg_light.webp"
+        const demoSpecs = [
+            { title: "漫长的季节", score: "9.4", year: "2023", region: "CN", category: "tv", hdr: "剧情/悬疑", art: darkArt },
+            { title: "极昼观测站", score: "9.1", year: "2024", region: "US", category: "tv", hdr: "科幻", art: lightArt },
+            { title: "繁花·沪上夜曲", score: "8.9", year: "2024", region: "CN", category: "tv", hdr: "剧情", art: darkArt },
+            { title: "蔚蓝深渊", score: "9.3", year: "2024", region: "US", category: "documentary", hdr: "自然", art: lightArt },
+            { title: "沙丘星海", score: "9.0", year: "2024", region: "US", category: "movie", hdr: "科幻", art: darkArt },
+            { title: "星际信号", score: "8.8", year: "2024", region: "US", category: "movie", hdr: "科幻", art: lightArt },
+            { title: "苍穹回响", score: "8.7", year: "2025", region: "US", category: "movie", hdr: "剧情", art: darkArt },
+            { title: "白夜行者", score: "9.0", year: "2023", region: "JP", category: "tv", hdr: "悬疑", art: lightArt },
+            { title: "量子潮汐", score: "8.6", year: "2025", region: "JP", category: "anime", hdr: "动画/科幻", art: darkArt },
+            { title: "山河故影", score: "9.2", year: "2022", region: "CN", category: "documentary", hdr: "人文", art: lightArt },
+            { title: "银翼纪元", score: "9.1", year: "2024", region: "JP", category: "anime", hdr: "动画", art: darkArt },
+            { title: "雾港航标", score: "8.9", year: "2024", region: "KR", category: "movie", hdr: "剧情", art: lightArt }
+        ]
+
+        var built = []
+        for (var j = 0; j < demoSpecs.length; ++j) {
+            var sp = demoSpecs[j]
+            built.push({
+                id: "cat-demo-" + j,
+                itemId: "cat-demo-" + j,
+                siteKey: "tmdb",
+                configId: "capture-demo",
+                title: sp.title,
+                subtitle: sp.year + " · " + sp.hdr,
+                score: sp.score,
+                year: sp.year,
+                region: sp.region,
+                category: sp.category,
+                site: "TMDB",
+                latencyMs: -1,
+                badge: "TMDB " + sp.score,
+                posterUrl: sp.art,
+                artworkUrl: sp.art,
+                posterTone: tonePalette[j % tonePalette.length],
+                isDemo: true,
+                url: ""
+            })
+        }
+        demoAllItems = built
+        applyDemoFilters()
+    }
+
     onVisibleChanged: {
-        if (!visible) ambientHoverChanged("")
+        if (!visible) {
+            hoveredAmbientCardKey = ""
+            ambientHoverChanged("")
+        }
     }
     Component.onCompleted: {
         refreshLiveCatalog()
@@ -254,12 +406,13 @@ Item {
     Connections {
         target: CoreBridge
         function onSiteHomeLoaded(ok, data, error) {
+            if (catalogPage.demoActive) return
             if (!catalogPage.pendingHomeSourceKey || catalogPage.pendingHomeSourceKey !== catalogPage.catalogSourceKey) return
             var loadedKey = catalogPage.pendingHomeSourceKey
             catalogPage.pendingHomeSourceKey = ""
             if (!ok) {
                 catalogPage.loadingCatalog = false
-                catalogPage.catalogError = error && error.length > 0 ? error : "获取站点分类失败"
+                catalogPage.catalogError = error && error.length > 0 ? error : "获取 TMDB 分类失败"
                 catalogPage.liveCategories = []
                 catalogPage.siteFiltersMap = ({})
                 catalogPage.liveItems = []
@@ -271,366 +424,281 @@ Item {
             catalogPage.applySiteHomeData(data)
         }
         function onSiteListLoaded(ok, data, error) {
+            if (catalogPage.demoActive) return
             if (catalogPage.pendingListSourceKey.length > 0 && catalogPage.pendingListSourceKey !== catalogPage.catalogSourceKey) return
             catalogPage.pendingListSourceKey = ""
             catalogPage.loadingCatalog = false
             if (!ok) {
-                catalogPage.catalogError = error && error.length > 0 ? error : "加载分类列表失败"
+                catalogPage.catalogError = error && error.length > 0 ? error : "加载 TMDB 列表失败"
+                catalogPage.liveItems = []
                 return
             }
             catalogPage.catalogError = ""
             catalogPage.liveItems = catalogPage.mapCards((data && data.items) ? data.items : [])
         }
+        function onTmdbConfigChanged() {
+            if (catalogPage.demoActive) return
+            catalogPage.siteHomeCache = ({})
+            catalogPage.refreshLiveCatalog()
+        }
     }
 
     GridView {
         id: catalogGrid
-        anchors.fill: parent
-        leftMargin: 32
-        rightMargin: 14
-        topMargin: 64
-        bottomMargin: 40
+        anchors { fill: parent; rightMargin: -gap }
+        topMargin: 28
+        bottomMargin: 28
         clip: true
-        cacheBuffer: 900
+        cacheBuffer: 360
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: CatalogScrollBar {}
 
-        readonly property real gap: 18
-        cellWidth: Math.max(158, Math.floor((width - 64 + gap) / 5))
-        cellHeight: Math.round((cellWidth - gap) * 1.5) + 68
-        model: catalogPage.liveItems
+        readonly property int gap: 20
+        readonly property int columns: width < 760 ? 4 : (width < 920 ? 5 : 6)
+        cellWidth: Math.floor(width / columns)
+        cellHeight: Math.round(Math.max(0, cellWidth - gap) * 1.5) + 46 + gap
+        model: (catalogPage.loadingCatalog || catalogPage.catalogError.length > 0 || catalogPage.missingTmdbKey)
+            ? []
+            : catalogPage.liveItems
 
         header: Item {
-            width: Math.max(200, catalogGrid.width - 64)
-            height: pageCol.implicitHeight + 20
+            width: Math.max(0, catalogGrid.width - catalogGrid.gap)
+            height: pageCol.implicitHeight + (catalogState.shown ? 0 : 24)
 
             ColumnLayout {
                 id: pageCol
                 anchors { left: parent.left; right: parent.right; top: parent.top }
-                spacing: 20
+                spacing: 14
 
-                // Cinema Atelier Page Header
-                RowLayout {
+                LibraryFilterBar {
                     Layout.fillWidth: true
-                    spacing: 14
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        Text { text: "站源片库"; color: Theme.tx; font.pixelSize: 30; font.weight: Font.DemiBold }
-                        Text {
-                            text: catalogPage.isDoubanSource
-                                ? "豆瓣片库 · 点击任意海报发起全站跨源检索"
-                                : (catalogPage.catalogSourceKey.length > 0
-                                    ? (catalogPage.currentSiteDisplayName + " · 点击任意海报滑出右侧影片档案")
-                                    : "尚未导入配置仓，导入后即可按子站浏览片库")
-                            color: Theme.tx2; font.pixelSize: 13
-                        }
+                    categories: catalogPage.liveCategories
+                    selectedCategory: catalogPage.selectedLiveCatId
+                    filterGroups: catalogPage.combinedFilterGroups
+                    selectedFilters: catalogPage.combinedSelectedFilters
+                    totalCount: catalogPage.liveItems.length
+                    backdropSource: catalogPage.backdropSource
+                    onCategorySelected: function(categoryId) {
+                        catalogPage.selectCategory(categoryId)
                     }
-
-                    // Pagination controls
-                    RowLayout {
-                        visible: catalogPage.catalogSourceKey.length > 0 && !catalogPage.isUnsupportedNativeError
-                        spacing: 8
-
-                        Text {
-                            text: catalogPage.loadingCatalog ? "加载中..." : ("本页 " + catalogPage.liveItems.length + " 部")
-                            color: Theme.tx3; font.pixelSize: 12
-                        }
-
-                        Button {
-                            visible: catalogPage.selectedLiveCatId.length > 0 && catalogPage.currentPage > 1
-                            enabled: !catalogPage.loadingCatalog
-                            text: "◂ 上一页"
-                            onClicked: catalogPage.loadCategoryPage(catalogPage.selectedLiveCatId, catalogPage.currentPage - 1)
-                            contentItem: Text { text: parent.text; color: Theme.tx2; font.pixelSize: 12 }
-                            background: Rectangle { implicitHeight: 32; implicitWidth: parent.contentItem.implicitWidth + 18; radius: 9; color: Theme.bgElev; border.width: 1; border.color: Theme.line }
-                        }
-
-                        Button {
-                            visible: catalogPage.selectedLiveCatId.length > 0
-                            enabled: !catalogPage.loadingCatalog
-                            text: "第 " + catalogPage.currentPage + " 页 · 下一页 ▸"
-                            onClicked: catalogPage.loadCategoryPage(catalogPage.selectedLiveCatId, catalogPage.currentPage + 1)
-                            contentItem: Text { text: parent.text; color: Theme.tx; font.pixelSize: 12 }
-                            background: Rectangle { implicitHeight: 32; implicitWidth: parent.contentItem.implicitWidth + 20; radius: 9; color: Theme.bgElev; border.width: 1; border.color: Theme.line2 }
-                        }
+                    onFilterSelected: function(groupKey, value) {
+                        catalogPage.selectFilterOption(groupKey, value)
                     }
+                    onResetFiltersRequested: catalogPage.resetSecondaryFilters()
                 }
 
-                // Sub-Site Horizontal Capsule Strip (pinned Douban Catalog first)
-                Flickable {
+                ColumnLayout {
+                    id: catalogState
+                    readonly property bool failed: !catalogPage.missingTmdbKey && catalogPage.catalogError.length > 0
+                    readonly property bool shown: catalogPage.loadingCatalog || catalogPage.missingTmdbKey || failed || catalogPage.liveItems.length === 0
+                    visible: shown || opacity > 0
+                    opacity: shown ? 1 : 0
+                    enabled: shown
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 38
-                    contentWidth: siteRow.implicitWidth + 8
-                    contentHeight: 38
-                    clip: true
-                    flickableDirection: Flickable.HorizontalFlick
+                    Layout.topMargin: catalogPage.loadingCatalog ? 8 : 56
+                    Layout.bottomMargin: catalogPage.loadingCatalog ? 24 : 56
+                    spacing: 12
 
-                    Row {
-                        id: siteRow
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 8
+                    Behavior on opacity {
+                        NumberAnimation {
+                            duration: Motion.reduced ? 0 : Theme.durFastMs
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Theme.easeAppleCurve
+                        }
+                    }
 
-                        // Pinned Douban Catalog Capsule
-                        Button {
-                            readonly property bool active: catalogPage.isDoubanSource
-                            onClicked: catalogPage.selectCatalogSource("douban", "豆瓣片库")
-                            contentItem: RowLayout {
-                                spacing: 6
-                                Rectangle { width: 6; height: 6; radius: 3; color: active ? Theme.priTx : Theme.accent }
-                                Text {
-                                    text: "豆瓣片库"
-                                    color: active ? Theme.priTx : Theme.tx2
-                                    font.pixelSize: 13
-                                    font.weight: active ? Font.DemiBold : Font.Medium
-                                }
-                            }
-                            background: Rectangle {
-                                implicitHeight: 34
-                                implicitWidth: Math.max(76, parent.contentItem.implicitWidth + 22)
-                                radius: 10
-                                color: active ? Theme.priBg : (parent.hovered ? Theme.bgElev2 : Theme.bgElev)
-                                border.width: active ? 0 : 1
-                                border.color: Theme.line
+                    Item {
+                        visible: catalogPage.loadingCatalog
+                        Layout.fillWidth: true
+                        implicitHeight: skelGrid.implicitHeight
+
+                        Item {
+                            id: catSkelPulse
+                            visible: false
+                            property real pulseOpacity: 0.85
+                            SequentialAnimation {
+                                running: catalogPage.loadingCatalog && !Motion.reduced
+                                loops: Animation.Infinite
+                                NumberAnimation { target: catSkelPulse; property: "pulseOpacity"; from: 0.85; to: 0.45; duration: 750; easing.type: Easing.InOutQuad }
+                                NumberAnimation { target: catSkelPulse; property: "pulseOpacity"; from: 0.45; to: 0.85; duration: 750; easing.type: Easing.InOutQuad }
                             }
                         }
 
-                        Repeater {
-                            model: catalogPage.enabledSites
-                            delegate: Button {
-                                required property var modelData
-                                readonly property string sKey: String(modelData.key || "")
-                                readonly property string sName: String(modelData.name || sKey)
-                                readonly property bool hasWarn: modelData.support_reason && String(modelData.support_reason).length > 0
-                                readonly property bool active: catalogPage.catalogSourceKey === sKey
-                                onClicked: catalogPage.selectCatalogSource(sKey, sName)
-                                contentItem: RowLayout {
-                                    spacing: 6
-                                    Rectangle { width: 6; height: 6; radius: 3; color: hasWarn ? Theme.warn : Theme.ok }
-                                    Text {
-                                        text: sName
-                                        color: active ? Theme.priTx : Theme.tx2
-                                        font.pixelSize: 13
-                                        font.weight: active ? Font.DemiBold : Font.Medium
+                        Grid {
+                            id: skelGrid
+                            width: parent.width
+                            columns: catalogGrid.columns
+                            columnSpacing: catalogGrid.gap
+                            rowSpacing: catalogGrid.gap
+
+                            Repeater {
+                                model: catalogGrid.columns * 2
+                                delegate: Column {
+                                    width: Math.max(0, catalogGrid.cellWidth - catalogGrid.gap)
+                                    spacing: 8
+
+                                    Rectangle {
+                                        width: parent.width
+                                        height: Math.round(width * 1.5)
+                                        radius: 12
+                                        color: Theme.surfaceWell
+                                        border.width: 1
+                                        border.color: Theme.line
+                                        opacity: catSkelPulse.pulseOpacity
+                                    }
+                                    Rectangle {
+                                        width: Math.round(parent.width * 0.72)
+                                        height: 13
+                                        radius: 4
+                                        color: Theme.fill2
+                                        opacity: catSkelPulse.pulseOpacity
+                                    }
+                                    Rectangle {
+                                        width: Math.round(parent.width * 0.5)
+                                        height: 11
+                                        radius: 4
+                                        color: Theme.fill
+                                        opacity: catSkelPulse.pulseOpacity
                                     }
                                 }
-                                background: Rectangle {
-                                    implicitHeight: 34
-                                    implicitWidth: Math.max(64, parent.contentItem.implicitWidth + 22)
-                                    radius: 10
-                                    color: active ? Theme.priBg : (parent.hovered ? Theme.bgElev2 : Theme.bgElev)
-                                    border.width: active ? 0 : 1
-                                    border.color: Theme.line
+                            }
+                        }
+                    }
+
+                    // TMDB API Key Missing CTA Card
+                    Rectangle {
+                        visible: !catalogPage.loadingCatalog && catalogPage.missingTmdbKey
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 560
+                        implicitHeight: missingKeyCol.implicitHeight + 48
+                        radius: Theme.radiusXl
+                        color: Theme.bgElev
+                        border.width: 1
+                        border.color: Theme.line
+
+                        ColumnLayout {
+                            id: missingKeyCol
+                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 32; rightMargin: 32 }
+                            spacing: 12
+
+                            Rectangle {
+                                Layout.alignment: Qt.AlignHCenter
+                                width: 44
+                                height: 44
+                                radius: 22
+                                color: Theme.accentSoft
+                                border.width: 1
+                                border.color: Theme.accentLine
+
+                                IrisIcon {
+                                    anchors.centerIn: parent
+                                    name: "key"
+                                    size: 20
+                                    color: Theme.accent
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                text: "配置 TMDB API Key 以浏览高清片库"
+                                color: Theme.tx
+                                font.pixelSize: Theme.fontModalTitle
+                                font.weight: Font.Bold
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                text: "设置 TMDB v3 API Key 或 v4 Read Access Token 后，即可按类型、地区、年代与评分探索电影、剧集、动漫、纪录片与综艺。"
+                                color: Theme.tx2
+                                font.pixelSize: Theme.fontCaption
+                            }
+
+                            RowLayout {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.topMargin: 4
+                                spacing: 10
+
+                                CinemaPillButton {
+                                    variant: "primary"
+                                    buttonHeight: 36
+                                    fontSize: Theme.fontLabel
+                                    iconName: "gear"
+                                    iconSize: 14
+                                    text: "前往设置配置 TMDB"
+                                    onClicked: catalogPage.openTmdbSettings()
+                                }
+
+                                CinemaPillButton {
+                                    variant: "glass"
+                                    buttonHeight: 36
+                                    fontSize: Theme.fontLabel
+                                    iconName: "refresh"
+                                    iconSize: 14
+                                    backdropSource: catalogPage.backdropSource
+                                    text: "刷新检测"
+                                    onClicked: catalogPage.refreshLiveCatalog()
                                 }
                             }
                         }
                     }
-                }
 
-                // Dynamic Categories Strip
-                Flickable {
-                    visible: catalogPage.liveCategories.length > 0
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 36
-                    contentWidth: catRow.implicitWidth + 8
-                    contentHeight: 36
-                    clip: true
-                    flickableDirection: Flickable.HorizontalFlick
+                    Text {
+                        id: stateHeading
+                        visible: !catalogPage.loadingCatalog && !catalogPage.missingTmdbKey
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        color: catalogState.failed ? Theme.warn : Theme.tx2
+                        font.pixelSize: Theme.fontSectionTitle
+                        font.weight: Font.Medium
+                        onTextChanged: stateReveal.restart()
+                        text: {
+                            if (catalogState.failed) return "TMDB 片库加载失败"
+                            return catalogPage.hasSelectedFilters ? "当前筛选条件下暂无匹配作品" : "当前分类暂无作品"
+                        }
 
-                    Row {
-                        id: catRow
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
-
-                        Repeater {
-                            model: catalogPage.liveCategories
-                            delegate: Button {
-                                required property var modelData
-                                readonly property string catId: String(modelData.id || "")
-                                readonly property string catLabel: String(modelData.name || catId)
-                                readonly property bool active: catalogPage.selectedLiveCatId === catId
-                                text: catLabel
-                                onClicked: catalogPage.selectCategory(catId)
-                                contentItem: Text {
-                                    text: parent.text
-                                    color: active ? Theme.accent : Theme.tx2
-                                    font.pixelSize: 13
-                                    font.weight: active ? Font.DemiBold : Font.Normal
-                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                                }
-                                background: Rectangle {
-                                    implicitHeight: 32; implicitWidth: Math.max(54, parent.contentItem.implicitWidth + 22); radius: 9
-                                    color: active ? Theme.accentSoft : (parent.hovered ? Theme.fill : "transparent")
-                                    border.width: active ? 1 : 0; border.color: Theme.accentLine
-                                }
-                            }
+                        NumberAnimation {
+                            id: stateReveal
+                            target: stateHeading
+                            property: "opacity"
+                            from: 0
+                            to: 1
+                            duration: Motion.reduced ? 0 : Theme.durFastMs
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Theme.easeAppleCurve
                         }
                     }
-                }
 
-                // Strict Conditional Dynamic Filter Panel (ONLY when filterable === true && filters[catId] non-empty)
-                Rectangle {
-                    visible: catalogPage.currentSiteFilterable && catalogPage.currentCategoryFilters.length > 0
-                    Layout.fillWidth: true
-                    implicitHeight: filterCol.implicitHeight + 28
-                    radius: 16
-                    color: Theme.bgElev
-                    border.width: 1
-                    border.color: Theme.line
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !catalogPage.loadingCatalog && !catalogPage.missingTmdbKey && catalogState.failed
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: catalogPage.catalogError
+                        color: Theme.tx3
+                        font.pixelSize: Theme.fontCaption
+                    }
 
-                    ColumnLayout {
-                        id: filterCol
-                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 16 }
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        visible: !catalogPage.loadingCatalog && !catalogPage.missingTmdbKey && (catalogState.failed || catalogPage.selectedLiveCatId.length > 0)
                         spacing: 10
 
-                        Repeater {
-                            model: catalogPage.currentCategoryFilters
-                            delegate: RowLayout {
-                                required property var modelData
-                                readonly property string gKey: String(modelData.key || "")
-                                readonly property string gName: String(modelData.name || gKey)
-                                readonly property var gOptions: modelData.options || []
-                                Layout.fillWidth: true; spacing: 10
-
-                                Text { text: gName; color: Theme.tx3; font.pixelSize: 12; Layout.preferredWidth: 48; elide: Text.ElideRight }
-
-                                Flow {
-                                    Layout.fillWidth: true; spacing: 6
-                                    Repeater {
-                                        model: gOptions
-                                        delegate: Button {
-                                            required property var modelData
-                                            readonly property string optLabel: String(modelData.label || modelData.value || "")
-                                            readonly property string optVal: String(modelData.value || "")
-                                            readonly property bool active: catalogPage.isFilterSelected(gKey, optVal)
-                                            text: optLabel
-                                            onClicked: catalogPage.selectFilterOption(gKey, optVal)
-                                            contentItem: Text {
-                                                text: parent.text; color: active ? Theme.accent : Theme.tx2
-                                                font.pixelSize: 12; font.weight: active ? Font.DemiBold : Font.Normal
-                                            }
-                                            background: Rectangle {
-                                                implicitHeight: 26; implicitWidth: parent.contentItem.implicitWidth + 16; radius: 7
-                                                color: active ? Theme.accentSoft : (parent.hovered ? Theme.fill : "transparent")
-                                                border.width: active ? 1 : 0; border.color: Theme.accentLine
-                                            }
-                                        }
-                                    }
-                                }
+                        CinemaPillButton {
+                            variant: "primary"
+                            buttonHeight: 36
+                            fontSize: Theme.fontLabel
+                            text: catalogState.failed ? "重试" : "重置筛选"
+                            onClicked: {
+                                if (!catalogState.failed) catalogPage.resetSecondaryFilters()
+                                else if (catalogPage.selectedLiveCatId) catalogPage.loadCategoryPage(catalogPage.selectedLiveCatId, catalogPage.currentPage)
+                                else catalogPage.refreshLiveCatalog()
                             }
-                        }
-                    }
-                }
-
-                // Friendly UNSUPPORTED_NATIVE_LIB / Android ARM Card
-                Rectangle {
-                    visible: catalogPage.isUnsupportedNativeError
-                    Layout.fillWidth: true
-                    implicitHeight: nativeErrCol.implicitHeight + 44
-                    radius: 16
-                    color: Theme.bgElev
-                    border.width: 1
-                    border.color: Theme.line2
-
-                    ColumnLayout {
-                        id: nativeErrCol
-                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 24 }
-                        spacing: 12
-
-                        RowLayout {
-                            spacing: 10
-                            Rectangle {
-                                width: 36; height: 36; radius: 10; color: Theme.bgElev2; border.color: Theme.line2
-                                IrisIcon { anchors.centerIn: parent; name: "shield"; size: 18; color: Theme.warn }
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true; spacing: 2
-                                Text { text: "当前站点使用 Android ARM 原生加密壳，无法在 Windows 桌面端运行"; color: Theme.tx; font.pixelSize: 16; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
-                                Text { text: "站点「" + catalogPage.currentSiteDisplayName + "」依赖 ARM 原生库（如 ftyguard_*.so）或 Android 专属 JAR 运行时"; color: Theme.tx3; font.pixelSize: 12 }
-                            }
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: "该站点爬虫包使用 Android ARM 原生加密壳（ftyguard_*.so），Windows 桌面端无法直接运行，请切换同配置内的 JS / HTTP 站点或在 Android 端使用。"
-                            color: Theme.tx2; font.pixelSize: 13; lineHeight: 1.55; wrapMode: Text.WordWrap
-                        }
-
-                        RowLayout {
-                            spacing: 10
-                            Layout.topMargin: 4
-
-                            Button {
-                                visible: catalogPage.fallbackUsableSite !== null
-                                onClicked: {
-                                    var fb = catalogPage.fallbackUsableSite
-                                    if (fb) catalogPage.selectCatalogSource(String(fb.key || ""), String(fb.name || fb.key || ""))
-                                }
-                                contentItem: RowLayout {
-                                    spacing: 6
-                                    IrisIcon { name: "arrowR"; size: 14; color: Theme.priTx }
-                                    Text {
-                                        text: catalogPage.fallbackUsableSite
-                                            ? ("一键切换至可用站点「" + String(catalogPage.fallbackUsableSite.name || catalogPage.fallbackUsableSite.key) + "」")
-                                            : "切换可用站点"
-                                        color: Theme.priTx; font.pixelSize: 13; font.weight: Font.DemiBold
-                                    }
-                                }
-                                background: Rectangle {
-                                    implicitHeight: 36; implicitWidth: parent.contentItem.implicitWidth + 28; radius: 10; color: Theme.priBg
-                                }
-                            }
-
-                            Button {
-                                text: "打开配置仓管理"
-                                onClicked: catalogPage.openSourceModal()
-                                contentItem: Text { text: parent.text; color: Theme.tx; font.pixelSize: 12; font.weight: Font.Medium; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                                background: Rectangle { implicitWidth: 118; implicitHeight: 36; radius: 10; color: parent.hovered ? Theme.fill2 : Theme.bgElev2; border.color: Theme.line2 }
-                            }
-                        }
-                    }
-                }
-
-                // Generic Error Banner (non-native error)
-                Rectangle {
-                    visible: catalogPage.catalogError.length > 0 && !catalogPage.isUnsupportedNativeError
-                    Layout.fillWidth: true; implicitHeight: 52; radius: 12; color: Theme.bgElev; border.width: 1; border.color: Theme.line2
-                    RowLayout {
-                        anchors { fill: parent; leftMargin: 16; rightMargin: 16 }
-                        spacing: 12
-                        Text { Layout.fillWidth: true; text: "加载失败：" + catalogPage.catalogError; color: Theme.warn; font.pixelSize: 12; elide: Text.ElideRight }
-                        Button {
-                            text: "重试"
-                            onClicked: catalogPage.selectedLiveCatId.length > 0
-                                ? catalogPage.loadCategoryPage(catalogPage.selectedLiveCatId, catalogPage.currentPage)
-                                : catalogPage.refreshLiveCatalog()
-                            contentItem: Text { text: parent.text; color: Theme.accent; font.pixelSize: 12 }
-                            background: Rectangle { implicitWidth: 56; implicitHeight: 28; radius: 8; color: Theme.accentSoft; border.color: Theme.accentLine }
-                        }
-                    }
-                }
-
-                // Empty / Loading State
-                Rectangle {
-                    visible: catalogPage.liveItems.length === 0 && !catalogPage.isUnsupportedNativeError
-                    Layout.fillWidth: true; implicitHeight: 200; radius: 16; color: Theme.bgElev; border.width: 1; border.color: Theme.line
-                    ColumnLayout {
-                        anchors.centerIn: parent; spacing: 12
-                        IrisIcon { Layout.alignment: Qt.AlignHCenter; name: catalogPage.catalogSourceKey.length === 0 ? "layers" : "grid"; size: 28; color: Theme.tx3 }
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: catalogPage.catalogSourceKey.length === 0
-                                ? "尚未导入配置仓，导入后即可按子站浏览片库"
-                                : (catalogPage.loadingCatalog ? "正在加载分类片库..." : "当前分类下暂无影片")
-                            color: Theme.tx2; font.pixelSize: 14
-                        }
-                        Button {
-                            visible: catalogPage.catalogSourceKey.length === 0
-                            Layout.alignment: Qt.AlignHCenter; text: "导入配置源"
-                            onClicked: catalogPage.openSourceModal()
-                            contentItem: Text { text: parent.text; color: Theme.priTx; font.pixelSize: 12; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                            background: Rectangle { implicitWidth: 108; implicitHeight: 34; radius: 10; color: Theme.priBg }
                         }
                     }
                 }
@@ -638,110 +706,89 @@ Item {
         }
 
         delegate: Item {
+            id: cellWrap
             required property var modelData
+            required property int index
             width: catalogGrid.cellWidth
             height: catalogGrid.cellHeight
 
-            Item {
-                width: catalogGrid.cellWidth - catalogGrid.gap
-                height: cArt.height + 46
-
-                HoverHandler {
-                    id: cHover
-                    onHoveredChanged: {
-                        if (hovered && modelData.posterUrl && modelData.posterUrl.length > 0) {
-                            catalogPage.ambientHoverChanged(modelData.posterUrl)
-                        } else if (!hovered) {
-                            catalogPage.ambientHoverChanged("")
+            MediaPosterCard {
+                width: Math.max(0, catalogGrid.cellWidth - catalogGrid.gap)
+                cornerRadius: 12
+                showTopBadge: false
+                posterSource: cellWrap.modelData.artworkUrl || CoreBridge.posterImageUrl(cellWrap.modelData.posterUrl)
+                title: cellWrap.modelData.title
+                subtitle: cellWrap.modelData.subtitle
+                siteName: cellWrap.modelData.site || ""
+                latencyMs: -1
+                badgeText: cellWrap.modelData.badge || ""
+                placeholderColor: catalogPage.tonePalette[cellWrap.index % catalogPage.tonePalette.length]
+                onClicked: catalogPage.handleCardActivated(cellWrap.modelData)
+                onHoveredChanged: function(hovered) {
+                    const url = cellWrap.modelData.posterUrl ? String(cellWrap.modelData.posterUrl) : ""
+                    const cardKey = "cat:" + cellWrap.index + ":" + url
+                    if (hovered) {
+                        if (url.length > 0) {
+                            catalogPage.hoveredAmbientCardKey = cardKey
+                            catalogPage.ambientHoverChanged(url)
                         }
+                    } else if (catalogPage.hoveredAmbientCardKey === cardKey) {
+                        catalogPage.hoveredAmbientCardKey = ""
+                        catalogPage.ambientHoverChanged("")
                     }
                 }
-                transform: Translate {
-                    y: cHover.hovered ? -4 : 0
-                    Behavior on y { NumberAnimation { duration: Theme.durFastMs; easing.type: Easing.OutCubic } }
+                onContextMenuRequested: function(gx, gy) {
+                    catalogPage.contextMenuRequested(cellWrap.modelData, gx, gy)
+                }
+            }
+        }
+
+        footer: Item {
+            readonly property bool showPager: !catalogPage.demoActive
+                && catalogPage.selectedLiveCatId.length > 0
+                && !catalogPage.missingTmdbKey
+                && catalogGrid.count > 0
+            width: Math.max(0, catalogGrid.width - catalogGrid.gap)
+            height: showPager ? 52 : 0
+            visible: showPager
+
+            Row {
+                anchors.centerIn: parent
+                spacing: 10
+
+                CinemaPillButton {
+                    visible: catalogPage.currentPage > 1
+                    enabled: !catalogPage.loadingCatalog
+                    variant: "circle"
+                    buttonHeight: 30
+                    iconName: "chevL"
+                    iconSize: 13
+                    backdropSource: catalogPage.backdropSource
+                    ToolTip.visible: hovered
+                    ToolTip.text: "上一页"
+                    Accessible.name: "上一页"
+                    onClicked: catalogPage.loadCategoryPage(catalogPage.selectedLiveCatId, catalogPage.currentPage - 1)
                 }
 
-                Rectangle {
-                    id: cArt
-                    width: parent.width; height: Math.round(width * 1.5); radius: 12
-                    color: modelData.posterTone; border.width: 1; border.color: cHover.hovered ? Theme.line2 : Theme.line; clip: true
-
-                    Image {
-                        id: posterImg
-                        anchors.fill: parent
-                        visible: modelData.posterUrl.length > 0
-                        source: CoreBridge.posterImageUrl(modelData.posterUrl)
-                        sourceSize.width: 360; sourceSize.height: 540
-                        fillMode: Image.PreserveAspectCrop; asynchronous: true; cache: true; smooth: true; mipmap: true
-                        scale: cHover.hovered ? 1.04 : 1.0
-                        Behavior on scale { NumberAnimation { duration: Theme.durSlowMs; easing.type: Easing.OutCubic } }
-                    }
-                    Text {
-                        visible: posterImg.status !== Image.Ready
-                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12 }
-                        text: modelData.title; color: Theme.tx; opacity: 0.18; font.pixelSize: 18; font.weight: Font.DemiBold; wrapMode: Text.WordWrap; maximumLineCount: 2
-                    }
-                    Rectangle {
-                        anchors { top: parent.top; right: parent.right; margins: 8 }
-                        implicitWidth: cBadge.implicitWidth + 10; implicitHeight: 20; radius: 5; color: Theme.bgOverlay; border.color: Theme.line2
-                        Text { id: cBadge; anchors.centerIn: parent; text: modelData.badge; color: Theme.tx; font.pixelSize: 10 }
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        onClicked: function(mouse) {
-                            if (mouse.button === Qt.RightButton) {
-                                var pt = mapToItem(null, mouse.x, mouse.y)
-                                catalogPage.contextMenuRequested(modelData, pt.x, pt.y)
-                            } else {
-                                catalogPage.handleCardActivated(modelData)
-                            }
-                        }
-                    }
-
-                    // Hover bottom action bar
-                    RowLayout {
-                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
-                        spacing: 6
-                        opacity: cHover.hovered ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: Theme.durFastMs; easing.type: Easing.OutCubic } }
-                        transform: Translate {
-                            y: cHover.hovered ? 0 : 6
-                            Behavior on y { NumberAnimation { duration: Theme.durFastMs; easing.type: Easing.OutCubic } }
-                        }
-
-                        Button {
-                            Layout.fillWidth: true
-                            onClicked: catalogPage.handleCardActivated(modelData)
-                            scale: down ? 0.965 : 1.0
-                            Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
-                            contentItem: RowLayout {
-                                spacing: 4
-                                Item { Layout.fillWidth: true }
-                                IrisIcon { name: modelData.isDouban ? "search" : "play"; size: 11; color: Theme.priTx }
-                                Text { text: modelData.isDouban ? "检索" : "放映"; color: Theme.priTx; font.pixelSize: 11; font.weight: Font.DemiBold }
-                                Item { Layout.fillWidth: true }
-                            }
-                            background: Rectangle { implicitHeight: 30; radius: 8; color: Theme.priBg }
-                        }
-                        Button {
-                            visible: !modelData.isDouban
-                            onClicked: catalogPage.openDetail(modelData)
-                            scale: down ? 0.965 : 1.0
-                            Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
-                            contentItem: IrisIcon { anchors.centerIn: parent; name: "info"; size: 12; color: Theme.tx }
-                            background: Rectangle { implicitWidth: 30; implicitHeight: 30; radius: 8; color: Theme.bgOverlay; border.color: Theme.line2 }
-                        }
-                    }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "第 " + catalogPage.currentPage + " 页"
+                    color: Theme.tx3
+                    font.pixelSize: Theme.fontMicro
+                    font.features: ({ "tnum": 1 })
                 }
 
-                Column {
-                    anchors { top: cArt.bottom; topMargin: 8 }
-                    width: parent.width; spacing: 2
-                    Text { width: parent.width; text: modelData.title; color: Theme.tx; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight }
-                    Text { width: parent.width; text: modelData.subtitle; color: Theme.tx3; font.pixelSize: 11; elide: Text.ElideRight }
+                CinemaPillButton {
+                    enabled: !catalogPage.loadingCatalog
+                    variant: "circle"
+                    buttonHeight: 30
+                    iconName: "chevR"
+                    iconSize: 13
+                    backdropSource: catalogPage.backdropSource
+                    ToolTip.visible: hovered
+                    ToolTip.text: "下一页"
+                    Accessible.name: "下一页"
+                    onClicked: catalogPage.loadCategoryPage(catalogPage.selectedLiveCatId, catalogPage.currentPage + 1)
                 }
             }
         }

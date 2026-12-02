@@ -58,7 +58,6 @@ pub(crate) const DRPY_PRELUDE: &str = r#"
     }
   };
 
-  var localStore = Object.create(null);
   function localKey(ruleKey, key) {
     if (key === undefined) {
       return String(ruleKey || "");
@@ -69,18 +68,21 @@ pub(crate) const DRPY_PRELUDE: &str = r#"
   g.local = {
     get: function (ruleKey, key) {
       var k = arguments.length >= 2 ? localKey(ruleKey, key) : localKey(ruleKey);
-      return Object.prototype.hasOwnProperty.call(localStore, k) ? localStore[k] : "";
+      return typeof g.__iris_local_get === "function" ? g.__iris_local_get(k) : "";
     },
     set: function (ruleKey, key, value) {
-      if (arguments.length >= 3) {
-        localStore[localKey(ruleKey, key)] = value === undefined || value === null ? "" : String(value);
-      } else {
-        localStore[localKey(ruleKey)] = key === undefined || key === null ? "" : String(key);
+      var k = arguments.length >= 3 ? localKey(ruleKey, key) : localKey(ruleKey);
+      var raw = arguments.length >= 3 ? value : key;
+      var v = raw === undefined || raw === null ? "" : String(raw);
+      if (typeof g.__iris_local_set === "function") {
+        g.__iris_local_set(k, v);
       }
     },
     delete: function (ruleKey, key) {
       var k = arguments.length >= 2 ? localKey(ruleKey, key) : localKey(ruleKey);
-      delete localStore[k];
+      if (typeof g.__iris_local_delete === "function") {
+        g.__iris_local_delete(k);
+      }
     }
   };
 
@@ -91,26 +93,41 @@ pub(crate) const DRPY_PRELUDE: &str = r#"
   }
 
   g.req = function req(url, opt) {
-    var headers = {};
-    var method = "GET";
+    var payload = {
+      method: "GET",
+      headers: {},
+      redirect: true
+    };
     if (opt && typeof opt === "object") {
       if (opt.headers && typeof opt.headers === "object") {
-        headers = opt.headers;
+        payload.headers = opt.headers;
       } else if (opt.header && typeof opt.header === "object") {
-        headers = opt.header;
+        payload.headers = opt.header;
       }
       if (typeof opt.method === "string" && opt.method.trim().length > 0) {
-        method = opt.method.trim().toUpperCase();
+        payload.method = opt.method.trim().toUpperCase();
       }
+      if (opt.body !== undefined && opt.body !== null) {
+        payload.body = opt.body;
+      } else if (opt.data !== undefined && opt.data !== null) {
+        payload.data = opt.data;
+      }
+      if (opt.postType !== undefined) payload.postType = String(opt.postType);
+      if (opt.redirect === 0 || opt.redirect === false) payload.redirect = false;
+      if (typeof opt.timeout === "number") payload.timeout = opt.timeout;
+      if (typeof opt.buffer === "number") payload.buffer = opt.buffer;
     }
-    var raw = g.__iris_http_get(String(url || ""), JSON.stringify(headers), method);
-    var parsed = parseJsonSafe(raw, { status: 0, body: "", error: "invalid host response" });
+    var raw = typeof g.__iris_http_req === "function"
+      ? g.__iris_http_req(String(url || ""), JSON.stringify(payload))
+      : g.__iris_http_get(String(url || ""), JSON.stringify(payload.headers), payload.method);
+    var parsed = parseJsonSafe(raw, { status: 0, headers: {}, cookie: "", body: "", error: "invalid host response" });
     var status = typeof parsed.status === "number" ? parsed.status : 0;
     var body = typeof parsed.body === "string" ? parsed.body : "";
     return {
       code: status,
       status: status,
-      headers: {},
+      headers: parsed.headers && typeof parsed.headers === "object" ? parsed.headers : {},
+      cookie: typeof parsed.cookie === "string" ? parsed.cookie : "",
       content: body,
       body: body,
       error: parsed.error || null
@@ -192,8 +209,13 @@ pub(crate) const DRPY_PRELUDE: &str = r#"
   };
 
   function resolveSpiderFn(fnName) {
-    if (g.__iris_spider && typeof g.__iris_spider[fnName] === "function") {
-      return { fn: g.__iris_spider[fnName], thisArg: g.__iris_spider };
+    if (g.__iris_spider) {
+      if (typeof g.__iris_spider[fnName] === "function") {
+        return { fn: g.__iris_spider[fnName], thisArg: g.__iris_spider };
+      }
+      if (g.__iris_spider.default && typeof g.__iris_spider.default[fnName] === "function") {
+        return { fn: g.__iris_spider.default[fnName], thisArg: g.__iris_spider.default };
+      }
     }
     if (typeof g[fnName] === "function") {
       return { fn: g[fnName], thisArg: g };
@@ -202,14 +224,20 @@ pub(crate) const DRPY_PRELUDE: &str = r#"
   }
 
   async function ensureSpiderInit(fnName, initExt) {
-    if (
-      fnName !== "init" &&
-      !g.__iris_spider_initialized &&
-      g.__iris_spider &&
-      typeof g.__iris_spider.init === "function"
-    ) {
+    if (fnName === "init" || g.__iris_spider_initialized) {
+      return;
+    }
+    var target = null;
+    if (g.__iris_spider) {
+      if (typeof g.__iris_spider.init === "function") {
+        target = { fn: g.__iris_spider.init, thisArg: g.__iris_spider };
+      } else if (g.__iris_spider.default && typeof g.__iris_spider.default.init === "function") {
+        target = { fn: g.__iris_spider.default.init, thisArg: g.__iris_spider.default };
+      }
+    }
+    if (target) {
       g.__iris_spider_initialized = true;
-      await g.__iris_spider.init(initExt === undefined || initExt === null ? "" : String(initExt));
+      await target.fn.call(target.thisArg, initExt === undefined || initExt === null ? "" : String(initExt));
     }
   }
 

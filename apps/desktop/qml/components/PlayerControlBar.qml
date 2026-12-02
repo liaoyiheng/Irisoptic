@@ -1,496 +1,844 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import Irisoptic.Player 1.0
+import Irisoptic.Desktop
 
-ColumnLayout {
-    id: controlBar
+Item {
+    id: root
 
     required property var player
+    property Item backdropSource: null
+    property color ambientHue: Theme.cinemaAccent
+    property url posterSource
     property bool pipMode: false
+    property bool compactMode: pipMode || width < 540
     property bool isFullscreen: false
-    property bool danmakuEnabled: true
-    property string activeMediaUrl: ""
-    property string activeUserAgent: ""
-    property string activeReferer: ""
     property bool hasLines: false
-    property bool lineDrawerOpen: false
+    property bool liveStream: false
+    property int episodeCount: 0
+    property int episodeIndex: 0
+    property bool hasPrevEpisode: false
+    property bool hasNextEpisode: false
+    property real skipIntroSec: 0
+    property real skipOutroSec: 0
+    property string latencyLabel: ""
+    property string qualityLabel: ""
+    property var qualityOptions: []
+    property int currentQualityIndex: -1
+    property bool hasMultipleQualities: false
+    property string panel: ""
+    property real heightLimit: 310
 
-    signal openLocalFileRequested()
+    property bool demoMode: false
+    property bool demoPlaying: true
+    property real demoPositionSec: 0
+    property real demoDurationSec: 0
+    property real demoBufferedUntil: -1
+
+    property bool nativeHdrSupported: false
+    property bool nativeHdrActive: false
+
+    property bool speedMenuOpen: false
+    property bool qualityMenuOpen: false
+    readonly property bool hasOpenPopover: speedMenuOpen || qualityMenuOpen
+
+    readonly property real durationSec: demoMode ? Math.max(0, demoDurationSec) : Math.max(0, player.duration)
+    readonly property real positionSec: demoMode ? Math.max(0, demoPositionSec) : Math.max(0, player.position)
+    readonly property bool isPlaying: demoMode ? demoPlaying : Boolean(player.playing)
+    readonly property real playbackSpeed: player ? Number(player.speed || 1.0) : 1.0
+    readonly property int volumePercent: player ? (player.muted ? 0 : Math.round(Number(player.volume || 0))) : 0
+    readonly property var speedChoices: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+
+    signal playRequested()
+    signal prevEpisodeRequested()
+    signal nextEpisodeRequested()
+    signal seekRelativeRequested(int seconds)
+    signal volumeRequested(int value)
+    signal muteRequested()
+    signal speedSelected(real speed)
+    signal qualitySelected(int index)
+    signal panelRequested(string name)
     signal pipToggled()
     signal fullscreenToggled()
-    signal danmakuToggled()
-    signal lineDrawerRequested()
-    signal menuRequested(var anchorItem)
+    signal nativeHdrRequested()
+    signal wakeRequested()
 
-    readonly property var speedSteps: [0.75, 1.0, 1.25, 1.5, 2.0]
-    property bool seeking: false
-    property real seekDraftValue: 0
-
-    readonly property real durationSec: player && player.duration > 0 ? player.duration : 0
-    readonly property real displayPosSec: seeking ? seekDraftValue : (player ? Math.max(0, player.position) : 0)
-    readonly property real progressRatio: durationSec > 0 ? Math.max(0, Math.min(1, displayPosSec / durationSec)) : 0
-    readonly property bool isMutedVisual: player ? (player.muted || player.volume <= 0) : false
-
-    function formatTime(sec) {
-        if (!isFinite(sec) || sec < 0) {
-            return "00:00"
-        }
-        var total = Math.floor(sec)
-        var hrs = Math.floor(total / 3600)
-        var mins = Math.floor((total % 3600) / 60)
-        var secs = total % 60
-        var mm = (mins < 10 ? "0" : "") + mins
-        var ss = (secs < 10 ? "0" : "") + secs
-        return hrs > 0 ? (hrs + ":" + mm + ":" + ss) : (mm + ":" + ss)
+    function closePopovers() {
+        speedMenuOpen = false
+        qualityMenuOpen = false
     }
 
-    function formatSpeed(val) {
-        var rounded = Math.round(val * 100) / 100
-        if (Math.abs(rounded - Math.round(rounded)) < 0.01) {
-            return rounded.toFixed(1) + "×"
-        }
-        return String(rounded) + "×"
+    function formatSpeed(sp: real): string {
+        if (Math.abs(sp - 1.0) < 0.01) return "1.0×"
+        if (Math.abs(sp - 2.0) < 0.01) return "2.0×"
+        return sp + "×"
     }
 
-    function cycleSpeed() {
-        var cur = player ? player.speed : 1.0
-        for (var i = 0; i < speedSteps.length; ++i) {
-            if (speedSteps[i] > cur + 0.05) {
-                player.speed = speedSteps[i]
-                return
+    function formatClock(sec: real): string {
+        const total = Math.max(0, Math.floor(sec))
+        const h = Math.floor(total / 3600)
+        const m = Math.floor((total % 3600) / 60)
+        const s = total % 60
+        const pad = n => String(n).padStart(2, "0")
+        return h > 0 ? (pad(h) + ":" + pad(m) + ":" + pad(s)) : (pad(m) + ":" + pad(s))
+    }
+
+    onCompactModeChanged: if (compactMode) closePopovers()
+    onPanelChanged: if (panel !== "") closePopovers()
+
+    implicitHeight: compactMode ? 80 : 120
+
+    // Ultra-light bottom readability feather (transparent -> #52000000) so video stays full-bleed
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "transparent" }
+            GradientStop { position: 0.45; color: "#1A000000" }
+            GradientStop { position: 1.0; color: "#52000000" }
+        }
+    }
+
+    // Normal Desktop Mode: Floating Timeline above Floating Frosted-Glass Cinema Dock
+    Item {
+        anchors.fill: parent
+        visible: !root.compactMode
+
+        // Independent floating timeline with split left/right tabular timecodes (always visible)
+        RowLayout {
+            id: timelineRow
+            anchors {
+                bottom: floatingDock.top
+                bottomMargin: 10
+                horizontalCenter: floatingDock.horizontalCenter
+            }
+            width: Math.max(240, floatingDock.width - 8)
+            spacing: 10
+
+            TimecodeLabel {
+                color: root.liveStream ? Theme.cinemaAccent : "#F5F7FC"
+                font.weight: root.liveStream ? Font.DemiBold : Font.Medium
+                Binding on text {
+                    when: root.visible
+                    value: root.liveStream
+                        ? "LIVE"
+                        : (root.durationSec > 0
+                            ? root.formatClock(timeline.pressed ? timeline.value : root.positionSec)
+                            : "--:--")
+                    restoreMode: Binding.RestoreNone
+                }
+            }
+
+            PlayerTimeline {
+                id: timeline
+                Layout.fillWidth: true
+                from: 0
+                to: root.durationSec > 0 ? root.durationSec : 1
+                isLive: root.liveStream
+                introSec: root.skipIntroSec
+                outroSec: root.skipOutroSec
+                bufferedUntil: root.demoMode ? root.demoBufferedUntil : -1
+                enabled: !root.liveStream && root.durationSec > 0
+                opacity: root.liveStream ? 0.4 : (root.durationSec > 0 ? 1.0 : 0.55)
+                ambientHue: root.ambientHue
+                backdropSource: root.backdropSource
+                posterSource: root.posterSource
+                onPressedChanged: if (!pressed && !root.demoMode && root.durationSec > 0 && value !== root.player.position) root.player.seekTo(value)
+                onMoved: if (!pressed && !root.demoMode && root.durationSec > 0) root.player.seekTo(value)
+                Binding on value {
+                    when: root.visible && !timeline.pressed
+                    delayed: true
+                    value: root.durationSec > 0 ? root.positionSec : 0
+                    restoreMode: Binding.RestoreNone
+                }
+            }
+
+            TimecodeLabel {
+                visible: !root.liveStream
+                color: "#CCFFFFFF"
+                Binding on text {
+                    when: root.visible
+                    value: root.durationSec > 0 ? root.formatClock(root.durationSec) : "--:--"
+                    restoreMode: Binding.RestoreNone
+                }
             }
         }
-        player.speed = speedSteps[0]
+
+        // Centered Floating Frosted-Glass Cinema Capsule Dock
+        Item {
+            id: floatingDock
+            anchors {
+                bottom: parent.bottom
+                bottomMargin: 18
+                horizontalCenter: parent.horizontalCenter
+            }
+            width: Math.min(parent.width - 48, 920)
+            height: 52
+
+            GlassSurface {
+                anchors.fill: parent
+                variant: "playerDock"
+                backdropSource: root.backdropSource
+                radius: 26
+            }
+
+            Item {
+                id: dockContent
+                anchors {
+                    fill: parent
+                    leftMargin: 10
+                    rightMargin: 10
+                }
+
+                // Left cluster: Prev Ep | Play/Pause | Next Ep | -10s / +10s | Volume
+                RowLayout {
+                    id: leftCluster
+                    anchors {
+                        left: parent.left
+                        verticalCenter: parent.verticalCenter
+                    }
+                    spacing: 4
+
+                    DockIconButton {
+                        visible: !root.liveStream && root.episodeCount > 1
+                        enabled: root.hasPrevEpisode
+                        iconName: "prev"
+                        iconSize: 15
+                        buttonSize: 30
+                        Accessible.name: "上一集"
+                        ToolTip.visible: hovered && enabled
+                        ToolTip.text: "上一集"
+                        onClicked: root.prevEpisodeRequested()
+                    }
+
+                    // Prominent circular primary Play / Pause button (36x36)
+                    Button {
+                        id: playPauseBtn
+                        implicitWidth: 36
+                        implicitHeight: 36
+                        padding: 0
+                        hoverEnabled: true
+                        Accessible.name: root.isPlaying ? "暂停" : "播放"
+                        ToolTip.visible: hovered
+                        ToolTip.text: root.isPlaying ? "暂停 (Space)" : "播放 (Space)"
+                        onClicked: root.playRequested()
+                        PressScale { pressed: playPauseBtn.down; hoverScale: 1.05; pressScale: 0.95 }
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                        contentItem: Item {
+                            IrisIcon {
+                                anchors.centerIn: parent
+                                anchors.horizontalCenterOffset: root.isPlaying ? 0 : 1
+                                name: root.isPlaying ? "pause" : "play"
+                                size: 15
+                                color: "#090A0E"
+                            }
+                        }
+                        background: Rectangle {
+                            radius: height / 2
+                            color: playPauseBtn.hovered ? "#FFFFFF" : "#F0F4F8"
+                            border.width: playPauseBtn.visualFocus ? 2 : 0
+                            border.color: Theme.cinemaAccent
+                        }
+                    }
+
+                    DockIconButton {
+                        visible: !root.liveStream && root.episodeCount > 1
+                        enabled: root.hasNextEpisode
+                        iconName: "next"
+                        iconSize: 15
+                        buttonSize: 30
+                        Accessible.name: "下一集"
+                        ToolTip.visible: hovered && enabled
+                        ToolTip.text: "下一集"
+                        onClicked: root.nextEpisodeRequested()
+                    }
+
+                    SeekStepButton {
+                        visible: !root.liveStream
+                        enabled: root.durationSec > 0 || root.demoMode
+                        forward: false
+                        ToolTip.visible: hovered && enabled
+                        ToolTip.text: "-10s (←)"
+                        onClicked: root.seekRelativeRequested(-10)
+                    }
+
+                    SeekStepButton {
+                        visible: !root.liveStream
+                        enabled: root.durationSec > 0 || root.demoMode
+                        forward: true
+                        ToolTip.visible: hovered && enabled
+                        ToolTip.text: "+10s (→)"
+                        onClicked: root.seekRelativeRequested(10)
+                    }
+
+                    Rectangle {
+                        visible: floatingDock.width >= 600
+                        Layout.leftMargin: 2
+                        Layout.rightMargin: 2
+                        implicitWidth: 1
+                        implicitHeight: 18
+                        color: "#24FFFFFF"
+                    }
+
+                    // Mute + inline volume slider + live %
+                    DockIconButton {
+                        iconName: "vol"
+                        iconSize: 15
+                        buttonSize: 30
+                        Accessible.name: root.player.muted ? "取消静音" : "静音"
+                        ToolTip.visible: hovered
+                        ToolTip.text: root.player.muted ? "取消静音 (M)" : "静音 (M)"
+                        onClicked: root.muteRequested()
+                        Rectangle {
+                            anchors.centerIn: parent
+                            visible: root.player.muted || root.player.volume <= 0
+                            width: 17
+                            height: 1.6
+                            rotation: -45
+                            color: Theme.err
+                        }
+                    }
+
+                    CinemaRange {
+                        visible: floatingDock.width >= 600
+                        Layout.preferredWidth: 68
+                        prismFill: false
+                        from: 0
+                        to: 100
+                        stepSize: 1
+                        timePreviewEnabled: false
+                        value: root.player.muted ? 0 : root.player.volume
+                        Accessible.name: "音量"
+                        onMoved: root.volumeRequested(Math.round(value))
+                    }
+
+                    Text {
+                        visible: floatingDock.width >= 600
+                        Layout.minimumWidth: 32
+                        text: root.volumePercent + "%"
+                        color: "#B3F5F7FC"
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        font.features: ({ "tnum": 1 })
+                    }
+                }
+
+                // Right cluster: Quality | Speed | Episodes | Lines | Audio/Sub/Video | Fullscreen
+                RowLayout {
+                    id: rightCluster
+                    anchors {
+                        right: parent.right
+                        verticalCenter: parent.verticalCenter
+                    }
+                    spacing: 4
+
+                    DockTextButton {
+                        id: qualityTrigger
+                        visible: root.hasMultipleQualities && root.qualityLabel.length > 0
+                        label: root.qualityLabel
+                        active: root.qualityMenuOpen
+                        Accessible.name: "清晰度 " + root.qualityLabel
+                        ToolTip.visible: hovered
+                        ToolTip.text: "清晰度"
+                        onClicked: {
+                            var next = !root.qualityMenuOpen
+                            root.closePopovers()
+                            root.qualityMenuOpen = next
+                            root.wakeRequested()
+                        }
+                    }
+
+                    DockTextButton {
+                        id: speedTrigger
+                        label: root.formatSpeed(root.playbackSpeed)
+                        active: root.speedMenuOpen || Math.abs(root.playbackSpeed - 1.0) > 0.01
+                        tabular: true
+                        Accessible.name: "倍速 " + label
+                        ToolTip.visible: hovered
+                        ToolTip.text: "播放倍速"
+                        onClicked: {
+                            var next = !root.speedMenuOpen
+                            root.closePopovers()
+                            root.speedMenuOpen = next
+                            root.wakeRequested()
+                        }
+                    }
+
+                    DockTextButton {
+                        visible: !root.liveStream && root.episodeCount > 1
+                        iconName: "list"
+                        label: floatingDock.width >= 760
+                            ? ("选集 " + (root.episodeIndex + 1) + "/" + root.episodeCount)
+                            : ((root.episodeIndex + 1) + "/" + root.episodeCount)
+                        tabular: true
+                        active: root.panel === "episodes"
+                        Accessible.name: "选集"
+                        ToolTip.visible: hovered
+                        ToolTip.text: "选集列表"
+                        onClicked: {
+                            root.closePopovers()
+                            root.panelRequested("episodes")
+                        }
+                    }
+
+                    DockTextButton {
+                        visible: root.hasLines
+                        iconName: "layers"
+                        label: floatingDock.width >= 700 ? "线路" : ""
+                        active: root.panel === "lines"
+                        Accessible.name: "线路"
+                        ToolTip.visible: hovered
+                        ToolTip.text: "切换线路" + root.latencyLabel
+                        onClicked: {
+                            root.closePopovers()
+                            root.panelRequested("lines")
+                        }
+                    }
+
+                    DockTextButton {
+                        iconName: "sliders"
+                        label: floatingDock.width >= 820 ? "音画与字幕" : (floatingDock.width >= 680 ? "音画" : "")
+                        active: root.panel === "cinema"
+                        Accessible.name: "音画与字幕"
+                        ToolTip.visible: hovered
+                        ToolTip.text: "画面、音轨与字幕"
+                        onClicked: {
+                            root.closePopovers()
+                            root.panelRequested("cinema")
+                        }
+                    }
+
+                    DockIconButton {
+                        iconName: root.isFullscreen ? "exitfull" : "full"
+                        iconSize: 16
+                        buttonSize: 34
+                        active: root.isFullscreen
+                        Accessible.name: root.isFullscreen ? "退出全屏" : "全屏"
+                        ToolTip.visible: hovered
+                        ToolTip.text: root.isFullscreen ? "退出全屏 (F)" : "全屏 (F)"
+                        onClicked: {
+                            root.closePopovers()
+                            root.fullscreenToggled()
+                        }
+                    }
+                }
+            }
+
+            // Lightweight upward-floating Speed Popover
+            PopoverTransition {
+                id: speedPopover
+                shown: root.speedMenuOpen && !root.compactMode
+                width: 96
+                height: speedCol.implicitHeight + 12
+                x: Math.max(8, Math.min(floatingDock.width - width - 8, dockContent.x + rightCluster.x + speedTrigger.x + (speedTrigger.width - width) / 2))
+                y: -height - 10
+                z: 20
+
+                GlassSurface {
+                    anchors.fill: parent
+                    variant: "playerDock"
+                    radius: Theme.radiusMd
+                    backdropSource: root.backdropSource
+
+                    Column {
+                        id: speedCol
+                        anchors.centerIn: parent
+                        width: parent.width - 10
+                        spacing: 2
+
+                        Repeater {
+                            model: root.speedChoices
+                            Button {
+                                id: spBtn
+                                required property real modelData
+                                readonly property bool isCurrent: Math.abs(root.playbackSpeed - modelData) < 0.01
+                                width: speedCol.width
+                                height: 30
+                                padding: 0
+                                hoverEnabled: true
+                                onClicked: {
+                                    root.speedSelected(spBtn.modelData)
+                                    root.speedMenuOpen = false
+                                }
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                                contentItem: RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.formatSpeed(spBtn.modelData)
+                                        color: spBtn.isCurrent ? Theme.cinemaAccent : (spBtn.hovered ? "#FFFFFF" : "#D9F5F7FC")
+                                        font.pixelSize: 12
+                                        font.weight: spBtn.isCurrent ? Font.DemiBold : Font.Medium
+                                        font.features: ({ "tnum": 1 })
+                                    }
+                                    IrisIcon {
+                                        visible: spBtn.isCurrent
+                                        name: "check"
+                                        size: 12
+                                        color: Theme.cinemaAccent
+                                    }
+                                }
+                                background: Rectangle {
+                                    radius: 7
+                                    color: spBtn.isCurrent
+                                        ? Qt.rgba(Theme.cinemaAccent.r, Theme.cinemaAccent.g, Theme.cinemaAccent.b, 0.16)
+                                        : (spBtn.hovered ? "#1AFFFFFF" : "transparent")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Lightweight upward-floating Quality Popover
+            PopoverTransition {
+                id: qualityPopover
+                shown: root.qualityMenuOpen && !root.compactMode && root.hasMultipleQualities
+                width: 148
+                height: qualCol.implicitHeight + 12
+                x: Math.max(8, Math.min(floatingDock.width - width - 8, dockContent.x + rightCluster.x + qualityTrigger.x + (qualityTrigger.width - width) / 2))
+                y: -height - 10
+                z: 20
+
+                GlassSurface {
+                    anchors.fill: parent
+                    variant: "playerDock"
+                    radius: Theme.radiusMd
+                    backdropSource: root.backdropSource
+
+                    Column {
+                        id: qualCol
+                        anchors.centerIn: parent
+                        width: parent.width - 10
+                        spacing: 2
+
+                        Repeater {
+                            model: root.qualityOptions
+                            Button {
+                                id: qBtn
+                                required property int index
+                                required property var modelData
+                                readonly property bool isCurrent: index === root.currentQualityIndex
+                                readonly property string labelText: String((modelData && (modelData.label || modelData.quality)) ? (modelData.label || modelData.quality) : "默认")
+                                readonly property string rawFmt: String((modelData && modelData.format) ? modelData.format : "").trim().toUpperCase()
+                                readonly property string fmtBadge: rawFmt === "M3U8" ? "HLS" : rawFmt
+
+                                width: qualCol.width
+                                height: 32
+                                padding: 0
+                                hoverEnabled: true
+                                onClicked: {
+                                    root.qualitySelected(qBtn.index)
+                                    root.qualityMenuOpen = false
+                                }
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                                contentItem: RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: qBtn.labelText
+                                        color: qBtn.isCurrent ? Theme.cinemaAccent : (qBtn.hovered ? "#FFFFFF" : "#D9F5F7FC")
+                                        font.pixelSize: 12
+                                        font.weight: qBtn.isCurrent ? Font.DemiBold : Font.Medium
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        visible: qBtn.fmtBadge.length > 0
+                                        text: qBtn.fmtBadge
+                                        color: "#80F5F7FC"
+                                        font.pixelSize: 10
+                                        font.weight: Font.Medium
+                                    }
+                                    IrisIcon {
+                                        visible: qBtn.isCurrent
+                                        name: "check"
+                                        size: 12
+                                        color: Theme.cinemaAccent
+                                    }
+                                }
+                                background: Rectangle {
+                                    radius: 7
+                                    color: qBtn.isCurrent
+                                        ? Qt.rgba(Theme.cinemaAccent.r, Theme.cinemaAccent.g, Theme.cinemaAccent.b, 0.16)
+                                        : (qBtn.hovered ? "#1AFFFFFF" : "transparent")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    component HudIconButton: Button {
-        id: hudBtn
-        property string iconName: "info"
-        property int iconSize: 16
-        property bool active: false
-        property bool slashMuted: false
-        property string tipText: ""
+    // PiP / Compact Mode: minimal progress track + floating glass pill + return to main window
+    Item {
+        anchors.fill: parent
+        visible: root.compactMode
 
-        implicitWidth: 32
-        implicitHeight: 32
+        PlayerTimeline {
+            id: compactTimeline
+            anchors {
+                left: parent.left
+                right: parent.right
+                bottom: compactDock.top
+                leftMargin: 14
+                rightMargin: 14
+                bottomMargin: 6
+            }
+            from: 0
+            to: root.durationSec > 0 ? root.durationSec : 1
+            isLive: root.liveStream
+            enabled: !root.liveStream && root.durationSec > 0
+            opacity: root.liveStream ? 0.4 : (root.durationSec > 0 ? 1.0 : 0.55)
+            ambientHue: root.ambientHue
+            backdropSource: root.backdropSource
+            onPressedChanged: if (!pressed && !root.demoMode && root.durationSec > 0 && value !== root.player.position) root.player.seekTo(value)
+            onMoved: if (!pressed && !root.demoMode && root.durationSec > 0) root.player.seekTo(value)
+            Binding on value {
+                when: root.visible && !compactTimeline.pressed
+                delayed: true
+                value: root.durationSec > 0 ? root.positionSec : 0
+                restoreMode: Binding.RestoreNone
+            }
+        }
+
+        Item {
+            id: compactDock
+            anchors {
+                left: parent.left
+                right: parent.right
+                bottom: parent.bottom
+                leftMargin: 10
+                rightMargin: 10
+                bottomMargin: 10
+            }
+            height: 40
+
+            GlassSurface {
+                anchors.fill: parent
+                variant: "playerDock"
+                backdropSource: root.backdropSource
+                radius: height / 2
+            }
+
+            RowLayout {
+                id: compactRow
+                anchors {
+                    fill: parent
+                    leftMargin: 6
+                    rightMargin: 6
+                }
+                spacing: 8
+
+            Button {
+                id: compactPlayBtn
+                implicitWidth: 32
+                implicitHeight: 32
+                padding: 0
+                hoverEnabled: true
+                Accessible.name: root.isPlaying ? "暂停" : "播放"
+                onClicked: root.playRequested()
+                PressScale { pressed: compactPlayBtn.down; hoverScale: 1.05; pressScale: 0.95 }
+                contentItem: Item {
+                    IrisIcon {
+                        anchors.centerIn: parent
+                        anchors.horizontalCenterOffset: root.isPlaying ? 0 : 1
+                        name: root.isPlaying ? "pause" : "play"
+                        size: 14
+                        color: "#090A0E"
+                    }
+                }
+                background: Rectangle {
+                    radius: height / 2
+                    color: compactPlayBtn.hovered ? "#FFFFFF" : "#EBFFFFFF"
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                color: root.liveStream ? Theme.cinemaAccent : "#D9F5F7FC"
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                font.features: ({ "tnum": 1 })
+                elide: Text.ElideRight
+                Binding on text {
+                    when: root.visible
+                    value: root.liveStream
+                        ? "LIVE"
+                        : (root.durationSec > 0
+                            ? (root.formatClock(compactTimeline.pressed ? compactTimeline.value : root.positionSec)
+                                + " / " + root.formatClock(root.durationSec))
+                            : "--:-- / --:--")
+                    restoreMode: Binding.RestoreNone
+                }
+            }
+
+                DockTextButton {
+                    iconName: "pip"
+                    label: root.width >= 340 ? "返回主窗" : ""
+                    active: root.pipMode
+                    Accessible.name: "返回主窗"
+                    onClicked: root.pipToggled()
+                }
+            }
+        }
+    }
+
+    component DockIconButton: Button {
+        id: iconBtn
+        property string iconName: ""
+        property int iconSize: 15
+        property int buttonSize: 32
+        property bool active: false
+
+        implicitWidth: buttonSize
+        implicitHeight: buttonSize
         padding: 0
         hoverEnabled: true
-        scale: down ? 0.94 : 1.0
-        Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
+        opacity: enabled ? 1.0 : 0.35
+        PressScale { enabled: iconBtn.enabled; pressed: iconBtn.down; hoverScale: 1.05; pressScale: 0.94 }
+        HoverHandler { cursorShape: iconBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
 
         contentItem: Item {
             IrisIcon {
                 anchors.centerIn: parent
-                name: hudBtn.iconName
-                size: hudBtn.iconSize
-                color: !hudBtn.enabled
-                    ? "#52525B"
-                    : (hudBtn.active ? Theme.accent : (hudBtn.slashMuted ? "#8E8E93" : "#E4E4E7"))
-            }
-            Rectangle {
-                visible: hudBtn.slashMuted
-                anchors.centerIn: parent
-                width: 18
-                height: 1.5
-                radius: 1
-                rotation: -45
-                color: "#E4E4E7"
+                name: iconBtn.iconName
+                size: iconBtn.iconSize
+                color: iconBtn.active ? Theme.cinemaAccent : (iconBtn.hovered ? "#FFFFFF" : "#D9F5F7FC")
             }
         }
-
         background: Rectangle {
-            radius: 8
-            color: hudBtn.active
-                ? "#290A84FF"
-                : (hudBtn.hovered && hudBtn.enabled ? "#24FFFFFF" : "transparent")
-            border.width: hudBtn.active ? 1 : 0
-            border.color: "#520A84FF"
-            Behavior on color { ColorAnimation { duration: 120 } }
-        }
-
-        ToolTip.visible: hovered && tipText.length > 0
-        ToolTip.delay: 400
-        ToolTip.text: tipText
-    }
-
-    spacing: controlBar.pipMode ? 6 : 10
-
-    // Upper layer: Full-width cinema progress bar (3px resting -> 6px hovered/scrubbing)
-    Item {
-        id: scrubContainer
-        Layout.fillWidth: true
-        Layout.preferredHeight: 20
-
-        readonly property bool interactiveActive: scrubMouse.containsMouse || controlBar.seeking
-        readonly property real hoverRatio: width > 0 ? Math.max(0, Math.min(1, scrubMouse.mouseX / width)) : 0
-
-        // Floating hover/scrub time preview pill
-        Rectangle {
-            id: previewPill
-            visible: scrubContainer.interactiveActive && controlBar.durationSec > 0
-            x: Math.max(0, Math.min(scrubContainer.width - width, scrubMouse.mouseX - width / 2))
-            y: -height - 8
-            implicitWidth: previewText.implicitWidth + 16
-            implicitHeight: 24
-            radius: 6
-            color: "#EB141418"
-            border.width: 1
-            border.color: "#26FFFFFF"
-
-            Text {
-                id: previewText
-                anchors.centerIn: parent
-                text: controlBar.formatTime(
-                    controlBar.seeking
-                        ? controlBar.seekDraftValue
-                        : (scrubContainer.hoverRatio * controlBar.durationSec)
-                )
-                color: "#F5F5F7"
-                font.family: "Consolas"
-                font.pixelSize: 11
-                font.weight: Font.Medium
-            }
-        }
-
-        // Track background
-        Rectangle {
-            id: trackBg
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: scrubContainer.interactiveActive ? 6 : 3
             radius: height / 2
-            color: "#38FFFFFF"
-            Behavior on height { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-
-            // Subtle hover preview highlight
-            Rectangle {
-                visible: scrubMouse.containsMouse && !controlBar.seeking && controlBar.durationSec > 0
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: Math.max(0, Math.min(parent.width, parent.width * scrubContainer.hoverRatio))
-                radius: parent.radius
-                color: "#24FFFFFF"
-            }
-
-            // Active progress fill (#0A84FF)
-            Rectangle {
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: Math.max(0, Math.min(parent.width, parent.width * controlBar.progressRatio))
-                radius: parent.radius
-                color: Theme.accent
-            }
-        }
-
-        // Circular scrub thumb
-        Rectangle {
-            id: scrubThumb
-            width: 12
-            height: 12
-            radius: 6
-            color: "#F5F5F7"
-            anchors.verticalCenter: parent.verticalCenter
-            x: Math.max(-6, Math.min(scrubContainer.width - 6, scrubContainer.width * controlBar.progressRatio - 6))
-            opacity: scrubContainer.interactiveActive && controlBar.durationSec > 0 ? 1.0 : 0.0
-            scale: controlBar.seeking ? 1.15 : 1.0
-            Behavior on opacity { NumberAnimation { duration: 120 } }
-            Behavior on scale { NumberAnimation { duration: 100 } }
-        }
-
-        MouseArea {
-            id: scrubMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            enabled: controlBar.durationSec > 0
-            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-
-            function updateDraft(mx) {
-                var ratio = Math.max(0, Math.min(1, mx / Math.max(1, width)))
-                controlBar.seekDraftValue = ratio * controlBar.durationSec
-            }
-
-            onPressed: function(mouse) {
-                controlBar.seeking = true
-                updateDraft(mouse.x)
-            }
-            onPositionChanged: function(mouse) {
-                if (pressed) {
-                    updateDraft(mouse.x)
-                }
-            }
-            onReleased: function(mouse) {
-                updateDraft(mouse.x)
-                var targetSec = controlBar.seekDraftValue
-                controlBar.seeking = false
-                if (controlBar.player) {
-                    controlBar.player.seekTo(targetSec)
-                }
-            }
-            onCanceled: {
-                controlBar.seeking = false
-            }
+            color: iconBtn.active
+                ? Qt.rgba(Theme.cinemaAccent.r, Theme.cinemaAccent.g, Theme.cinemaAccent.b, 0.16)
+                : (iconBtn.hovered && iconBtn.enabled ? "#1FFFFFFF" : "transparent")
+            border.width: iconBtn.visualFocus ? 1.5 : 0
+            border.color: Theme.cinemaAccent
         }
     }
 
-    // Lower layer: Icon-first Cinema Transport Bar (4px grid aligned)
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: controlBar.pipMode ? 6 : 8
+    component SeekStepButton: Button {
+        id: stepBtn
+        property bool forward: false
 
-        // Primary Play / Pause circular button (#F5F5F7 fill + #09090B icon)
-        Button {
-            id: playPauseBtn
-            implicitWidth: controlBar.pipMode ? 32 : 38
-            implicitHeight: controlBar.pipMode ? 32 : 38
-            padding: 0
-            hoverEnabled: true
-            scale: down ? 0.95 : 1.0
-            Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
-            onClicked: if (controlBar.player) controlBar.player.togglePause()
+        implicitWidth: 32
+        implicitHeight: 30
+        padding: 0
+        hoverEnabled: true
+        opacity: enabled ? 1.0 : 0.35
+        Accessible.name: forward ? "快进 10 秒" : "快退 10 秒"
+        PressScale { enabled: stepBtn.enabled; pressed: stepBtn.down; hoverScale: 1.05; pressScale: 0.94 }
+        HoverHandler { cursorShape: stepBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
 
-            contentItem: Item {
+        contentItem: Item {
+            implicitWidth: stepRow.implicitWidth
+            implicitHeight: stepRow.implicitHeight
+
+            Row {
+                id: stepRow
+                anchors.centerIn: parent
+                spacing: 1
                 IrisIcon {
-                    anchors.centerIn: parent
-                    anchors.horizontalCenterOffset: (controlBar.player && controlBar.player.playing) ? 0 : 1
-                    name: (controlBar.player && controlBar.player.playing) ? "pause" : "play"
-                    size: controlBar.pipMode ? 14 : 16
-                    color: "#09090B"
-                }
-            }
-
-            background: Rectangle {
-                radius: width / 2
-                color: playPauseBtn.hovered ? "#FFFFFF" : "#F5F5F7"
-                Behavior on color { ColorAnimation { duration: 120 } }
-            }
-
-            ToolTip.visible: hovered
-            ToolTip.delay: 400
-            ToolTip.text: (controlBar.player && controlBar.player.playing) ? "暂停 (Space)" : "播放 (Space)"
-        }
-
-        // Rewind 10s
-        HudIconButton {
-            visible: !controlBar.pipMode
-            iconName: "prev"
-            iconSize: 15
-            tipText: "快退 10 秒 (←)"
-            onClicked: if (controlBar.player) controlBar.player.seekRelative(-10)
-        }
-
-        // Forward 10s
-        HudIconButton {
-            visible: !controlBar.pipMode
-            iconName: "next"
-            iconSize: 15
-            tipText: "快进 10 秒 (→)"
-            onClicked: if (controlBar.player) controlBar.player.seekRelative(10)
-        }
-
-        // Volume mute button + slim volume track
-        RowLayout {
-            spacing: 4
-
-            HudIconButton {
-                iconName: "vol"
-                iconSize: 16
-                slashMuted: controlBar.isMutedVisual
-                tipText: controlBar.isMutedVisual ? "取消静音 (M)" : "静音 (M)"
-                onClicked: if (controlBar.player) controlBar.player.muted = !controlBar.player.muted
-            }
-
-            Item {
-                id: volSlider
-                visible: !controlBar.pipMode
-                Layout.preferredWidth: 72
-                Layout.preferredHeight: 24
-                readonly property real volRatio: controlBar.isMutedVisual
-                    ? 0
-                    : Math.max(0, Math.min(1, (controlBar.player ? controlBar.player.volume : 100) / 100.0))
-
-                Rectangle {
+                    visible: !stepBtn.forward
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    height: volMouse.containsMouse || volMouse.pressed ? 4 : 3
-                    radius: height / 2
-                    color: "#33FFFFFF"
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        width: parent.width * volSlider.volRatio
-                        radius: parent.radius
-                        color: "#F5F5F7"
-                    }
+                    name: "chevL"
+                    size: 11
+                    color: stepBtn.hovered ? "#FFFFFF" : "#CCF5F7FC"
                 }
-
-                Rectangle {
-                    width: 10
-                    height: 10
-                    radius: 5
-                    color: "#F5F5F7"
+                Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    x: Math.max(0, Math.min(parent.width - width, parent.width * volSlider.volRatio - width / 2))
-                    opacity: volMouse.containsMouse || volMouse.pressed ? 1.0 : 0.0
-                    Behavior on opacity { NumberAnimation { duration: 120 } }
+                    text: "10"
+                    color: stepBtn.hovered ? "#FFFFFF" : "#CCF5F7FC"
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    font.features: ({ "tnum": 1 })
                 }
-
-                MouseArea {
-                    id: volMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    function applyVol(mx) {
-                        if (!controlBar.player) return
-                        var pct = Math.round(Math.max(0, Math.min(1, mx / Math.max(1, width))) * 100)
-                        controlBar.player.volume = pct
-                        if (pct > 0 && controlBar.player.muted) {
-                            controlBar.player.muted = false
-                        }
-                    }
-                    onPressed: function(mouse) { applyVol(mouse.x) }
-                    onPositionChanged: function(mouse) { if (pressed) applyVol(mouse.x) }
+                IrisIcon {
+                    visible: stepBtn.forward
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "chevR"
+                    size: 11
+                    color: stepBtn.hovered ? "#FFFFFF" : "#CCF5F7FC"
                 }
             }
         }
-
-        // Tabular-nums timecode
-        Row {
-            Layout.leftMargin: controlBar.pipMode ? 2 : 6
-            spacing: 4
-            Text {
-                text: controlBar.formatTime(controlBar.displayPosSec)
-                color: "#F5F5F7"
-                font.family: "Consolas"
-                font.pixelSize: controlBar.pipMode ? 11 : 12
-                font.weight: Font.Medium
-            }
-            Text {
-                text: "/"
-                color: "#6E6E77"
-                font.family: "Consolas"
-                font.pixelSize: controlBar.pipMode ? 11 : 12
-            }
-            Text {
-                text: controlBar.formatTime(controlBar.durationSec)
-                color: "#A1A1AA"
-                font.family: "Consolas"
-                font.pixelSize: controlBar.pipMode ? 11 : 12
-            }
+        background: Rectangle {
+            radius: height / 2
+            color: stepBtn.hovered && stepBtn.enabled ? "#1FFFFFFF" : "transparent"
+            border.width: stepBtn.visualFocus ? 1.5 : 0
+            border.color: Theme.cinemaAccent
         }
+    }
 
-        Item { Layout.fillWidth: true }
+    component DockTextButton: Button {
+        id: txtBtn
+        property string iconName: ""
+        property string label: ""
+        property bool active: false
+        property bool tabular: false
 
-        // Lines & Episodes drawer capsule
-        Button {
-            id: linesBtn
-            visible: !controlBar.pipMode && controlBar.hasLines
-            implicitWidth: linesBtnRow.implicitWidth + 18; implicitHeight: 28
-            leftPadding: 9; rightPadding: 9; topPadding: 0; bottomPadding: 0
-            hoverEnabled: true; scale: down ? 0.95 : 1.0
-            Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
-            onClicked: controlBar.lineDrawerRequested()
-            contentItem: RowLayout {
-                id: linesBtnRow; spacing: 5
-                IrisIcon { name: "layers"; size: 13; color: controlBar.lineDrawerOpen ? Theme.accent : "#E4E4E7" }
-                Text { text: "线路/选集"; color: controlBar.lineDrawerOpen ? Theme.accent : "#E4E4E7"; font.pixelSize: 12; font.weight: Font.Medium }
-            }
-            background: Rectangle {
-                radius: 8
-                color: controlBar.lineDrawerOpen ? "#290A84FF" : (linesBtn.hovered ? "#24FFFFFF" : "#14FFFFFF")
-                border.width: 1; border.color: controlBar.lineDrawerOpen ? "#520A84FF" : "#20FFFFFF"
-                Behavior on color { ColorAnimation { duration: 120 } }
-            }
-        }
+        readonly property color ink: active ? Theme.cinemaAccent : (hovered ? "#FFFFFF" : "#D9F5F7FC")
 
-        // Speed capsule (0.75x / 1.0x / 1.25x / 1.5x / 2.0x)
-        Button {
-            id: speedBtn
-            readonly property bool customSpeed: controlBar.player && Math.abs(controlBar.player.speed - 1.0) > 0.04
-            implicitWidth: Math.max(46, speedLabel.implicitWidth + 16); implicitHeight: 28
-            padding: 0; hoverEnabled: true; scale: down ? 0.95 : 1.0
-            Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
-            onClicked: controlBar.cycleSpeed()
-            contentItem: Text {
-                id: speedLabel
-                text: controlBar.formatSpeed(controlBar.player ? controlBar.player.speed : 1.0)
-                color: speedBtn.customSpeed ? Theme.accent : "#E4E4E7"
-                font.family: "Consolas"; font.pixelSize: 12; font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-            }
-            background: Rectangle {
-                radius: 8
-                color: speedBtn.customSpeed ? "#290A84FF" : (speedBtn.hovered ? "#24FFFFFF" : "#14FFFFFF")
-                border.width: 1; border.color: speedBtn.customSpeed ? "#520A84FF" : "#20FFFFFF"
-                Behavior on color { ColorAnimation { duration: 120 } }
-            }
-            ToolTip.visible: hovered; ToolTip.delay: 400; ToolTip.text: "切换播放倍速"
-        }
+        padding: 0
+        leftPadding: label.length > 0 ? 10 : 0
+        rightPadding: label.length > 0 ? 10 : 0
+        implicitHeight: 30
+        implicitWidth: label.length > 0 ? (rowContent.implicitWidth + leftPadding + rightPadding) : 32
+        hoverEnabled: true
+        PressScale { pressed: txtBtn.down; hoverScale: 1.03; pressScale: 0.96 }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
 
-        // Danmaku toggle icon
-        HudIconButton {
-            visible: !controlBar.pipMode
-            iconName: "danmaku"
-            iconSize: 16
-            active: controlBar.danmakuEnabled
-            tipText: controlBar.danmakuEnabled ? "关闭弹幕" : "开启弹幕"
-            onClicked: controlBar.danmakuToggled()
-        }
+        contentItem: Item {
+            implicitWidth: rowContent.implicitWidth
+            implicitHeight: rowContent.implicitHeight
 
-        // Native HDR toggle icon (only when supported)
-        HudIconButton {
-            visible: !controlBar.pipMode && HdrPlayerController.hdrModeSupported
-            enabled: controlBar.activeMediaUrl.length > 0 || HdrPlayerController.hdrActive
-            iconName: "sun"
-            iconSize: 16
-            active: HdrPlayerController.hdrActive
-            tipText: HdrPlayerController.hdrActive ? "退出原生 HDR" : "开启原生 HDR"
-            onClicked: {
-                if (HdrPlayerController.hdrActive) {
-                    HdrPlayerController.closeNativeHdr()
-                } else {
-                    if (controlBar.player) controlBar.player.setPaused(true)
-                    HdrPlayerController.openNativeHdr(
-                        controlBar.activeMediaUrl,
-                        controlBar.activeUserAgent,
-                        controlBar.activeReferer
-                    )
+            Row {
+                id: rowContent
+                anchors.centerIn: parent
+                spacing: 5
+                IrisIcon {
+                    visible: txtBtn.iconName.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: txtBtn.iconName
+                    size: 13
+                    color: txtBtn.ink
+                }
+                Text {
+                    visible: txtBtn.label.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: txtBtn.label
+                    color: txtBtn.ink
+                    font.pixelSize: 12
+                    font.weight: txtBtn.active ? Font.DemiBold : Font.Medium
+                    font.features: txtBtn.tabular ? ({ "tnum": 1 }) : ({})
                 }
             }
         }
-
-        // Audio / Subtitle / Video Settings menu icon
-        HudIconButton {
-            id: trackBtn
-            visible: !controlBar.pipMode
-            iconName: "sliders"
-            iconSize: 16
-            tipText: "音轨 / 字幕 / 画面设置"
-            onClicked: controlBar.menuRequested(trackBtn)
+        background: Rectangle {
+            radius: height / 2
+            color: txtBtn.active
+                ? Qt.rgba(Theme.cinemaAccent.r, Theme.cinemaAccent.g, Theme.cinemaAccent.b, 0.18)
+                : (txtBtn.hovered ? "#1FFFFFFF" : "transparent")
+            border.width: txtBtn.visualFocus || txtBtn.active ? 1 : 0
+            border.color: txtBtn.visualFocus
+                ? Theme.cinemaAccent
+                : Qt.rgba(Theme.cinemaAccent.r, Theme.cinemaAccent.g, Theme.cinemaAccent.b, 0.5)
         }
+    }
 
-        // Picture-in-Picture icon
-        HudIconButton {
-            iconName: "pip"
-            iconSize: 16
-            active: controlBar.pipMode
-            tipText: controlBar.pipMode ? "还原窗口" : "画中画"
-            onClicked: controlBar.pipToggled()
-        }
-
-        // Fullscreen icon
-        HudIconButton {
-            visible: !controlBar.pipMode
-            iconName: controlBar.isFullscreen ? "exitfull" : "full"
-            iconSize: 16
-            tipText: controlBar.isFullscreen ? "退出全屏 (F)" : "全屏 (F)"
-            onClicked: controlBar.fullscreenToggled()
-        }
+    component TimecodeLabel: Text {
+        font.pixelSize: 12
+        font.weight: Font.Medium
+        font.features: ({ "tnum": 1 })
+        style: Text.Raised
+        styleColor: "#8C000000"
     }
 }

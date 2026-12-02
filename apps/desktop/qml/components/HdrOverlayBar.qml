@@ -1,7 +1,7 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import Irisoptic.Player 1.0
+import Irisoptic.Desktop
 
 Window {
     id: hdrBar
@@ -51,42 +51,26 @@ Window {
                 elide: Text.ElideRight
             }
 
-            Button {
+            CinemaPillButton {
+                variant: "glass"
+                buttonHeight: 30
+                fontSize: 12
+                leftPadding: 14
+                rightPadding: 14
+                iconName: HdrPlayerController.playing ? "pause" : "play"
+                iconSize: 11
                 text: HdrPlayerController.playing ? "暂停" : "播放"
                 onClicked: HdrPlayerController.togglePause()
-                contentItem: Text {
-                    text: parent.text
-                    color: Theme.tx
-                    font.pixelSize: 12
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-                background: Rectangle {
-                    implicitWidth: 62
-                    implicitHeight: 30
-                    radius: Theme.radiusSm
-                    color: parent.hovered ? Theme.fill3 : Theme.fill2
-                    border.color: Theme.line2
-                }
             }
 
-            Button {
+            CinemaPillButton {
+                variant: "primary"
+                buttonHeight: 30
+                fontSize: 12
+                leftPadding: 14
+                rightPadding: 14
                 text: "退出原生 HDR"
                 onClicked: HdrPlayerController.closeNativeHdr()
-                contentItem: Text {
-                    text: parent.text
-                    color: Theme.accentTx
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-                background: Rectangle {
-                    implicitWidth: 96
-                    implicitHeight: 30
-                    radius: Theme.radiusSm
-                    color: parent.hovered ? Theme.accentHover : Theme.accent
-                }
             }
         }
     }

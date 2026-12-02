@@ -71,6 +71,14 @@ public final class Proxy {
         return "http://127.0.0.1:" + getPort() + "/proxy";
     }
 
+    public static String getProxyUrl() {
+        return getUrl();
+    }
+
+    public static String getProxyUrl(boolean local) {
+        return getUrl(local);
+    }
+
     public static String getUrl(String siteKey, String param) {
         String base = getUrl() + "?do=" + (siteKey == null ? "" : siteKey);
         if (param == null || param.isEmpty()) {

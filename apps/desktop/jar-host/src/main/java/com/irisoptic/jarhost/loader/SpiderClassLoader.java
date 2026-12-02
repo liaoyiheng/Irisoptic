@@ -12,7 +12,7 @@ import java.net.URLClassLoader;
  */
 final class SpiderClassLoader extends URLClassLoader {
     private static final String SPIDER_BASE_CLASS = "com.github.catvod.crawler.Spider";
-    private static final String PROXY_SHIM_CLASS = "com.github.catvod.Proxy";
+    private static final String SPIDER_API_CLASS = "com.github.catvod.crawler.SpiderApi";
 
     SpiderClassLoader(URL[] urls, ClassLoader parent) {
         super(urls, parent);
@@ -46,7 +46,7 @@ final class SpiderClassLoader extends URLClassLoader {
     }
 
     private static boolean isParentFirst(String name) {
-        if (SPIDER_BASE_CLASS.equals(name) || PROXY_SHIM_CLASS.equals(name)) {
+        if (SPIDER_BASE_CLASS.equals(name) || SPIDER_API_CLASS.equals(name)) {
             return true;
         }
         return name.startsWith("java.")

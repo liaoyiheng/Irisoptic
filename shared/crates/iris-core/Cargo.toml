@@ -12,6 +12,7 @@ iris-account.workspace = true
 iris-lan.workspace = true
 iris-model.workspace = true
 iris-net.workspace = true
+iris-pan.workspace = true
 iris-parse.workspace = true
 iris-plugin-ipc.workspace = true
 iris-probe.workspace = true

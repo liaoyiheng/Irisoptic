@@ -91,6 +91,8 @@ data class PlayerSnapshot(
     val audioTracks: List<TrackOption> = emptyList(),
     val subtitleTracks: List<TrackOption> = emptyList(),
     val errorDetail: String? = null,
+    val isHardwareDecodeActive: Boolean = true,
+    val hasRenderedFirstFrame: Boolean = false,
 ) {
     fun withEngine(kind: PlayerEngineKind): PlayerSnapshot = copy(
         engine = kind,
@@ -100,6 +102,7 @@ data class PlayerSnapshot(
         audioTracks = emptyList(),
         subtitleTracks = emptyList(),
         errorDetail = null,
+        hasRenderedFirstFrame = false,
     )
 
     fun withLifecycle(
@@ -149,6 +152,14 @@ data class PlayerSnapshot(
         state = PlaybackLifecycleState.ERROR,
         isPlaying = false,
         errorDetail = detail,
+    )
+
+    fun withHardwareDecodeActive(active: Boolean): PlayerSnapshot = copy(
+        isHardwareDecodeActive = active,
+    )
+
+    fun withFirstFrameRendered(rendered: Boolean): PlayerSnapshot = copy(
+        hasRenderedFirstFrame = rendered,
     )
 
     companion object {

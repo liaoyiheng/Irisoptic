@@ -49,14 +49,36 @@ pub(crate) fn strip_zip_steganography_prefix(raw: &[u8]) -> &[u8] {
 
 /// Resolves a plugin path for external hosts (`jar-host` / `py-host`).
 ///
-/// - Remote `http://` / `https://` URLs are downloaded via `fetcher`, optionally stripped of
-///   steganography prefixes before `PK\x03\x04`, and cached locally by URL SHA-256.
+/// - Remote `http://` / `https://` URLs are downloaded via `fetcher`, optionally unpacked from
+///   `img+` steganography / stripped of image prefixes before `PK\x03\x04`, and cached locally by
+///   cache key SHA-256 (incorporating optional `;md5;` tag so upstream updates bust cache).
 /// - `file://` URIs are converted to local paths.
 /// - Local paths are returned unchanged.
 pub(crate) async fn resolve_remote_plugin_path(
     fetcher: &dyn HttpFetcher,
     cache_dir: Option<&Path>,
     raw_path: &str,
+    strip_zip_prefix: bool,
+    default_ext: &str,
+    cancel: CancellationToken,
+) -> Result<String, IrisError> {
+    resolve_remote_plugin_path_with_key(
+        fetcher,
+        cache_dir,
+        raw_path,
+        None,
+        strip_zip_prefix,
+        default_ext,
+        cancel,
+    )
+    .await
+}
+
+pub(crate) async fn resolve_remote_plugin_path_with_key(
+    fetcher: &dyn HttpFetcher,
+    cache_dir: Option<&Path>,
+    raw_path: &str,
+    cache_key_override: Option<&str>,
     strip_zip_prefix: bool,
     default_ext: &str,
     cancel: CancellationToken,
@@ -76,7 +98,11 @@ pub(crate) async fn resolve_remote_plugin_path(
     let dir = cache_dir
         .map(Path::to_path_buf)
         .unwrap_or_else(default_plugin_cache_dir);
-    let target = cache_file_path(&dir, trimmed, default_ext);
+    let cache_key = cache_key_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+    let target = cache_file_path(&dir, cache_key, default_ext);
 
     if is_non_empty_file(&target) {
         return Ok(target.to_string_lossy().into_owned());
@@ -89,8 +115,14 @@ pub(crate) async fn resolve_remote_plugin_path(
         )));
     }
 
-    let payload = if strip_zip_prefix {
-        strip_zip_steganography_prefix(&downloaded)
+    let extracted_buf;
+    let payload: &[u8] = if strip_zip_prefix {
+        if let Some(unpacked) = iris_parse::extract_img_stego_jar_bytes(&downloaded) {
+            extracted_buf = unpacked;
+            &extracted_buf
+        } else {
+            strip_zip_steganography_prefix(&downloaded)
+        }
     } else {
         downloaded.as_slice()
     };

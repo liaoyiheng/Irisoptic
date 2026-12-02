@@ -1,0 +1,336 @@
+@import "tailwindcss";
+@import "../../tokens/irisoptic-liquid-glass.css";
+
+/* Base Stage Root */
+.iris-stage-root {
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  color: var(--fg-1);
+  background-color: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color var(--dur-base) var(--spring), color var(--dur-fast) ease;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Liquid Glass Material Tiers */
+.lg-surface {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-inset);
+}
+
+.lg-capsule {
+  background: var(--capsule-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-rim);
+  border-radius: var(--radius-pill);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.24),
+    0 2px 8px rgba(0, 0, 0, 0.10),
+    inset 0 1px 0 var(--glass-inset);
+}
+
+.lg-popover {
+  background: var(--popover-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.36),
+    0 6px 18px rgba(0, 0, 0, 0.16),
+    inset 0 1px 0 var(--glass-inset);
+}
+
+.lg-sidebar {
+  background: var(--sidebar-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 var(--glass-inset);
+}
+
+.lg-crystalline {
+  background: var(--glass-crystalline-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-crystalline-rim, var(--glass-rim));
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 var(--glass-inset);
+}
+
+/* Tactile Press & Desktop Hover Lift */
+.lg-press {
+  transition:
+    transform var(--dur-fast) var(--spring-bouncy),
+    background-color var(--dur-instant) ease,
+    border-color var(--dur-instant) ease,
+    opacity var(--dur-instant) ease;
+}
+
+.lg-press:active {
+  transform: scale(0.96);
+}
+
+.lg-press-sm {
+  transition:
+    transform var(--dur-fast) var(--spring-bouncy),
+    background-color var(--dur-instant) ease,
+    border-color var(--dur-instant) ease,
+    opacity var(--dur-instant) ease;
+}
+
+.lg-press-sm:active {
+  transform: scale(0.90);
+}
+
+.lg-lift {
+  transition:
+    transform var(--dur-base) var(--spring),
+    box-shadow var(--dur-base) var(--spring),
+    border-color var(--dur-fast) ease;
+}
+
+.lg-lift:hover {
+  transform: translateY(-3px) scale(1.015);
+}
+
+.lg-lift:active {
+  transform: translateY(-1px) scale(0.985);
+}
+
+/* TV 10-foot Spatial Focus Ring */
+.lg-tv-focusable {
+  position: relative;
+  outline: none;
+  transition:
+    transform var(--dur-base) var(--spring-bouncy),
+    box-shadow var(--dur-base) var(--spring),
+    border-color var(--dur-fast) ease,
+    background-color var(--dur-fast) ease;
+}
+
+.lg-tv-focusable:focus-visible,
+.lg-tv-focusable[data-tv-focused="true"] {
+  outline: none;
+  transform: scale(1.055);
+  z-index: 12;
+  border-color: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.94),
+    0 0 22px 4px var(--accent-soft),
+    0 18px 42px rgba(0, 0, 0, 0.52);
+}
+
+/* Three-Layer Seamless Full-Bleed Detail Canvas */
+.fb-canvas {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background-color: var(--bg);
+}
+
+.fb-img-blur {
+  position: absolute;
+  inset: -20px;
+  width: calc(100% + 40px);
+  height: calc(100% + 40px);
+  object-fit: cover;
+  filter: blur(42px) saturate(155%) brightness(0.54);
+  transform: scale(1.08);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.fb-img-sharp {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 44%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 44%, transparent 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.fb-wash {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.14) 0%,
+    rgba(0, 0, 0, 0.42) 52%,
+    var(--bg) 96%
+  );
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Video Scrubber Track (6px -> 11px Spring Thickening) */
+.iris-scrubber {
+  position: relative;
+  height: 6px;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  overflow: visible;
+  transition:
+    height var(--dur-fast) var(--spring-bouncy),
+    background-color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--spring);
+}
+
+.iris-scrubber:hover {
+  background: rgba(255, 255, 255, 0.30);
+}
+
+.iris-scrubber.scrubbing {
+  height: 11px;
+  background: rgba(255, 255, 255, 0.34);
+}
+
+/* Soft Shimmer Skeleton */
+@keyframes irisShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.iris-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--subtle);
+}
+
+.iris-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.09) 45%,
+    rgba(255, 255, 255, 0.14) 50%,
+    rgba(255, 255, 255, 0.09) 55%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: irisShimmer 1.65s var(--spring) infinite;
+}
+
+.theme-light .iris-skeleton::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.04) 45%,
+    rgba(0, 0, 0, 0.075) 50%,
+    rgba(0, 0, 0, 0.04) 55%,
+    transparent 100%
+  );
+}
+
+/* Multi-Site Concurrent Search Pipeline Ribbon */
+@keyframes irisPipelineFlow {
+  0% {
+    background-position: 200% 0%;
+  }
+  100% {
+    background-position: -200% 0%;
+  }
+}
+
+.iris-pipeline-bar {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--subtle);
+}
+
+.iris-pipeline-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--accent-soft) 22%,
+    var(--accent) 50%,
+    var(--info) 72%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: irisPipelineFlow 1.8s linear infinite;
+}
+
+/* Ultra-Thin Refined Scrollbar */
+.iris-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(142, 142, 147, 0.34) transparent;
+}
+
+.iris-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.iris-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.iris-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(142, 142, 147, 0.34);
+  border-radius: var(--radius-pill);
+}
+
+.iris-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(142, 142, 147, 0.54);
+}
+
+/* Reduced Motion Accessibility & System Parity */
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+.reduced-motion .iris-skeleton::after,
+.reduced-motion .iris-pipeline-bar::after {
+  animation: none !important;
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-stage-root *,
+  .iris-stage-root *::before,
+  .iris-stage-root *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .iris-skeleton::after,
+  .iris-pipeline-bar::after {
+    animation: none !important;
+    transform: none !important;
+  }
+}

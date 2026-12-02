@@ -1,4 +1,6 @@
+pragma ComponentBehavior: Bound
 import QtQuick
+import Irisoptic.Desktop
 
 Item {
     id: overlay
@@ -6,15 +8,16 @@ Item {
     property var items: []
     property double positionSec: 0
     property bool playing: false
-    property bool enabled: true
+    property real playbackSpeed: 1
 
     readonly property int maxSlots: 24
-    readonly property int laneCount: 8
+    readonly property int laneCount: 6
     readonly property int bottomLaneCount: 4
-    readonly property int scrollDurationMs: 6500
+    readonly property int maxScrollDurationMs: 22000
+    function scrollDurationMs(id) { return 16000 + id % 3 * 3000 }
     readonly property int fixedDurationMs: 4200
-    readonly property int laneHeight: 30
-    readonly property int topSafeMargin: 52
+    readonly property int laneHeight: Math.max(18, height * 0.28 / laneCount)
+    readonly property int topSafeMargin: height * 0.14
     readonly property int bottomSafeMargin: 96
 
     property var sortedItems: []
@@ -111,12 +114,12 @@ Item {
             return
         }
         var posMs = currentPosMs()
-        var startIdx = findFirstIndex(posMs - scrollDurationMs)
+        var startIdx = findFirstIndex(posMs - (Motion.reduced ? fixedDurationMs : maxScrollDurationMs))
         var desired = [], desiredMap = {}
         for (var i = startIdx; i < sortedItems.length && desired.length < maxSlots; ++i) {
             var it = sortedItems[i]
             if (it.timeMs > posMs) break
-            var dur = it.mode === "scroll" ? scrollDurationMs : fixedDurationMs
+            var dur = it.mode === "scroll" && !Motion.reduced ? scrollDurationMs(it.id) : fixedDurationMs
             if (posMs - it.timeMs <= dur) {
                 desired.push(it)
                 desiredMap[it.id] = true
@@ -165,6 +168,7 @@ Item {
     onEnabledChanged: refreshWindow()
     onPlayingChanged: refreshWindow()
     onPositionSecChanged: {
+        if (!enabled || items.length === 0) return
         var ms = Math.max(0, positionSec * 1000)
         var jumped = Math.abs(ms - lastSyncPosMs) > 900
         lastSyncPosMs = ms
@@ -196,22 +200,36 @@ Item {
             required property double dmTimeMs
 
             readonly property int syncEpoch: overlay.seekEpoch
+            readonly property bool reduced: Motion.reduced
+            property bool syncQueued: false
+
+            function scheduleSyncMotion() {
+                if (syncQueued) return
+                syncQueued = true
+                Qt.callLater(dmItem.runQueuedSyncMotion)
+            }
+
+            function runQueuedSyncMotion() {
+                syncQueued = false
+                syncMotion()
+            }
 
             function syncMotion() {
                 scrollAnim.stop()
                 if (!dmActive || overlay.width <= 0) return
-                if (dmMode !== "scroll") {
+                if (dmMode !== "scroll" || reduced) {
                     x = (overlay.width - implicitWidth) / 2
                     return
                 }
                 var elapsed = Math.max(0, overlay.currentPosMs() - dmTimeMs)
-                var progress = Math.max(0, Math.min(1, elapsed / overlay.scrollDurationMs))
-                var startX = overlay.width - (overlay.width + implicitWidth) * progress
-                var remaining = Math.max(80, Math.round(overlay.scrollDurationMs * (1 - progress)))
-                x = startX
-                scrollAnim.from = startX
-                scrollAnim.to = -implicitWidth
-                scrollAnim.duration = remaining
+                var duration = overlay.scrollDurationMs(itemId)
+                var progress = Math.min(1, elapsed / duration)
+                var startX = overlay.width * 1.05
+                var endX = -implicitWidth * 1.30
+                x = startX + (endX - startX) * progress
+                scrollAnim.from = x
+                scrollAnim.to = endX
+                scrollAnim.duration = Math.round(duration * (1 - progress) / overlay.playbackSpeed)
                 if (overlay.playing) {
                     scrollAnim.start()
                 }
@@ -220,11 +238,11 @@ Item {
             visible: dmActive
             text: dmText
             color: dmColor
-            font.pixelSize: 20
-            font.weight: Font.DemiBold
-            style: Text.Outline
+            font.pixelSize: 15
+            font.weight: Font.Medium
+            style: Text.Raised
             styleColor: "#D9000000"
-            opacity: 0.92
+            opacity: 0.85
             y: dmMode === "bottom"
                 ? Math.max(overlay.topSafeMargin, overlay.height - overlay.bottomSafeMargin - (dmLane + 1) * overlay.laneHeight)
                 : (overlay.topSafeMargin + dmLane * overlay.laneHeight)
@@ -236,24 +254,29 @@ Item {
                 easing.type: Easing.Linear
             }
 
-            onDmActiveChanged: syncMotion()
-            onItemIdChanged: syncMotion()
-            onSyncEpochChanged: syncMotion()
-            onImplicitWidthChanged: if (dmActive) syncMotion()
+            onDmActiveChanged: {
+                if (!dmActive) scrollAnim.stop()
+                else scheduleSyncMotion()
+            }
+            onItemIdChanged: if (dmActive) scheduleSyncMotion()
+            onSyncEpochChanged: if (dmActive) scheduleSyncMotion()
+            onReducedChanged: if (dmActive) scheduleSyncMotion()
+            onImplicitWidthChanged: if (dmActive) scheduleSyncMotion()
 
             Connections {
                 target: overlay
                 function onPlayingChanged() {
                     if (!dmItem.dmActive || dmItem.dmMode !== "scroll") return
                     if (overlay.playing) {
-                        if (scrollAnim.paused) scrollAnim.resume()
-                        else dmItem.syncMotion()
+                        if (scrollAnim.paused && !dmItem.syncQueued) scrollAnim.resume()
+                        else dmItem.scheduleSyncMotion()
                     } else if (scrollAnim.running) {
                         scrollAnim.pause()
                     }
                 }
+                function onPlaybackSpeedChanged() { if (dmItem.dmActive) dmItem.scheduleSyncMotion() }
                 function onWidthChanged() {
-                    if (dmItem.dmActive) dmItem.syncMotion()
+                    if (dmItem.dmActive) dmItem.scheduleSyncMotion()
                 }
             }
         }

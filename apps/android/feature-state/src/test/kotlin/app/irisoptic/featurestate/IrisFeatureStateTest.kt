@@ -10,24 +10,38 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.iris_ffi.FfiAppUpdateCheckResult
+import uniffi.iris_ffi.FfiAppUpdateConfig
+import uniffi.iris_ffi.FfiAppUpdateDownloadStatus
+import uniffi.iris_ffi.FfiAppUpdatePackage
 import uniffi.iris_ffi.FfiCategoryItem
 import uniffi.iris_ffi.FfiConfigCandidate
 import uniffi.iris_ffi.FfiConfigRecord
 import uniffi.iris_ffi.FfiDanmakuItem
+import uniffi.iris_ffi.FfiDlnaDevice
 import uniffi.iris_ffi.FfiEpgGuide
 import uniffi.iris_ffi.FfiEpisodeItem
 import uniffi.iris_ffi.FfiFavoriteRecord
 import uniffi.iris_ffi.FfiFilterGroup
 import uniffi.iris_ffi.FfiFilterOption
+import uniffi.iris_ffi.FfiImportUrlOutcome
 import uniffi.iris_ffi.FfiIrisCoreInterface
+import uniffi.iris_ffi.FfiJarSpiderHost
 import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiLiveGroup
 import uniffi.iris_ffi.FfiMediaCard
 import uniffi.iris_ffi.FfiMediaDetail
 import uniffi.iris_ffi.FfiMediaKey
 import uniffi.iris_ffi.FfiMediaPage
+import uniffi.iris_ffi.FfiPanAccountSummary
+import uniffi.iris_ffi.FfiPanCapability
+import uniffi.iris_ffi.FfiPanCleanupResult
+import uniffi.iris_ffi.FfiPanQrPollResult
+import uniffi.iris_ffi.FfiPanQrSession
+import uniffi.iris_ffi.FfiPanVerifyResult
 import uniffi.iris_ffi.FfiPlayLine
 import uniffi.iris_ffi.FfiPlayRequest
+import uniffi.iris_ffi.FfiPlaybackHealth
 import uniffi.iris_ffi.FfiPlaybackRecoveryAction
 import uniffi.iris_ffi.FfiPlayerErrorKind
 import uniffi.iris_ffi.FfiResolveOutcome
@@ -35,7 +49,13 @@ import uniffi.iris_ffi.FfiRestoreSummary
 import uniffi.iris_ffi.FfiSiteDescriptor
 import uniffi.iris_ffi.FfiSiteHomeData
 import uniffi.iris_ffi.FfiSkipIntroOutro
+import uniffi.iris_ffi.FfiSourcePackBenchmarkReport
+import uniffi.iris_ffi.FfiSourcePackDetailOutcome
+import uniffi.iris_ffi.FfiSourcePackPlayOutcome
+import uniffi.iris_ffi.FfiSourcePackStatus
 import uniffi.iris_ffi.FfiSourceProtocol
+import uniffi.iris_ffi.FfiTmdbConfig
+import uniffi.iris_ffi.FfiTmdbTestResult
 import uniffi.iris_ffi.FfiWatchHistoryRecord
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -84,8 +104,9 @@ class IrisFeatureStateTest {
         assertTrue(viewModel.uiState.value.coreReady)
         assertEquals("0.1.0-test", viewModel.uiState.value.coreVersion)
         assertEquals("pong", viewModel.uiState.value.pingStatus)
-        assertEquals(IrisUiState.HOME_MODE_DOUBAN, viewModel.uiState.value.homeRecommendMode)
-        assertEquals(IrisUiState.HOME_RECOMMEND_LIMIT, viewModel.uiState.value.doubanRecommendations.size)
+        assertEquals(IrisUiState.HOME_MODE_TMDB, viewModel.uiState.value.homeRecommendMode)
+        assertEquals(2, viewModel.uiState.value.tmdbHomeFeed.trending.size)
+        assertFalse(viewModel.uiState.value.tmdbMissingKey)
 
         viewModel.selectTab(NavTab.Settings)
         assertEquals(NavTab.Settings, viewModel.uiState.value.selectedTab)
@@ -101,7 +122,7 @@ class IrisFeatureStateTest {
     }
 
     @Test
-    fun catalogDefaultsToDoubanAndFilterVisibilityFollowsReturnedFilters() = runTest {
+    fun catalogFixedToTmdbAndPresetUpdatesCategoryAndSort() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val fakeCore = FakeIrisCore()
         val viewModel = IrisAppViewModel(
@@ -110,36 +131,66 @@ class IrisFeatureStateTest {
         )
 
         advanceUntilIdle()
-        // Default catalog site is built-in Douban catalog
-        assertEquals(IrisUiState.DOUBAN_CATALOG_SITE_KEY, viewModel.uiState.value.selectedSiteKey)
-        assertTrue(viewModel.uiState.value.isDoubanCatalogSelected)
         assertEquals("movie", viewModel.uiState.value.selectedCategoryId)
-        assertEquals(IrisUiState.DOUBAN_CATALOG_SITE_KEY, fakeCore.lastSiteListKey)
+        assertEquals(TMDB_SITE_KEY, fakeCore.lastSiteListKey)
         assertTrue(viewModel.uiState.value.canFilter)
 
         viewModel.updateFilter("year", "2025")
         advanceUntilIdle()
         assertEquals(mapOf("year" to "2025"), viewModel.uiState.value.selectedFilters)
-        assertEquals(IrisUiState.DOUBAN_CATALOG_SITE_KEY, fakeCore.lastSiteListKey)
+        assertEquals(TMDB_SITE_KEY, fakeCore.lastSiteListKey)
         assertEquals("{\"year\":\"2025\"}", fakeCore.lastFiltersJson)
 
-        // Switching to a site whose config has filterable=false but API returns filters still enables canFilter
-        viewModel.selectSite("site-dynamic-filter")
+        viewModel.openTmdbCatalogPreset(categoryId = "tv", sortValue = "vote_average.desc")
         advanceUntilIdle()
-        assertEquals("site-dynamic-filter", viewModel.uiState.value.selectedSiteKey)
-        assertFalse(viewModel.uiState.value.isDoubanCatalogSelected)
-        assertTrue(viewModel.uiState.value.selectedFilters.isEmpty())
-        assertTrue(viewModel.uiState.value.canFilter)
-
-        // Switching to a site with no returned filters disables canFilter
-        viewModel.selectSite("site-plain")
-        advanceUntilIdle()
-        assertEquals("site-plain", viewModel.uiState.value.selectedSiteKey)
-        assertFalse(viewModel.uiState.value.canFilter)
+        assertEquals(NavTab.Vod, viewModel.uiState.value.selectedTab)
+        assertEquals("tv", viewModel.uiState.value.selectedCategoryId)
+        assertEquals(mapOf("sort" to "vote_average.desc"), viewModel.uiState.value.selectedFilters)
+        assertEquals(TMDB_SITE_KEY, fakeCore.lastSiteListKey)
+        assertEquals("{\"sort\":\"vote_average.desc\"}", fakeCore.lastFiltersJson)
     }
 
     @Test
-    fun searchOnlySiteIsHiddenFromCatalogSitesButKeptForSearch() = runTest {
+    fun missingTmdbKeySetsFlagAndSavingConfigRefreshesHomeAndCatalog() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val fakeCore = FakeIrisCore(initialApiKey = "")
+        val viewModel = IrisAppViewModel(
+            core = fakeCore,
+            ioDispatcher = dispatcher,
+        )
+
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.tmdbConfig.isConfigured)
+        assertTrue(viewModel.uiState.value.tmdbMissingKey)
+        assertTrue(viewModel.uiState.value.tmdbHomeFeed.isEmpty)
+
+        viewModel.testTmdbConnection(
+            apiKey = "v3-test-key",
+            region = "CN",
+            apiBaseUrl = "",
+            imageBaseUrl = "",
+        )
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.tmdbTesting)
+        assertEquals(true, viewModel.uiState.value.tmdbTestResult?.ok)
+        assertEquals("v3-test-key", fakeCore.lastTestedConfig?.apiKey)
+
+        viewModel.saveTmdbConfig(
+            apiKey = "v3-test-key",
+            region = "US",
+            apiBaseUrl = "https://proxy.tmdb.example/3/",
+            imageBaseUrl = "",
+        )
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.tmdbConfig.isConfigured)
+        assertEquals("US", viewModel.uiState.value.tmdbConfig.region)
+        assertFalse(viewModel.uiState.value.tmdbMissingKey)
+        assertEquals(2, viewModel.uiState.value.tmdbHomeFeed.trending.size)
+        assertEquals(1, viewModel.uiState.value.catalogItems.size)
+    }
+
+    @Test
+    fun tmdbDetailLoadsSeasonCollectionBackStackAndRoutesToSearch() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val fakeCore = FakeIrisCore()
         val viewModel = IrisAppViewModel(
@@ -148,17 +199,47 @@ class IrisFeatureStateTest {
         )
 
         advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.catalogSites.any { it.key == "site-search-only" })
-
-        viewModel.selectSite("site-search-only")
+        val tvCard = viewModel.uiState.value.tmdbHomeFeed.trending.first {
+            it.mediaKey.itemId == "tv:1399"
+        }
+        viewModel.openTmdbDetailFromCard(tvCard)
         advanceUntilIdle()
-        assertTrue("site-search-only" in viewModel.uiState.value.nonCatalogSiteKeys)
-        assertFalse(viewModel.uiState.value.catalogSites.any { it.key == "site-search-only" })
-        assertTrue(viewModel.uiState.value.activeSites.any { it.key == "site-search-only" })
 
-        viewModel.search("星际穿越")
+        val state1 = viewModel.uiState.value
+        assertTrue(state1.tmdbDetailOpen)
+        assertEquals("tv", state1.tmdbDetail?.mediaType)
+        assertEquals(1399L, state1.tmdbDetail?.tmdbId)
+        assertEquals(1, state1.selectedTmdbSeasonNumber)
+        assertEquals(2, state1.tmdbSeasonDetail?.episodes?.size)
+        assertEquals(10L, state1.tmdbCollectionDetail?.id)
+        assertTrue(state1.tmdbDetailHistory.isEmpty())
+
+        viewModel.selectTmdbSeason(2)
         advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.searchResults.any { it.siteKey == "site-search-only" })
+        assertEquals(2, viewModel.uiState.value.selectedTmdbSeasonNumber)
+        assertEquals(2, viewModel.uiState.value.tmdbSeasonDetail?.seasonNumber)
+
+        viewModel.openTmdbDetail("movie", 550L)
+        advanceUntilIdle()
+        val state2 = viewModel.uiState.value
+        assertEquals("movie", state2.tmdbDetail?.mediaType)
+        assertEquals(550L, state2.tmdbDetail?.tmdbId)
+        assertEquals(listOf("tv" to 1399L), state2.tmdbDetailHistory)
+
+        assertTrue(viewModel.goBackOrCloseTmdbDetail())
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.tmdbDetailOpen)
+        assertEquals("tv", viewModel.uiState.value.tmdbDetail?.mediaType)
+        assertEquals(1399L, viewModel.uiState.value.tmdbDetail?.tmdbId)
+        assertTrue(viewModel.uiState.value.tmdbDetailHistory.isEmpty())
+
+        viewModel.searchFromTmdbDetail("权力的游戏")
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.tmdbDetailOpen)
+        assertEquals(NavTab.Search, viewModel.uiState.value.selectedTab)
+        assertEquals("权力的游戏", viewModel.uiState.value.searchQuery)
+        assertEquals(3, viewModel.uiState.value.searchResults.size)
+        assertTrue(viewModel.uiState.value.searchResults.first().items.isNotEmpty())
     }
 
     @Test
@@ -197,7 +278,7 @@ class IrisFeatureStateTest {
     }
 
     @Test
-    fun doubanClickRoutesToSearchAndRecommendModeSwitchesCleanly() = runTest {
+    fun recommendModeSwitchesCleanlyBetweenTmdbAndOff() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val fakeCore = FakeIrisCore()
         val viewModel = IrisAppViewModel(
@@ -206,21 +287,56 @@ class IrisFeatureStateTest {
         )
 
         advanceUntilIdle()
-        viewModel.searchFromDouban("星际穿越")
-        advanceUntilIdle()
-        assertEquals(NavTab.Search, viewModel.uiState.value.selectedTab)
-        assertEquals("星际穿越", viewModel.uiState.value.searchQuery)
-        assertEquals(3, viewModel.uiState.value.searchResults.size)
-        assertTrue(viewModel.uiState.value.searchResults.first().items.isNotEmpty())
+        assertEquals(IrisUiState.HOME_MODE_TMDB, viewModel.uiState.value.homeRecommendMode)
 
         viewModel.setHomeRecommendMode(IrisUiState.HOME_MODE_OFF)
         advanceUntilIdle()
         assertEquals(IrisUiState.HOME_MODE_OFF, viewModel.uiState.value.homeRecommendMode)
         assertEquals(IrisUiState.HOME_MODE_OFF, fakeCore.recommendMode)
+
+        viewModel.setHomeRecommendMode("legacy")
+        advanceUntilIdle()
+        assertEquals(IrisUiState.HOME_MODE_TMDB, viewModel.uiState.value.homeRecommendMode)
+        assertEquals(IrisUiState.HOME_MODE_TMDB, fakeCore.recommendMode)
     }
 
-    private class FakeIrisCore : FfiIrisCoreInterface {
-        var recommendMode: String = IrisUiState.HOME_MODE_DOUBAN
+    @Test
+    fun candidateIdAndSettingsCodecsHandleSpecialCharactersSafely() {
+        val encoded = encodeCandidateId("site/a", "vod/1%2", "line/hd", "ep/01")
+        assertEquals("site%2Fa/vod%2F1%252/line%2Fhd/ep%2F01", encoded)
+        assertEquals(CandidateKey("site/a", "vod/1%2", "line/hd", "ep/01"), decodeCandidateKey(encoded))
+        assertNull(decodeCandidateKey("a/b/c"))
+        assertNull(decodeCandidateKey("a/b/c/d/e"))
+        assertNull(decodeCandidateKey("a/ /c/d"))
+
+        val prefs = IrisPlaybackPrefs(
+            engineName = "mpv",
+            softDecodePreferred = true,
+            skipIntroOutro = false,
+            autoEnterPip = true,
+            danmakuEnabled = false,
+            incognitoMode = true,
+            autoFallbackLine = false,
+        )
+        val decodedPrefs = decodePlaybackPrefsJson(encodePlaybackPrefsJson(prefs))
+        assertEquals(prefs.copy(engineName = "MPV"), decodedPrefs)
+
+        val history = listOf("三体 \"第一部\"", "a\\b/c")
+        assertEquals(history, decodeStringListJson(encodeStringListJson(history)))
+    }
+
+    private class FakeIrisCore(
+        initialApiKey: String = "test-tmdb-key",
+    ) : FfiIrisCoreInterface {
+        var recommendMode: String = IrisUiState.HOME_MODE_TMDB
+        private var currentTmdbConfig: FfiTmdbConfig = FfiTmdbConfig(
+            apiKey = initialApiKey,
+            region = TMDB_DEFAULT_REGION,
+            language = TMDB_DEFAULT_LANGUAGE,
+            apiBaseUrl = "",
+            imageBaseUrl = "",
+        )
+        var lastTestedConfig: FfiTmdbConfig? = null
         var lastSiteListKey: String? = null
         var lastFiltersJson: String = "{}"
         private val searchHistoryStore = mutableListOf<String>()
@@ -241,6 +357,10 @@ class IrisFeatureStateTest {
                 changeable = true,
                 enabled = true,
                 supportReason = null,
+                jar = null,
+                playerType = null,
+                timeoutSec = null,
+                click = null,
             ),
             FfiSiteDescriptor(
                 key = "site-plain",
@@ -256,6 +376,10 @@ class IrisFeatureStateTest {
                 changeable = true,
                 enabled = true,
                 supportReason = null,
+                jar = null,
+                playerType = null,
+                timeoutSec = null,
+                click = null,
             ),
             FfiSiteDescriptor(
                 key = "site-search-only",
@@ -271,6 +395,10 @@ class IrisFeatureStateTest {
                 changeable = true,
                 enabled = true,
                 supportReason = null,
+                jar = null,
+                playerType = null,
+                timeoutSec = null,
+                click = null,
             ),
         )
 
@@ -294,23 +422,145 @@ class IrisFeatureStateTest {
             startPositionMs = 0UL,
             formatHint = "hls",
             requestGeneration = 1UL,
+            danmakuUrl = null,
+            formatHintOverride = null,
         )
 
-        override suspend fun doubanRecommendations(category: String, page: UInt): FfiMediaPage =
-            FfiMediaPage(
-                page = page,
-                pageCount = 1u,
-                items = (1..15).map { idx ->
-                    FfiMediaCard(
-                        mediaKey = FfiMediaKey("douban", "douban", "db-$idx"),
-                        title = if (idx == 1) "星际穿越" else "豆瓣影片 $idx",
-                        posterUrl = null,
-                        remarks = "9.4",
-                        year = "2014",
-                        isFolder = false,
-                    )
-                },
+        override fun getTmdbConfig(): FfiTmdbConfig = currentTmdbConfig
+
+        override fun setTmdbConfig(config: FfiTmdbConfig) {
+            currentTmdbConfig = config.copy(
+                apiBaseUrl = config.apiBaseUrl.trimEnd('/'),
+                imageBaseUrl = config.imageBaseUrl.trimEnd('/'),
             )
+        }
+
+        override suspend fun testTmdbConnection(config: FfiTmdbConfig?): FfiTmdbTestResult {
+            lastTestedConfig = config
+            return FfiTmdbTestResult(ok = true, message = "连接成功", latencyMs = 35uL)
+        }
+
+        override suspend fun tmdbHomeFeedJson(): String {
+            if (currentTmdbConfig.apiKey.isBlank()) {
+                throw IllegalStateException("$TMDB_KEY_MISSING_PREFIX 请先在设置中配置 TMDB API Key")
+            }
+            return """
+                {
+                  "hero": [
+                    {
+                      "media_key": {"config_id": "builtin-tmdb", "site_key": "tmdb", "item_id": "tv:1399"},
+                      "title": "权力的游戏",
+                      "poster_url": "https://img/poster.jpg",
+                      "remarks": "8.4",
+                      "year": "2011",
+                      "is_folder": false,
+                      "backdrop_url": "https://img/backdrop.jpg",
+                      "synopsis": "七大王国史诗"
+                    }
+                  ],
+                  "trending": [
+                    {
+                      "media_key": {"config_id": "builtin-tmdb", "site_key": "tmdb", "item_id": "tv:1399"},
+                      "title": "权力的游戏",
+                      "remarks": "8.4",
+                      "year": "2011",
+                      "is_folder": false
+                    },
+                    {
+                      "media_key": {"config_id": "builtin-tmdb", "site_key": "tmdb", "item_id": "movie:550"},
+                      "title": "搏击俱乐部",
+                      "remarks": "8.4",
+                      "year": "1999",
+                      "is_folder": false
+                    }
+                  ],
+                  "now_playing": [],
+                  "on_the_air": [],
+                  "top_rated": [],
+                  "upcoming": []
+                }
+            """.trimIndent()
+        }
+
+        override suspend fun tmdbDetailJson(mediaType: String, tmdbId: ULong): String {
+            if (currentTmdbConfig.apiKey.isBlank()) {
+                throw IllegalStateException("$TMDB_KEY_MISSING_PREFIX 请先在设置中配置 TMDB API Key")
+            }
+            return if (mediaType == "tv") {
+                """
+                    {
+                      "media_type": "tv",
+                      "tmdb_id": $tmdbId,
+                      "item_id": "tv:$tmdbId",
+                      "title": "权力的游戏",
+                      "original_title": "Game of Thrones",
+                      "overview": "奇幻史诗",
+                      "vote_average": 8.4,
+                      "vote_count": 20000,
+                      "status": "已完结",
+                      "genres": ["剧情", "奇幻"],
+                      "seasons": [
+                        {"season_number": 0, "name": "特别篇", "episode_count": 10},
+                        {"season_number": 1, "name": "第 1 季", "episode_count": 10},
+                        {"season_number": 2, "name": "第 2 季", "episode_count": 10}
+                      ],
+                      "collection_id": 10,
+                      "collection_name": "冰与火之歌系列",
+                      "cast": [{"id": 1, "name": "Emilia Clarke", "role": "Daenerys", "department": "Acting"}],
+                      "recommendations": [
+                        {
+                          "media_key": {"config_id": "builtin-tmdb", "site_key": "tmdb", "item_id": "movie:550"},
+                          "title": "搏击俱乐部",
+                          "is_folder": false
+                        }
+                      ]
+                    }
+                """.trimIndent()
+            } else {
+                """
+                    {
+                      "media_type": "movie",
+                      "tmdb_id": $tmdbId,
+                      "item_id": "movie:$tmdbId",
+                      "title": "搏击俱乐部",
+                      "original_title": "Fight Club",
+                      "overview": "失眠职员的故事",
+                      "vote_average": 8.4,
+                      "vote_count": 28000,
+                      "status": "已上映",
+                      "genres": ["剧情"]
+                    }
+                """.trimIndent()
+            }
+        }
+
+        override suspend fun tmdbSeasonDetailJson(seriesId: ULong, seasonNumber: UInt): String = """
+            {
+              "series_id": $seriesId,
+              "season_number": $seasonNumber,
+              "name": "第 $seasonNumber 季",
+              "overview": "季简介",
+              "episodes": [
+                {"episode_number": 1, "season_number": $seasonNumber, "name": "第 1 集", "overview": "ep1"},
+                {"episode_number": 2, "season_number": $seasonNumber, "name": "第 2 集", "overview": "ep2"}
+              ]
+            }
+        """.trimIndent()
+
+        override suspend fun tmdbCollectionDetailJson(collectionId: ULong): String = """
+            {
+              "id": $collectionId,
+              "name": "冰与火之歌系列",
+              "overview": "系列合集",
+              "parts": [
+                {
+                  "media_key": {"config_id": "builtin-tmdb", "site_key": "tmdb", "item_id": "tv:1399"},
+                  "title": "权力的游戏",
+                  "is_folder": false
+                }
+              ]
+            }
+        """.trimIndent()
 
         override fun getHomeRecommendMode(): String = recommendMode
 
@@ -319,6 +569,21 @@ class IrisFeatureStateTest {
         }
 
         override fun ping(): String = "pong"
+
+        var castDevices: List<FfiDlnaDevice> = emptyList()
+        var castFailure: Exception? = null
+        val castCalls = mutableListOf<Triple<String, String, String?>>()
+        val playbackReports = mutableListOf<Triple<String, UInt?, Long>>()
+
+        override suspend fun discoverDlnaRenderers(timeoutMs: ULong): List<FfiDlnaDevice> = castDevices
+        override suspend fun castToDlnaRenderer(location: String, uri: String, metadata: String?) {
+            castCalls += Triple(location, uri, metadata)
+            castFailure?.let { throw it }
+        }
+        override fun reportPlaybackVerified(candidateId: String, startupLatencyMs: UInt?, checkedAtMs: Long) {
+            playbackReports += Triple(candidateId, startupLatencyMs, checkedAtMs)
+        }
+        override fun playbackHealth(candidateId: String): FfiPlaybackHealth? = null
 
         override fun activateConfig(
             id: String,
@@ -379,6 +644,10 @@ class IrisFeatureStateTest {
 
         override fun setSiteEnabled(siteKey: String, enabled: Boolean) = Unit
 
+        override fun setJarSpiderHost(host: FfiJarSpiderHost, cacheDir: String, timeoutMs: ULong) = Unit
+
+        override fun clearJarSpiderHost() = Unit
+
         override fun setSkipIntroOutro(key: FfiMediaKey, skip: FfiSkipIntroOutro) = Unit
 
         override fun shouldSkipOutro(
@@ -425,6 +694,8 @@ class IrisFeatureStateTest {
                     startPositionMs = 0UL,
                     formatHint = "hls",
                     requestGeneration = 1UL,
+                    danmakuUrl = null,
+                    formatHintOverride = null,
                 ),
             )
             else -> FfiResolveOutcome.Unsupported("test")
@@ -456,6 +727,8 @@ class IrisFeatureStateTest {
                         remarks = "HD",
                         year = "2024",
                         isFolder = false,
+                        backdropUrl = null,
+                        synopsis = null,
                     ),
                 ),
             )
@@ -476,10 +749,10 @@ class IrisFeatureStateTest {
             )
 
         override suspend fun siteHome(siteKey: String): FfiSiteHomeData = when (siteKey) {
-            IrisUiState.DOUBAN_CATALOG_SITE_KEY -> FfiSiteHomeData(
+            TMDB_SITE_KEY -> FfiSiteHomeData(
                 categories = listOf(
                     FfiCategoryItem("movie", "电影"),
-                    FfiCategoryItem("tv", "电视剧"),
+                    FfiCategoryItem("tv", "剧集"),
                 ),
                 filters = mapOf(
                     "movie" to listOf(
@@ -489,32 +762,17 @@ class IrisFeatureStateTest {
                             options = listOf(FfiFilterOption("2025", "2025")),
                         ),
                     ),
-                ),
-                recommendations = emptyList(),
-            )
-            "site-dynamic-filter" -> FfiSiteHomeData(
-                categories = listOf(FfiCategoryItem("1", "电影")),
-                filters = mapOf(
-                    "1" to listOf(
+                    "tv" to listOf(
                         FfiFilterGroup(
-                            key = "year",
-                            name = "年份",
-                            options = listOf(FfiFilterOption("2025", "2025")),
+                            key = "sort",
+                            name = "排序",
+                            options = listOf(FfiFilterOption("评分最高", "vote_average.desc")),
                         ),
                     ),
                 ),
                 recommendations = emptyList(),
             )
-            "site-search-only" -> FfiSiteHomeData(
-                categories = emptyList(),
-                filters = emptyMap(),
-                recommendations = emptyList(),
-            )
-            else -> FfiSiteHomeData(
-                categories = listOf(FfiCategoryItem("2", "剧集")),
-                filters = emptyMap(),
-                recommendations = emptyList(),
-            )
+            else -> FfiSiteHomeData(emptyList(), emptyMap(), emptyList())
         }
 
         override suspend fun siteList(
@@ -525,7 +783,155 @@ class IrisFeatureStateTest {
         ): FfiMediaPage {
             lastSiteListKey = siteKey
             lastFiltersJson = filtersJson
-            return FfiMediaPage(page, 1u, emptyList())
+            if (siteKey == TMDB_SITE_KEY && currentTmdbConfig.apiKey.isBlank()) {
+                throw IllegalStateException("$TMDB_KEY_MISSING_PREFIX 请先在设置中配置 TMDB API Key")
+            }
+            return FfiMediaPage(
+                page = page,
+                pageCount = 1u,
+                items = listOf(
+                    FfiMediaCard(
+                        mediaKey = FfiMediaKey(TMDB_CONFIG_ID, TMDB_SITE_KEY, "movie:550"),
+                        title = "搏击俱乐部",
+                        posterUrl = null,
+                        remarks = "8.4",
+                        year = "1999",
+                        isFolder = false,
+                        backdropUrl = null,
+                        synopsis = null,
+                    ),
+                ),
+            )
         }
+
+        override suspend fun benchmarkSourcePackSearch(
+            keyword: String,
+            maxConcurrency: UInt,
+            cancelAfterMs: ULong?,
+        ): FfiSourcePackBenchmarkReport = FfiSourcePackBenchmarkReport(
+            keyword = keyword,
+            totalSites = 0u,
+            completedSites = 0u,
+            succeededSites = 0u,
+            failedSites = 0u,
+            cancelledSites = 0u,
+            totalElapsedMs = 0uL,
+            cancelLatencyMs = null,
+            peakJsMemoryBytes = 0uL,
+            currentJsMemoryBytes = 0uL,
+            timings = emptyList(),
+        )
+
+        override suspend fun checkSourcePackUpdate(): FfiSourcePackStatus = sourcePackStatus()
+
+        override suspend fun cleanupPanTemp(panId: String): FfiPanCleanupResult =
+            FfiPanCleanupResult(0uL, null, null, null)
+
+        override fun deletePanCreds(panId: String) = Unit
+
+        override suspend fun getPanCapabilities(): List<FfiPanCapability> = emptyList()
+
+        override suspend fun installOrUpdateSourcePack(manifestUrl: String): FfiSourcePackStatus =
+            sourcePackStatus()
+
+        override fun listPanAccountSummaries(): List<FfiPanAccountSummary> = emptyList()
+
+        override suspend fun resolveEpisodeRich(
+            siteKey: String,
+            itemId: String,
+            lineKey: String,
+            episode: FfiEpisodeItem,
+        ): FfiSourcePackPlayOutcome = FfiSourcePackPlayOutcome(
+            outcome = resolveEpisode(siteKey, itemId, lineKey, episode),
+            qualityOptions = emptyList(),
+            panNotice = null,
+            pan = null,
+        )
+
+        override suspend fun restoreCachedSourcePack(): FfiSourcePackStatus = sourcePackStatus()
+
+        override fun savePanCredsJson(panId: String, credsJson: String): FfiPanAccountSummary =
+            FfiPanAccountSummary(panId, true, emptyList(), "")
+
+        override suspend fun siteDetailRich(siteKey: String, itemId: String): FfiSourcePackDetailOutcome =
+            FfiSourcePackDetailOutcome(
+                detail = siteDetail(siteKey, itemId),
+                panNotice = null,
+            )
+
+        override fun sourcePackStatus(): FfiSourcePackStatus = FfiSourcePackStatus(
+            installed = false,
+            manifestUrl = "",
+            packId = "",
+            name = "",
+            version = "",
+            sitesVersion = "",
+            enabledSiteCount = 0u,
+            hostApiVersion = 1u,
+            minHostVersion = "0.1.0",
+            hostVersionWarning = null,
+            updatedAtMs = 0L,
+            lastError = null,
+        )
+
+        override fun uninstallSourcePack() = Unit
+
+        override suspend fun verifyPanCreds(panId: String): FfiPanVerifyResult =
+            FfiPanVerifyResult(false, null, null, null, null, null, null, null)
+
+        override fun supportedPanQrIds(): List<String> = emptyList()
+
+        override suspend fun startPanQrLogin(panId: String): FfiPanQrSession =
+            throw UnsupportedOperationException("unused in unit test")
+
+        override suspend fun pollPanQrLogin(sessionId: String): FfiPanQrPollResult =
+            throw UnsupportedOperationException("unused in unit test")
+
+        override fun cancelPanQrLogin(sessionId: String): Boolean = false
+
+        override suspend fun importConfigOrSourcePackUrl(
+            id: String,
+            name: String,
+            sourceUrl: String,
+            nowMs: Long,
+        ): FfiImportUrlOutcome = throw UnsupportedOperationException("unused in unit test")
+
+        override fun getAppUpdateConfig(): FfiAppUpdateConfig =
+            FfiAppUpdateConfig("", emptyList(), "")
+
+        override fun saveAppUpdateConfig(manifestUrl: String, mirrorUrls: List<String>): FfiAppUpdateConfig =
+            FfiAppUpdateConfig(manifestUrl, mirrorUrls, "")
+
+        override fun setIgnoredUpdateVersion(version: String) = Unit
+
+        override suspend fun checkAppUpdate(
+            currentVersion: String,
+            currentVersionCode: ULong,
+            platform: String,
+            arch: String,
+            includeIgnored: Boolean,
+        ): FfiAppUpdateCheckResult = throw UnsupportedOperationException("unused in unit test")
+
+        override suspend fun downloadAppUpdate(
+            version: String,
+            `package`: FfiAppUpdatePackage,
+            cacheDir: String,
+        ): FfiAppUpdateDownloadStatus = throw UnsupportedOperationException("unused in unit test")
+
+        override fun getAppUpdateDownloadStatus(): FfiAppUpdateDownloadStatus = FfiAppUpdateDownloadStatus(
+            state = "idle",
+            version = "",
+            packageType = "",
+            downloadedBytes = 0uL,
+            totalBytes = 0uL,
+            percent = 0u,
+            speedBytesPerSec = 0uL,
+            localPath = null,
+            error = null,
+        )
+
+        override fun cancelAppUpdateDownload(): Boolean = false
+
+        override fun resetAppUpdateDownloadStatus() = Unit
     }
 }

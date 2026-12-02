@@ -35,6 +35,8 @@ pub struct FfiMediaCard {
     pub remarks: Option<String>,
     pub year: Option<String>,
     pub is_folder: bool,
+    pub backdrop_url: Option<String>,
+    pub synopsis: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -63,6 +65,8 @@ pub struct FfiMediaDetail {
     pub director: Option<String>,
     pub description: Option<String>,
     pub lines: Vec<FfiPlayLine>,
+    #[uniffi(default = None)]
+    pub backdrop_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -116,6 +120,8 @@ impl From<MediaCard> for FfiMediaCard {
             remarks: value.remarks,
             year: value.year,
             is_folder: value.is_folder,
+            backdrop_url: value.backdrop_url,
+            synopsis: value.synopsis,
         }
     }
 }
@@ -157,6 +163,7 @@ impl From<MediaDetail> for FfiMediaDetail {
             director: value.director,
             description: value.description,
             lines: value.lines.into_iter().map(Into::into).collect(),
+            backdrop_url: value.backdrop_url,
         }
     }
 }

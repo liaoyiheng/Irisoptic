@@ -5,7 +5,11 @@ param(
 
     [string[]]$Abis = @('arm64-v8a', 'armeabi-v7a', 'x86_64'),
 
-    [int]$Platform = 23
+    [int]$Platform = 23,
+
+    [switch]$DisableJsRuntime,
+
+    [switch]$SkipBindgen
 )
 
 Set-StrictMode -Version Latest
@@ -75,6 +79,8 @@ Write-Host "ANDROID_NDK_HOME : $env:ANDROID_NDK_HOME"
 Write-Host "Profile          : $Profile"
 Write-Host "Platform         : android-$Platform"
 Write-Host "ABIs             : $($Abis -join ', ')"
+Write-Host "JS runtime       : $(-not $DisableJsRuntime)"
+Write-Host "Skip bindgen     : $SkipBindgen"
 Write-Host "jniLibs dir      : $jniLibsDir"
 Write-Host "Kotlin out dir   : $kotlinOutDir"
 
@@ -89,9 +95,12 @@ try {
         '-o', $jniLibsDir,
         'build',
         '-p', 'iris-ffi',
-        '--no-default-features',
-        '--lib'
+        '--no-default-features'
     )
+    if (-not $DisableJsRuntime) {
+        $ndkArgs += @('--features', 'js-runtime')
+    }
+    $ndkArgs += '--lib'
     if ($Profile -eq 'release') {
         $ndkArgs += '--release'
     }
@@ -103,30 +112,29 @@ try {
         throw "cargo ndk build failed with exit code $LASTEXITCODE."
     }
 
-    $bindgenAbi = if ($Abis -contains 'arm64-v8a') { 'arm64-v8a' } else { $Abis[0] }
-    $bindgenLib = Join-Path (Join-Path $jniLibsDir $bindgenAbi) 'libiris_ffi.so'
-    if (-not (Test-Path -LiteralPath $bindgenLib -PathType Leaf)) {
-        throw "Expected native library not found for uniffi-bindgen: $bindgenLib"
-    }
+    if (-not $SkipBindgen) {
+        $bindgenAbi = if ($Abis -contains 'arm64-v8a') { 'arm64-v8a' } else { $Abis[0] }
+        $bindgenLib = Join-Path (Join-Path $jniLibsDir $bindgenAbi) 'libiris_ffi.so'
+        if (-not (Test-Path -LiteralPath $bindgenLib -PathType Leaf)) {
+            throw "Expected native library not found for uniffi-bindgen: $bindgenLib"
+        }
 
-    $bindgenArgs = @(
-        'run',
-        '-p', 'iris-ffi',
-        '--no-default-features',
-        '--features', 'bindgen-cli',
-        '--bin', 'uniffi-bindgen',
-        '--',
-        'generate',
-        '--library', $bindgenLib,
-        '--language', 'kotlin',
-        '--out-dir', $kotlinOutDir
-    )
+        $bindgenArgs = @(
+            'run',
+            '-p', 'iris-uniffi-bindgen',
+            '--',
+            'generate',
+            '--library', $bindgenLib,
+            '--language', 'kotlin',
+            '--out-dir', $kotlinOutDir
+        )
 
-    Write-Host ""
-    Write-Host "==> Running: cargo $($bindgenArgs -join ' ')"
-    & cargo @bindgenArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "uniffi-bindgen generate failed with exit code $LASTEXITCODE."
+        Write-Host ""
+        Write-Host "==> Running: cargo $($bindgenArgs -join ' ')"
+        & cargo @bindgenArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "uniffi-bindgen generate failed with exit code $LASTEXITCODE."
+        }
     }
 
     Write-Host ""
@@ -142,14 +150,18 @@ try {
     }
 
     Write-Host ""
-    Write-Host "==> Generated Kotlin bindings:"
-    $ktFiles = @(Get-ChildItem -LiteralPath $kotlinOutDir -Filter '*.kt' -Recurse -File | Sort-Object FullName)
-    if ($ktFiles.Count -eq 0) {
-        throw "No .kt files were generated under $kotlinOutDir"
-    }
-    foreach ($kt in $ktFiles) {
-        $sizeKb = [math]::Round($kt.Length / 1KB, 2)
-        Write-Host ("  {0} ({1:N0} bytes / {2:N2} KB)" -f $kt.FullName, $kt.Length, $sizeKb)
+    if ($SkipBindgen) {
+        Write-Host "==> Kotlin bindings generation skipped (-SkipBindgen)."
+    } else {
+        Write-Host "==> Generated Kotlin bindings:"
+        $ktFiles = @(Get-ChildItem -LiteralPath $kotlinOutDir -Filter '*.kt' -Recurse -File | Sort-Object FullName)
+        if ($ktFiles.Count -eq 0) {
+            throw "No .kt files were generated under $kotlinOutDir"
+        }
+        foreach ($kt in $ktFiles) {
+            $sizeKb = [math]::Round($kt.Length / 1KB, 2)
+            Write-Host ("  {0} ({1:N0} bytes / {2:N2} KB)" -f $kt.FullName, $kt.Length, $sizeKb)
+        }
     }
 } finally {
     Pop-Location

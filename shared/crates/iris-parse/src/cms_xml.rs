@@ -115,6 +115,7 @@ pub fn parse_cms_xml_detail(
         director: video.director,
         description: video.des,
         lines,
+        backdrop_url: None,
     })
 }
 
@@ -130,6 +131,8 @@ fn video_to_card(config_id: &str, site_key: &str, v: XmlVideo) -> MediaCard {
         remarks: v.note,
         year: v.year,
         is_folder: false,
+        backdrop_url: None,
+        synopsis: None,
     }
 }
 

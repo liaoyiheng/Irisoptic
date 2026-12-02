@@ -1,25 +1,60 @@
+mod cast_abi;
 mod desktop_abi;
+mod desktop_extra_abi;
 mod secure_store;
 mod smtc;
+mod source_pack_abi;
 mod store_abi;
+mod update_abi;
 mod vod_abi;
 
+pub use cast_abi::{
+    iris_desktop_cast_to_dlna_renderer, iris_desktop_discover_dlna_renderers,
+    iris_desktop_playback_health, iris_desktop_report_playback_verified,
+};
 pub use desktop_abi::{
-    iris_desktop_clear_search_history, iris_desktop_douban_recommendations,
-    iris_desktop_free_string, iris_desktop_get_home_recommend_mode,
-    iris_desktop_list_search_history, iris_desktop_search_active_sites_stream,
-    iris_desktop_set_home_recommend_mode,
+    iris_desktop_clear_search_history, iris_desktop_fetch_danmaku, iris_desktop_free_string,
+    iris_desktop_get_home_recommend_mode, iris_desktop_get_tmdb_config,
+    iris_desktop_list_search_history, iris_desktop_probe_play_lines,
+    iris_desktop_search_active_sites_stream, iris_desktop_set_home_recommend_mode,
+    iris_desktop_set_tmdb_config, iris_desktop_strip_m3u8_ads, iris_desktop_test_tmdb_connection,
+    iris_desktop_tmdb_collection_detail, iris_desktop_tmdb_detail, iris_desktop_tmdb_home_feed,
+    iris_desktop_tmdb_season_detail,
+};
+pub use desktop_extra_abi::{
+    iris_desktop_benchmark_sites, iris_desktop_delete_credential,
+    iris_desktop_delete_watch_history, iris_desktop_get_active_config_meta,
+    iris_desktop_get_credential, iris_desktop_get_setting, iris_desktop_get_skip_intro_outro,
+    iris_desktop_list_configs, iris_desktop_parse_live_playlist, iris_desktop_parse_xmltv_guide,
+    iris_desktop_restore_backup_json, iris_desktop_save_credential,
+    iris_desktop_set_active_config, iris_desktop_set_setting, iris_desktop_set_skip_intro_outro,
 };
 
 pub use smtc::{
     iris_bridge_smtc_init, iris_bridge_smtc_poll_action, iris_bridge_smtc_set_playback,
     iris_bridge_smtc_update_metadata,
 };
+pub use source_pack_abi::{
+    iris_desktop_benchmark_source_pack_search, iris_desktop_cancel_pan_qr_login,
+    iris_desktop_check_source_pack_update, iris_desktop_cleanup_pan_temp,
+    iris_desktop_delete_pan_creds, iris_desktop_get_pan_capabilities,
+    iris_desktop_get_source_pack_status, iris_desktop_install_or_update_source_pack,
+    iris_desktop_list_pan_accounts, iris_desktop_poll_pan_qr_login,
+    iris_desktop_restore_cached_source_pack, iris_desktop_save_pan_creds,
+    iris_desktop_start_pan_qr_login, iris_desktop_supported_pan_qr_ids,
+    iris_desktop_uninstall_source_pack, iris_desktop_verify_pan_creds,
+};
 pub use store_abi::{
     iris_bridge_export_backup_json, iris_bridge_list_favorites_json,
     iris_bridge_list_watch_history_json, iris_bridge_remove_favorite_json,
     iris_bridge_save_watch_history_json, iris_bridge_start_lan_server_json,
-    iris_bridge_upsert_favorite_json,
+    iris_bridge_upsert_favorite_json, iris_desktop_clear_watch_history,
+};
+pub use update_abi::{
+    iris_desktop_cancel_app_update_download, iris_desktop_check_app_update,
+    iris_desktop_download_app_update, iris_desktop_get_app_update_config,
+    iris_desktop_get_app_update_download_status, iris_desktop_reset_app_update_download_status,
+    iris_desktop_save_app_update_config, iris_desktop_set_ignored_update_version,
 };
 pub use vod_abi::{
     iris_bridge_import_config_url_json, iris_bridge_resolve_episode_json,
@@ -128,7 +163,7 @@ pub extern "C" fn iris_bridge_create(db_path_utf8: *const c_char) -> *mut Bridge
             Err(_) => return std::ptr::null_mut(),
         };
 
-        let plugin_cfg = store_abi::detect_plugin_hosts();
+        let mut plugin_cfg = store_abi::detect_plugin_hosts();
         let jar_supported = plugin_cfg.jar_host_cmd.is_some();
         let platform: Arc<dyn PlatformInfo> = Arc::new(DesktopPlatformInfo {
             jar_spider_supported: jar_supported,
@@ -145,10 +180,18 @@ pub extern "C" fn iris_bridge_create(db_path_utf8: *const c_char) -> *mut Bridge
 
         let secure_store = secure_store::select_secure_store(&db_path);
 
+        if !db_path.is_empty() {
+            if let Some(parent) = std::path::Path::new(&db_path).parent() {
+                let plugin_cache_dir = parent.join("plugins");
+                let _ = std::fs::create_dir_all(&plugin_cache_dir);
+                plugin_cfg.cache_dir = Some(plugin_cache_dir);
+            }
+        }
+
         let core = if db_path.is_empty() {
             IrisCore::new(platform, secure_store)
         } else {
-            match IrisCore::open(db_path, platform, secure_store) {
+            match IrisCore::open(db_path.clone(), platform, secure_store) {
                 Ok(c) => c,
                 Err(_) => return std::ptr::null_mut(),
             }
@@ -232,15 +275,35 @@ pub extern "C" fn iris_bridge_import_and_activate_json(
             Err(err) => return json_error(err.to_string()),
         };
 
+        let effective_id = vod_abi::derive_config_id(&config_id, &source_url);
+        let site_count = candidate.sites.len();
+        let lives = candidate.lives.clone();
+        let parsers = candidate.parses.clone();
+
         if let Err(err) = bridge
             .core
-            .activate_config(config_id, name, candidate, now_millis())
+            .activate_config(effective_id.clone(), name, candidate, now_millis())
         {
             return json_error(err.to_string());
         }
 
+        if let Err(err) =
+            vod_abi::persist_config_meta(&bridge.core, &effective_id, site_count, &lives, &parsers)
+        {
+            return json_error(err);
+        }
+
         match bridge.core.active_sites() {
-            Ok(sites) => into_c_string(json!({ "ok": true, "sites": sites }).to_string()),
+            Ok(sites) => into_c_string(
+                json!({
+                    "ok": true,
+                    "config_id": effective_id,
+                    "sites": sites,
+                    "lives": lives,
+                    "parsers": parsers,
+                })
+                .to_string(),
+            ),
             Err(err) => json_error(err.to_string()),
         }
     })

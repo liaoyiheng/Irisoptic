@@ -661,6 +661,9 @@ internal open class UniffiForeignFutureStructVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceFfiJarSpiderHostMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceFfiPlatformInfoMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -675,6 +678,22 @@ internal interface UniffiCallbackInterfaceFfiSecureStoreMethod1 : com.sun.jna.Ca
 }
 internal interface UniffiCallbackInterfaceFfiSecureStoreMethod2 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("execute", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceFfiJarSpiderHost(
+    @JvmField internal var `execute`: UniffiCallbackInterfaceFfiJarSpiderHostMethod0? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `execute`: UniffiCallbackInterfaceFfiJarSpiderHostMethod0? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceFfiJarSpiderHost(`execute`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceFfiJarSpiderHost) {
+        `execute` = other.`execute`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
 }
 @Structure.FieldOrder("platformName", "supportsJarSpider", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceFfiPlatformInfo(
@@ -872,6 +891,86 @@ internal open class UniffiVTableCallbackInterfaceFfiSecureStore(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -891,7 +990,23 @@ internal interface IntegrityCheckingUniffiLib : Library {
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_active_sites(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_benchmark_source_pack_search(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_cancel_app_update_download(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_cancel_pan_qr_login(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_cast_to_dlna_renderer(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_check_app_update(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_check_source_pack_update(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_classify_source_hint(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_cleanup_pan_temp(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_clear_jar_spider_host(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_clear_search_history(
 ): Short
@@ -903,25 +1018,43 @@ fun uniffi_iris_ffi_checksum_method_ffiiriscore_core_version(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_decide_playback_recovery(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_delete_pan_creds(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_demo_resolve_play(
 ): Short
-fun uniffi_iris_ffi_checksum_method_ffiiriscore_douban_recommendations(
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_discover_dlna_renderers(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_download_app_update(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_export_local_backup_json(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_fetch_danmaku_by_title(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_get_app_update_config(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_get_app_update_download_status(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_get_home_recommend_mode(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_get_pan_capabilities(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_get_setting(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_get_skip_intro_outro(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_get_tmdb_config(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_import_config_or_source_pack_url(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_install_or_update_source_pack(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_is_favorite(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_list_configs(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_list_favorites(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_list_pan_account_summaries(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_list_search_history(
 ): Short
@@ -935,6 +1068,10 @@ fun uniffi_iris_ffi_checksum_method_ffiiriscore_parse_xmltv_guide(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_ping(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_playback_health(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_poll_pan_qr_login(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_preview_config_text(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_preview_config_url(
@@ -943,9 +1080,21 @@ fun uniffi_iris_ffi_checksum_method_ffiiriscore_probe_play_lines(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_remove_favorite(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_report_playback_verified(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_reset_app_update_download_status(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_resolve_episode(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_resolve_episode_rich(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_restore_cached_source_pack(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_restore_local_backup_json(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_save_app_update_config(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_save_pan_creds_json(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_save_watch_history(
 ): Short
@@ -953,27 +1102,57 @@ fun uniffi_iris_ffi_checksum_method_ffiiriscore_search_site(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_set_home_recommend_mode(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_set_ignored_update_version(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_set_jar_spider_host(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_set_setting(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_set_site_enabled(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_set_skip_intro_outro(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_set_tmdb_config(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_should_skip_outro(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_site_detail(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_site_detail_rich(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_site_home(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_site_list(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_source_pack_status(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_start_pan_qr_login(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_supported_pan_qr_ids(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_switch_active_config(
 ): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_test_tmdb_connection(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_tmdb_collection_detail_json(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_tmdb_detail_json(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_tmdb_home_feed_json(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_tmdb_season_detail_json(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_uninstall_source_pack(
+): Short
 fun uniffi_iris_ffi_checksum_method_ffiiriscore_upsert_favorite(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffiiriscore_verify_pan_creds(
 ): Short
 fun uniffi_iris_ffi_checksum_constructor_ffiiriscore_new(
 ): Short
 fun uniffi_iris_ffi_checksum_constructor_ffiiriscore_open(
+): Short
+fun uniffi_iris_ffi_checksum_method_ffijarspiderhost_execute(
 ): Short
 fun uniffi_iris_ffi_checksum_method_ffiplatforminfo_platform_name(
 ): Short
@@ -1023,6 +1202,7 @@ internal interface UniffiLib : Library {
             val lib = loadIndirect<UniffiLib>(componentName)
             // No need to check the contract version and checksums, since 
             // we already did that with `IntegrityCheckingUniffiLib` above.
+            uniffiCallbackInterfaceFfiJarSpiderHost.register(lib)
             uniffiCallbackInterfaceFfiPlatformInfo.register(lib)
             uniffiCallbackInterfaceFfiSecureStore.register(lib)
             // Loading of library with integrity check done.
@@ -1048,8 +1228,24 @@ fun uniffi_iris_ffi_fn_method_ffiiriscore_activate_config(`ptr`: Pointer,`id`: R
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_active_sites(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_benchmark_source_pack_search(`ptr`: Pointer,`keyword`: RustBuffer.ByValue,`maxConcurrency`: Int,`cancelAfterMs`: RustBuffer.ByValue,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_cancel_app_update_download(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_iris_ffi_fn_method_ffiiriscore_cancel_pan_qr_login(`ptr`: Pointer,`sessionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_iris_ffi_fn_method_ffiiriscore_cast_to_dlna_renderer(`ptr`: Pointer,`location`: RustBuffer.ByValue,`uri`: RustBuffer.ByValue,`metadata`: RustBuffer.ByValue,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_check_app_update(`ptr`: Pointer,`currentVersion`: RustBuffer.ByValue,`currentVersionCode`: Long,`platform`: RustBuffer.ByValue,`arch`: RustBuffer.ByValue,`includeIgnored`: Byte,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_check_source_pack_update(`ptr`: Pointer,
+): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_classify_source_hint(`ptr`: Pointer,`rawType`: Int,`api`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_cleanup_pan_temp(`ptr`: Pointer,`panId`: RustBuffer.ByValue,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_clear_jar_spider_host(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_clear_search_history(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_clear_watch_history(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1060,25 +1256,43 @@ fun uniffi_iris_ffi_fn_method_ffiiriscore_core_version(`ptr`: Pointer,uniffi_out
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_decide_playback_recovery(`ptr`: Pointer,`lines`: RustBuffer.ByValue,`currentLineKey`: RustBuffer.ByValue,`currentEpisodeName`: RustBuffer.ByValue,`triedLineKeys`: RustBuffer.ByValue,`errorKind`: RustBuffer.ByValue,`autoSwitchEnabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_delete_pan_creds(`ptr`: Pointer,`panId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_demo_resolve_play(`ptr`: Pointer,`mediaKey`: RustBuffer.ByValue,`episodeKey`: RustBuffer.ByValue,`lineKey`: RustBuffer.ByValue,`testUrl`: RustBuffer.ByValue,
 ): Long
-fun uniffi_iris_ffi_fn_method_ffiiriscore_douban_recommendations(`ptr`: Pointer,`category`: RustBuffer.ByValue,`page`: Int,
+fun uniffi_iris_ffi_fn_method_ffiiriscore_discover_dlna_renderers(`ptr`: Pointer,`timeoutMs`: Long,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_download_app_update(`ptr`: Pointer,`version`: RustBuffer.ByValue,`package`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,
 ): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_export_local_backup_json(`ptr`: Pointer,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_fetch_danmaku_by_title(`ptr`: Pointer,`title`: RustBuffer.ByValue,`episodeName`: RustBuffer.ByValue,`year`: RustBuffer.ByValue,`directUrl`: RustBuffer.ByValue,
 ): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_get_app_update_config(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_get_app_update_download_status(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_get_home_recommend_mode(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_get_pan_capabilities(`ptr`: Pointer,
+): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_get_setting(`ptr`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_get_skip_intro_outro(`ptr`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_get_tmdb_config(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_import_config_or_source_pack_url(`ptr`: Pointer,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`sourceUrl`: RustBuffer.ByValue,`nowMs`: Long,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_install_or_update_source_pack(`ptr`: Pointer,`manifestUrl`: RustBuffer.ByValue,
+): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_is_favorite(`ptr`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_iris_ffi_fn_method_ffiiriscore_list_configs(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_list_favorites(`ptr`: Pointer,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_list_pan_account_summaries(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_list_search_history(`ptr`: Pointer,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1092,6 +1306,10 @@ fun uniffi_iris_ffi_fn_method_ffiiriscore_parse_xmltv_guide(`ptr`: Pointer,`rawX
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_ping(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_playback_health(`ptr`: Pointer,`candidateId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_poll_pan_qr_login(`ptr`: Pointer,`sessionId`: RustBuffer.ByValue,
+): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_preview_config_text(`ptr`: Pointer,`sourceUrl`: RustBuffer.ByValue,`rawText`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_preview_config_url(`ptr`: Pointer,`sourceUrl`: RustBuffer.ByValue,
@@ -1100,9 +1318,21 @@ fun uniffi_iris_ffi_fn_method_ffiiriscore_probe_play_lines(`ptr`: Pointer,`lines
 ): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_remove_favorite(`ptr`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_iris_ffi_fn_method_ffiiriscore_report_playback_verified(`ptr`: Pointer,`candidateId`: RustBuffer.ByValue,`startupLatencyMs`: RustBuffer.ByValue,`checkedAtMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_iris_ffi_fn_method_ffiiriscore_reset_app_update_download_status(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_resolve_episode(`ptr`: Pointer,`siteKey`: RustBuffer.ByValue,`itemId`: RustBuffer.ByValue,`lineKey`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,
 ): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_resolve_episode_rich(`ptr`: Pointer,`siteKey`: RustBuffer.ByValue,`itemId`: RustBuffer.ByValue,`lineKey`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_restore_cached_source_pack(`ptr`: Pointer,
+): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_restore_local_backup_json(`ptr`: Pointer,`json`: RustBuffer.ByValue,`overwriteExisting`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_save_app_update_config(`ptr`: Pointer,`manifestUrl`: RustBuffer.ByValue,`mirrorUrls`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_save_pan_creds_json(`ptr`: Pointer,`panId`: RustBuffer.ByValue,`credsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_save_watch_history(`ptr`: Pointer,`record`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1110,23 +1340,53 @@ fun uniffi_iris_ffi_fn_method_ffiiriscore_search_site(`ptr`: Pointer,`siteKey`: 
 ): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_set_home_recommend_mode(`ptr`: Pointer,`mode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_iris_ffi_fn_method_ffiiriscore_set_ignored_update_version(`ptr`: Pointer,`version`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_iris_ffi_fn_method_ffiiriscore_set_jar_spider_host(`ptr`: Pointer,`host`: Long,`cacheDir`: RustBuffer.ByValue,`timeoutMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_set_setting(`ptr`: Pointer,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_set_site_enabled(`ptr`: Pointer,`siteKey`: RustBuffer.ByValue,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_set_skip_intro_outro(`ptr`: Pointer,`key`: RustBuffer.ByValue,`skip`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_iris_ffi_fn_method_ffiiriscore_set_tmdb_config(`ptr`: Pointer,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_should_skip_outro(`ptr`: Pointer,`positionMs`: Long,`durationMs`: RustBuffer.ByValue,`skip`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_iris_ffi_fn_method_ffiiriscore_site_detail(`ptr`: Pointer,`siteKey`: RustBuffer.ByValue,`itemId`: RustBuffer.ByValue,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_site_detail_rich(`ptr`: Pointer,`siteKey`: RustBuffer.ByValue,`itemId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_site_home(`ptr`: Pointer,`siteKey`: RustBuffer.ByValue,
 ): Long
 fun uniffi_iris_ffi_fn_method_ffiiriscore_site_list(`ptr`: Pointer,`siteKey`: RustBuffer.ByValue,`categoryId`: RustBuffer.ByValue,`filtersJson`: RustBuffer.ByValue,`page`: Int,
 ): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_source_pack_status(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_iris_ffi_fn_method_ffiiriscore_start_pan_qr_login(`ptr`: Pointer,`panId`: RustBuffer.ByValue,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_supported_pan_qr_ids(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_iris_ffi_fn_method_ffiiriscore_switch_active_config(`ptr`: Pointer,`configId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_iris_ffi_fn_method_ffiiriscore_test_tmdb_connection(`ptr`: Pointer,`config`: RustBuffer.ByValue,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_tmdb_collection_detail_json(`ptr`: Pointer,`collectionId`: Long,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_tmdb_detail_json(`ptr`: Pointer,`mediaType`: RustBuffer.ByValue,`tmdbId`: Long,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_tmdb_home_feed_json(`ptr`: Pointer,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_tmdb_season_detail_json(`ptr`: Pointer,`seriesId`: Long,`seasonNumber`: Int,
+): Long
+fun uniffi_iris_ffi_fn_method_ffiiriscore_uninstall_source_pack(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_iris_ffi_fn_method_ffiiriscore_upsert_favorite(`ptr`: Pointer,`fav`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_iris_ffi_fn_method_ffiiriscore_verify_pan_creds(`ptr`: Pointer,`panId`: RustBuffer.ByValue,
+): Long
+fun uniffi_iris_ffi_fn_init_callback_vtable_ffijarspiderhost(`vtable`: UniffiVTableCallbackInterfaceFfiJarSpiderHost,
 ): Unit
 fun uniffi_iris_ffi_fn_init_callback_vtable_ffiplatforminfo(`vtable`: UniffiVTableCallbackInterfaceFfiPlatformInfo,
 ): Unit
@@ -1264,7 +1524,31 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_active_sites() != 18733.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_benchmark_source_pack_search() != 59450.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_cancel_app_update_download() != 32519.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_cancel_pan_qr_login() != 11574.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_cast_to_dlna_renderer() != 6066.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_check_app_update() != 21041.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_check_source_pack_update() != 13147.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_classify_source_hint() != 11298.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_cleanup_pan_temp() != 11228.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_clear_jar_spider_host() != 23715.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_clear_search_history() != 50726.toShort()) {
@@ -1282,10 +1566,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_decide_playback_recovery() != 16060.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_delete_pan_creds() != 39221.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_demo_resolve_play() != 60360.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_douban_recommendations() != 45473.toShort()) {
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_discover_dlna_renderers() != 22509.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_download_app_update() != 49872.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_export_local_backup_json() != 21542.toShort()) {
@@ -1294,13 +1584,31 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_fetch_danmaku_by_title() != 31659.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_get_app_update_config() != 30223.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_get_app_update_download_status() != 32995.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_get_home_recommend_mode() != 39591.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_get_pan_capabilities() != 13746.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_get_setting() != 968.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_get_skip_intro_outro() != 3894.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_get_tmdb_config() != 65000.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_import_config_or_source_pack_url() != 46941.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_install_or_update_source_pack() != 32757.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_is_favorite() != 15408.toShort()) {
@@ -1310,6 +1618,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_list_favorites() != 47203.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_list_pan_account_summaries() != 9408.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_list_search_history() != 20349.toShort()) {
@@ -1330,6 +1641,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_ping() != 34166.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_playback_health() != 43534.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_poll_pan_qr_login() != 20740.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_preview_config_text() != 31997.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1342,10 +1659,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_remove_favorite() != 27790.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_report_playback_verified() != 27884.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_reset_app_update_download_status() != 24050.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_resolve_episode() != 38976.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_resolve_episode_rich() != 53599.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_restore_cached_source_pack() != 20114.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_restore_local_backup_json() != 30764.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_save_app_update_config() != 15515.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_save_pan_creds_json() != 3392.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_save_watch_history() != 15550.toShort()) {
@@ -1357,6 +1692,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_set_home_recommend_mode() != 51673.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_set_ignored_update_version() != 28080.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_set_jar_spider_host() != 63022.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_set_setting() != 50386.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1366,10 +1707,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_set_skip_intro_outro() != 7501.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_set_tmdb_config() != 58479.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_should_skip_outro() != 28130.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_site_detail() != 44195.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_site_detail_rich() != 4079.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_site_home() != 60854.toShort()) {
@@ -1378,16 +1725,49 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_site_list() != 63477.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_source_pack_status() != 56922.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_start_pan_qr_login() != 9701.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_supported_pan_qr_ids() != 3600.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_switch_active_config() != 55516.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_test_tmdb_connection() != 37269.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_tmdb_collection_detail_json() != 16074.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_tmdb_detail_json() != 60864.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_tmdb_home_feed_json() != 3076.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_tmdb_season_detail_json() != 53494.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_uninstall_source_pack() != 32582.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_upsert_favorite() != 11278.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffiiriscore_verify_pan_creds() != 19707.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_constructor_ffiiriscore_new() != 26229.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_constructor_ffiiriscore_open() != 17245.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iris_ffi_checksum_method_ffijarspiderhost_execute() != 24437.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iris_ffi_checksum_method_ffiplatforminfo_platform_name() != 9749.toShort()) {
@@ -1617,6 +1997,29 @@ private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUByte: FfiConverter<UByte, Byte> {
+    override fun lift(value: Byte): UByte {
+        return value.toUByte()
+    }
+
+    override fun read(buf: ByteBuffer): UByte {
+        return lift(buf.get())
+    }
+
+    override fun lower(value: UByte): Byte {
+        return value.toByte()
+    }
+
+    override fun allocationSize(value: UByte) = 1UL
+
+    override fun write(value: UByte, buf: ByteBuffer) {
+        buf.put(value.toByte())
+    }
 }
 
 /**
@@ -1919,7 +2322,23 @@ public interface FfiIrisCoreInterface {
     
     fun `activeSites`(): List<FfiSiteDescriptor>
     
+    suspend fun `benchmarkSourcePackSearch`(`keyword`: kotlin.String, `maxConcurrency`: kotlin.UInt, `cancelAfterMs`: kotlin.ULong?): FfiSourcePackBenchmarkReport
+    
+    fun `cancelAppUpdateDownload`(): kotlin.Boolean
+    
+    fun `cancelPanQrLogin`(`sessionId`: kotlin.String): kotlin.Boolean
+    
+    suspend fun `castToDlnaRenderer`(`location`: kotlin.String, `uri`: kotlin.String, `metadata`: kotlin.String?)
+    
+    suspend fun `checkAppUpdate`(`currentVersion`: kotlin.String, `currentVersionCode`: kotlin.ULong, `platform`: kotlin.String, `arch`: kotlin.String, `includeIgnored`: kotlin.Boolean): FfiAppUpdateCheckResult
+    
+    suspend fun `checkSourcePackUpdate`(): FfiSourcePackStatus
+    
     fun `classifySourceHint`(`rawType`: kotlin.Int, `api`: kotlin.String): FfiSourceProtocol
+    
+    suspend fun `cleanupPanTemp`(`panId`: kotlin.String): FfiPanCleanupResult
+    
+    fun `clearJarSpiderHost`()
     
     fun `clearSearchHistory`()
     
@@ -1931,25 +2350,43 @@ public interface FfiIrisCoreInterface {
     
     fun `decidePlaybackRecovery`(`lines`: List<FfiPlayLine>, `currentLineKey`: kotlin.String, `currentEpisodeName`: kotlin.String, `triedLineKeys`: List<kotlin.String>, `errorKind`: FfiPlayerErrorKind, `autoSwitchEnabled`: kotlin.Boolean): FfiPlaybackRecoveryAction
     
+    fun `deletePanCreds`(`panId`: kotlin.String)
+    
     suspend fun `demoResolvePlay`(`mediaKey`: FfiMediaKey, `episodeKey`: kotlin.String, `lineKey`: kotlin.String, `testUrl`: kotlin.String): FfiPlayRequest
     
-    suspend fun `doubanRecommendations`(`category`: kotlin.String, `page`: kotlin.UInt): FfiMediaPage
+    suspend fun `discoverDlnaRenderers`(`timeoutMs`: kotlin.ULong): List<FfiDlnaDevice>
+    
+    suspend fun `downloadAppUpdate`(`version`: kotlin.String, `package`: FfiAppUpdatePackage, `cacheDir`: kotlin.String): FfiAppUpdateDownloadStatus
     
     fun `exportLocalBackupJson`(`nowMs`: kotlin.Long): kotlin.String
     
     suspend fun `fetchDanmakuByTitle`(`title`: kotlin.String, `episodeName`: kotlin.String, `year`: kotlin.String?, `directUrl`: kotlin.String?): List<FfiDanmakuItem>
     
+    fun `getAppUpdateConfig`(): FfiAppUpdateConfig
+    
+    fun `getAppUpdateDownloadStatus`(): FfiAppUpdateDownloadStatus
+    
     fun `getHomeRecommendMode`(): kotlin.String
+    
+    suspend fun `getPanCapabilities`(): List<FfiPanCapability>
     
     fun `getSetting`(`key`: kotlin.String): kotlin.String?
     
     fun `getSkipIntroOutro`(`key`: FfiMediaKey): FfiSkipIntroOutro?
+    
+    fun `getTmdbConfig`(): FfiTmdbConfig
+    
+    suspend fun `importConfigOrSourcePackUrl`(`id`: kotlin.String, `name`: kotlin.String, `sourceUrl`: kotlin.String, `nowMs`: kotlin.Long): FfiImportUrlOutcome
+    
+    suspend fun `installOrUpdateSourcePack`(`manifestUrl`: kotlin.String): FfiSourcePackStatus
     
     fun `isFavorite`(`key`: FfiMediaKey): kotlin.Boolean
     
     fun `listConfigs`(): List<FfiConfigRecord>
     
     fun `listFavorites`(`limit`: kotlin.UInt): List<FfiFavoriteRecord>
+    
+    fun `listPanAccountSummaries`(): List<FfiPanAccountSummary>
     
     fun `listSearchHistory`(`limit`: kotlin.UInt): List<kotlin.String>
     
@@ -1963,6 +2400,10 @@ public interface FfiIrisCoreInterface {
     
     fun `ping`(): kotlin.String
     
+    fun `playbackHealth`(`candidateId`: kotlin.String): FfiPlaybackHealth?
+    
+    suspend fun `pollPanQrLogin`(`sessionId`: kotlin.String): FfiPanQrPollResult
+    
     fun `previewConfigText`(`sourceUrl`: kotlin.String, `rawText`: kotlin.String): FfiConfigCandidate
     
     suspend fun `previewConfigUrl`(`sourceUrl`: kotlin.String): FfiConfigCandidate
@@ -1971,9 +2412,21 @@ public interface FfiIrisCoreInterface {
     
     fun `removeFavorite`(`key`: FfiMediaKey)
     
+    fun `reportPlaybackVerified`(`candidateId`: kotlin.String, `startupLatencyMs`: kotlin.UInt?, `checkedAtMs`: kotlin.Long)
+    
+    fun `resetAppUpdateDownloadStatus`()
+    
     suspend fun `resolveEpisode`(`siteKey`: kotlin.String, `itemId`: kotlin.String, `lineKey`: kotlin.String, `episode`: FfiEpisodeItem): FfiResolveOutcome
     
+    suspend fun `resolveEpisodeRich`(`siteKey`: kotlin.String, `itemId`: kotlin.String, `lineKey`: kotlin.String, `episode`: FfiEpisodeItem): FfiSourcePackPlayOutcome
+    
+    suspend fun `restoreCachedSourcePack`(): FfiSourcePackStatus
+    
     fun `restoreLocalBackupJson`(`json`: kotlin.String, `overwriteExisting`: kotlin.Boolean): FfiRestoreSummary
+    
+    fun `saveAppUpdateConfig`(`manifestUrl`: kotlin.String, `mirrorUrls`: List<kotlin.String>): FfiAppUpdateConfig
+    
+    fun `savePanCredsJson`(`panId`: kotlin.String, `credsJson`: kotlin.String): FfiPanAccountSummary
     
     fun `saveWatchHistory`(`record`: FfiWatchHistoryRecord)
     
@@ -1981,23 +2434,51 @@ public interface FfiIrisCoreInterface {
     
     fun `setHomeRecommendMode`(`mode`: kotlin.String)
     
+    fun `setIgnoredUpdateVersion`(`version`: kotlin.String)
+    
+    fun `setJarSpiderHost`(`host`: FfiJarSpiderHost, `cacheDir`: kotlin.String, `timeoutMs`: kotlin.ULong)
+    
     fun `setSetting`(`key`: kotlin.String, `value`: kotlin.String)
     
     fun `setSiteEnabled`(`siteKey`: kotlin.String, `enabled`: kotlin.Boolean)
     
     fun `setSkipIntroOutro`(`key`: FfiMediaKey, `skip`: FfiSkipIntroOutro)
     
+    fun `setTmdbConfig`(`config`: FfiTmdbConfig)
+    
     fun `shouldSkipOutro`(`positionMs`: kotlin.ULong, `durationMs`: kotlin.ULong?, `skip`: FfiSkipIntroOutro?): kotlin.Boolean
     
     suspend fun `siteDetail`(`siteKey`: kotlin.String, `itemId`: kotlin.String): FfiMediaDetail
+    
+    suspend fun `siteDetailRich`(`siteKey`: kotlin.String, `itemId`: kotlin.String): FfiSourcePackDetailOutcome
     
     suspend fun `siteHome`(`siteKey`: kotlin.String): FfiSiteHomeData
     
     suspend fun `siteList`(`siteKey`: kotlin.String, `categoryId`: kotlin.String, `filtersJson`: kotlin.String, `page`: kotlin.UInt): FfiMediaPage
     
+    fun `sourcePackStatus`(): FfiSourcePackStatus
+    
+    suspend fun `startPanQrLogin`(`panId`: kotlin.String): FfiPanQrSession
+    
+    fun `supportedPanQrIds`(): List<kotlin.String>
+    
     fun `switchActiveConfig`(`configId`: kotlin.String)
     
+    suspend fun `testTmdbConnection`(`config`: FfiTmdbConfig?): FfiTmdbTestResult
+    
+    suspend fun `tmdbCollectionDetailJson`(`collectionId`: kotlin.ULong): kotlin.String
+    
+    suspend fun `tmdbDetailJson`(`mediaType`: kotlin.String, `tmdbId`: kotlin.ULong): kotlin.String
+    
+    suspend fun `tmdbHomeFeedJson`(): kotlin.String
+    
+    suspend fun `tmdbSeasonDetailJson`(`seriesId`: kotlin.ULong, `seasonNumber`: kotlin.UInt): kotlin.String
+    
+    fun `uninstallSourcePack`()
+    
     fun `upsertFavorite`(`fav`: FfiFavoriteRecord)
+    
+    suspend fun `verifyPanCreds`(`panId`: kotlin.String): FfiPanVerifyResult
     
     companion object
 }
@@ -2117,6 +2598,115 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     }
     
 
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `benchmarkSourcePackSearch`(`keyword`: kotlin.String, `maxConcurrency`: kotlin.UInt, `cancelAfterMs`: kotlin.ULong?) : FfiSourcePackBenchmarkReport {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_benchmark_source_pack_search(
+                thisPtr,
+                FfiConverterString.lower(`keyword`),FfiConverterUInt.lower(`maxConcurrency`),FfiConverterOptionalULong.lower(`cancelAfterMs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiSourcePackBenchmarkReport.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    override fun `cancelAppUpdateDownload`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_cancel_app_update_download(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `cancelPanQrLogin`(`sessionId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_cancel_pan_qr_login(
+        it, FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `castToDlnaRenderer`(`location`: kotlin.String, `uri`: kotlin.String, `metadata`: kotlin.String?) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_cast_to_dlna_renderer(
+                thisPtr,
+                FfiConverterString.lower(`location`),FfiConverterString.lower(`uri`),FfiConverterOptionalString.lower(`metadata`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `checkAppUpdate`(`currentVersion`: kotlin.String, `currentVersionCode`: kotlin.ULong, `platform`: kotlin.String, `arch`: kotlin.String, `includeIgnored`: kotlin.Boolean) : FfiAppUpdateCheckResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_check_app_update(
+                thisPtr,
+                FfiConverterString.lower(`currentVersion`),FfiConverterULong.lower(`currentVersionCode`),FfiConverterString.lower(`platform`),FfiConverterString.lower(`arch`),FfiConverterBoolean.lower(`includeIgnored`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiAppUpdateCheckResult.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `checkSourcePackUpdate`() : FfiSourcePackStatus {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_check_source_pack_update(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiSourcePackStatus.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
     override fun `classifySourceHint`(`rawType`: kotlin.Int, `api`: kotlin.String): FfiSourceProtocol {
             return FfiConverterTypeFfiSourceProtocol.lift(
     callWithPointer {
@@ -2127,6 +2717,38 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     }
     )
     }
+    
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `cleanupPanTemp`(`panId`: kotlin.String) : FfiPanCleanupResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_cleanup_pan_temp(
+                thisPtr,
+                FfiConverterString.lower(`panId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiPanCleanupResult.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    override fun `clearJarSpiderHost`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_clear_jar_spider_host(
+        it, _status)
+}
+    }
+    
     
 
     
@@ -2190,6 +2812,18 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     
 
     
+    @Throws(FfiException::class)override fun `deletePanCreds`(`panId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_delete_pan_creds(
+        it, FfiConverterString.lower(`panId`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(FfiException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `demoResolvePlay`(`mediaKey`: FfiMediaKey, `episodeKey`: kotlin.String, `lineKey`: kotlin.String, `testUrl`: kotlin.String) : FfiPlayRequest {
@@ -2211,21 +2845,41 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     }
 
     
-    @Throws(FfiException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `doubanRecommendations`(`category`: kotlin.String, `page`: kotlin.UInt) : FfiMediaPage {
+    override suspend fun `discoverDlnaRenderers`(`timeoutMs`: kotlin.ULong) : List<FfiDlnaDevice> {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_douban_recommendations(
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_discover_dlna_renderers(
                 thisPtr,
-                FfiConverterString.lower(`category`),FfiConverterUInt.lower(`page`),
+                FfiConverterULong.lower(`timeoutMs`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
         { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterTypeFfiMediaPage.lift(it) },
+        { FfiConverterSequenceTypeFfiDlnaDevice.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `downloadAppUpdate`(`version`: kotlin.String, `package`: FfiAppUpdatePackage, `cacheDir`: kotlin.String) : FfiAppUpdateDownloadStatus {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_download_app_update(
+                thisPtr,
+                FfiConverterString.lower(`version`),FfiConverterTypeFfiAppUpdatePackage.lower(`package`),FfiConverterString.lower(`cacheDir`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiAppUpdateDownloadStatus.lift(it) },
         // Error FFI converter
         FfiException.ErrorHandler,
     )
@@ -2266,6 +2920,31 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     }
 
     
+    @Throws(FfiException::class)override fun `getAppUpdateConfig`(): FfiAppUpdateConfig {
+            return FfiConverterTypeFfiAppUpdateConfig.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_get_app_update_config(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `getAppUpdateDownloadStatus`(): FfiAppUpdateDownloadStatus {
+            return FfiConverterTypeFfiAppUpdateDownloadStatus.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_get_app_update_download_status(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `getHomeRecommendMode`(): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
@@ -2277,6 +2956,27 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     )
     }
     
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `getPanCapabilities`() : List<FfiPanCapability> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_get_pan_capabilities(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeFfiPanCapability.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
 
     
     @Throws(FfiException::class)override fun `getSetting`(`key`: kotlin.String): kotlin.String? {
@@ -2303,6 +3003,61 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     )
     }
     
+
+    
+    @Throws(FfiException::class)override fun `getTmdbConfig`(): FfiTmdbConfig {
+            return FfiConverterTypeFfiTmdbConfig.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_get_tmdb_config(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `importConfigOrSourcePackUrl`(`id`: kotlin.String, `name`: kotlin.String, `sourceUrl`: kotlin.String, `nowMs`: kotlin.Long) : FfiImportUrlOutcome {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_import_config_or_source_pack_url(
+                thisPtr,
+                FfiConverterString.lower(`id`),FfiConverterString.lower(`name`),FfiConverterString.lower(`sourceUrl`),FfiConverterLong.lower(`nowMs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiImportUrlOutcome.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `installOrUpdateSourcePack`(`manifestUrl`: kotlin.String) : FfiSourcePackStatus {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_install_or_update_source_pack(
+                thisPtr,
+                FfiConverterString.lower(`manifestUrl`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiSourcePackStatus.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
 
     
     @Throws(FfiException::class)override fun `isFavorite`(`key`: FfiMediaKey): kotlin.Boolean {
@@ -2337,6 +3092,19 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_list_favorites(
         it, FfiConverterUInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `listPanAccountSummaries`(): List<FfiPanAccountSummary> {
+            return FfiConverterSequenceTypeFfiPanAccountSummary.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_list_pan_account_summaries(
+        it, _status)
 }
     }
     )
@@ -2420,6 +3188,39 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     }
     
 
+    override fun `playbackHealth`(`candidateId`: kotlin.String): FfiPlaybackHealth? {
+            return FfiConverterOptionalTypeFfiPlaybackHealth.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_playback_health(
+        it, FfiConverterString.lower(`candidateId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `pollPanQrLogin`(`sessionId`: kotlin.String) : FfiPanQrPollResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_poll_pan_qr_login(
+                thisPtr,
+                FfiConverterString.lower(`sessionId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiPanQrPollResult.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
     
     @Throws(FfiException::class)override fun `previewConfigText`(`sourceUrl`: kotlin.String, `rawText`: kotlin.String): FfiConfigCandidate {
             return FfiConverterTypeFfiConfigCandidate.lift(
@@ -2486,6 +3287,28 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     
     
 
+    override fun `reportPlaybackVerified`(`candidateId`: kotlin.String, `startupLatencyMs`: kotlin.UInt?, `checkedAtMs`: kotlin.Long)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_report_playback_verified(
+        it, FfiConverterString.lower(`candidateId`),FfiConverterOptionalUInt.lower(`startupLatencyMs`),FfiConverterLong.lower(`checkedAtMs`),_status)
+}
+    }
+    
+    
+
+    override fun `resetAppUpdateDownloadStatus`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_reset_app_update_download_status(
+        it, _status)
+}
+    }
+    
+    
+
     
     @Throws(FfiException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -2508,12 +3331,80 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     }
 
     
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `resolveEpisodeRich`(`siteKey`: kotlin.String, `itemId`: kotlin.String, `lineKey`: kotlin.String, `episode`: FfiEpisodeItem) : FfiSourcePackPlayOutcome {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_resolve_episode_rich(
+                thisPtr,
+                FfiConverterString.lower(`siteKey`),FfiConverterString.lower(`itemId`),FfiConverterString.lower(`lineKey`),FfiConverterTypeFfiEpisodeItem.lower(`episode`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiSourcePackPlayOutcome.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `restoreCachedSourcePack`() : FfiSourcePackStatus {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_restore_cached_source_pack(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiSourcePackStatus.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
     @Throws(FfiException::class)override fun `restoreLocalBackupJson`(`json`: kotlin.String, `overwriteExisting`: kotlin.Boolean): FfiRestoreSummary {
             return FfiConverterTypeFfiRestoreSummary.lift(
     callWithPointer {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_restore_local_backup_json(
         it, FfiConverterString.lower(`json`),FfiConverterBoolean.lower(`overwriteExisting`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `saveAppUpdateConfig`(`manifestUrl`: kotlin.String, `mirrorUrls`: List<kotlin.String>): FfiAppUpdateConfig {
+            return FfiConverterTypeFfiAppUpdateConfig.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_save_app_update_config(
+        it, FfiConverterString.lower(`manifestUrl`),FfiConverterSequenceString.lower(`mirrorUrls`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `savePanCredsJson`(`panId`: kotlin.String, `credsJson`: kotlin.String): FfiPanAccountSummary {
+            return FfiConverterTypeFfiPanAccountSummary.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_save_pan_creds_json(
+        it, FfiConverterString.lower(`panId`),FfiConverterString.lower(`credsJson`),_status)
 }
     }
     )
@@ -2566,6 +3457,29 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     
 
     
+    @Throws(FfiException::class)override fun `setIgnoredUpdateVersion`(`version`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_set_ignored_update_version(
+        it, FfiConverterString.lower(`version`),_status)
+}
+    }
+    
+    
+
+    override fun `setJarSpiderHost`(`host`: FfiJarSpiderHost, `cacheDir`: kotlin.String, `timeoutMs`: kotlin.ULong)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_set_jar_spider_host(
+        it, FfiConverterTypeFfiJarSpiderHost.lower(`host`),FfiConverterString.lower(`cacheDir`),FfiConverterULong.lower(`timeoutMs`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(FfiException::class)override fun `setSetting`(`key`: kotlin.String, `value`: kotlin.String)
         = 
     callWithPointer {
@@ -2601,6 +3515,18 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     
     
 
+    
+    @Throws(FfiException::class)override fun `setTmdbConfig`(`config`: FfiTmdbConfig)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_set_tmdb_config(
+        it, FfiConverterTypeFfiTmdbConfig.lower(`config`),_status)
+}
+    }
+    
+    
+
     override fun `shouldSkipOutro`(`positionMs`: kotlin.ULong, `durationMs`: kotlin.ULong?, `skip`: FfiSkipIntroOutro?): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
@@ -2629,6 +3555,27 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
         { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeFfiMediaDetail.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `siteDetailRich`(`siteKey`: kotlin.String, `itemId`: kotlin.String) : FfiSourcePackDetailOutcome {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_site_detail_rich(
+                thisPtr,
+                FfiConverterString.lower(`siteKey`),FfiConverterString.lower(`itemId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiSourcePackDetailOutcome.lift(it) },
         // Error FFI converter
         FfiException.ErrorHandler,
     )
@@ -2676,6 +3623,51 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     )
     }
 
+    override fun `sourcePackStatus`(): FfiSourcePackStatus {
+            return FfiConverterTypeFfiSourcePackStatus.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_source_pack_status(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `startPanQrLogin`(`panId`: kotlin.String) : FfiPanQrSession {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_start_pan_qr_login(
+                thisPtr,
+                FfiConverterString.lower(`panId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiPanQrSession.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    override fun `supportedPanQrIds`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_supported_pan_qr_ids(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
     
     @Throws(FfiException::class)override fun `switchActiveConfig`(`configId`: kotlin.String)
         = 
@@ -2683,6 +3675,123 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_switch_active_config(
         it, FfiConverterString.lower(`configId`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `testTmdbConnection`(`config`: FfiTmdbConfig?) : FfiTmdbTestResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_test_tmdb_connection(
+                thisPtr,
+                FfiConverterOptionalTypeFfiTmdbConfig.lower(`config`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiTmdbTestResult.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `tmdbCollectionDetailJson`(`collectionId`: kotlin.ULong) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_tmdb_collection_detail_json(
+                thisPtr,
+                FfiConverterULong.lower(`collectionId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `tmdbDetailJson`(`mediaType`: kotlin.String, `tmdbId`: kotlin.ULong) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_tmdb_detail_json(
+                thisPtr,
+                FfiConverterString.lower(`mediaType`),FfiConverterULong.lower(`tmdbId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `tmdbHomeFeedJson`() : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_tmdb_home_feed_json(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `tmdbSeasonDetailJson`(`seriesId`: kotlin.ULong, `seasonNumber`: kotlin.UInt) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_tmdb_season_detail_json(
+                thisPtr,
+                FfiConverterULong.lower(`seriesId`),FfiConverterUInt.lower(`seasonNumber`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+    
+    @Throws(FfiException::class)override fun `uninstallSourcePack`()
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_uninstall_source_pack(
+        it, _status)
 }
     }
     
@@ -2699,6 +3808,27 @@ open class FfiIrisCore: Disposable, AutoCloseable, FfiIrisCoreInterface
     }
     
     
+
+    
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `verifyPanCreds`(`panId`: kotlin.String) : FfiPanVerifyResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_iris_ffi_fn_method_ffiiriscore_verify_pan_creds(
+                thisPtr,
+                FfiConverterString.lower(`panId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_iris_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeFfiPanVerifyResult.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
 
     
 
@@ -2750,6 +3880,222 @@ public object FfiConverterTypeFfiIrisCore: FfiConverter<FfiIrisCore, Pointer> {
 
 
 
+data class FfiAppUpdateCheckResult (
+    var `hasUpdate`: kotlin.Boolean, 
+    var `isIgnored`: kotlin.Boolean, 
+    var `currentVersion`: kotlin.String, 
+    var `latestVersion`: kotlin.String, 
+    var `versionCode`: kotlin.ULong, 
+    var `channel`: kotlin.String, 
+    var `publishedAt`: kotlin.String, 
+    var `releaseNotes`: kotlin.String, 
+    var `mandatory`: kotlin.Boolean, 
+    var `sourceUrl`: kotlin.String, 
+    var `package`: FfiAppUpdatePackage?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiAppUpdateCheckResult: FfiConverterRustBuffer<FfiAppUpdateCheckResult> {
+    override fun read(buf: ByteBuffer): FfiAppUpdateCheckResult {
+        return FfiAppUpdateCheckResult(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalTypeFfiAppUpdatePackage.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiAppUpdateCheckResult) = (
+            FfiConverterBoolean.allocationSize(value.`hasUpdate`) +
+            FfiConverterBoolean.allocationSize(value.`isIgnored`) +
+            FfiConverterString.allocationSize(value.`currentVersion`) +
+            FfiConverterString.allocationSize(value.`latestVersion`) +
+            FfiConverterULong.allocationSize(value.`versionCode`) +
+            FfiConverterString.allocationSize(value.`channel`) +
+            FfiConverterString.allocationSize(value.`publishedAt`) +
+            FfiConverterString.allocationSize(value.`releaseNotes`) +
+            FfiConverterBoolean.allocationSize(value.`mandatory`) +
+            FfiConverterString.allocationSize(value.`sourceUrl`) +
+            FfiConverterOptionalTypeFfiAppUpdatePackage.allocationSize(value.`package`)
+    )
+
+    override fun write(value: FfiAppUpdateCheckResult, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`hasUpdate`, buf)
+            FfiConverterBoolean.write(value.`isIgnored`, buf)
+            FfiConverterString.write(value.`currentVersion`, buf)
+            FfiConverterString.write(value.`latestVersion`, buf)
+            FfiConverterULong.write(value.`versionCode`, buf)
+            FfiConverterString.write(value.`channel`, buf)
+            FfiConverterString.write(value.`publishedAt`, buf)
+            FfiConverterString.write(value.`releaseNotes`, buf)
+            FfiConverterBoolean.write(value.`mandatory`, buf)
+            FfiConverterString.write(value.`sourceUrl`, buf)
+            FfiConverterOptionalTypeFfiAppUpdatePackage.write(value.`package`, buf)
+    }
+}
+
+
+
+data class FfiAppUpdateConfig (
+    var `manifestUrl`: kotlin.String, 
+    var `mirrorUrls`: List<kotlin.String>, 
+    var `ignoredVersion`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiAppUpdateConfig: FfiConverterRustBuffer<FfiAppUpdateConfig> {
+    override fun read(buf: ByteBuffer): FfiAppUpdateConfig {
+        return FfiAppUpdateConfig(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiAppUpdateConfig) = (
+            FfiConverterString.allocationSize(value.`manifestUrl`) +
+            FfiConverterSequenceString.allocationSize(value.`mirrorUrls`) +
+            FfiConverterString.allocationSize(value.`ignoredVersion`)
+    )
+
+    override fun write(value: FfiAppUpdateConfig, buf: ByteBuffer) {
+            FfiConverterString.write(value.`manifestUrl`, buf)
+            FfiConverterSequenceString.write(value.`mirrorUrls`, buf)
+            FfiConverterString.write(value.`ignoredVersion`, buf)
+    }
+}
+
+
+
+data class FfiAppUpdateDownloadStatus (
+    var `state`: kotlin.String, 
+    var `version`: kotlin.String, 
+    var `packageType`: kotlin.String, 
+    var `downloadedBytes`: kotlin.ULong, 
+    var `totalBytes`: kotlin.ULong, 
+    var `percent`: kotlin.UByte, 
+    var `speedBytesPerSec`: kotlin.ULong, 
+    var `localPath`: kotlin.String?, 
+    var `error`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiAppUpdateDownloadStatus: FfiConverterRustBuffer<FfiAppUpdateDownloadStatus> {
+    override fun read(buf: ByteBuffer): FfiAppUpdateDownloadStatus {
+        return FfiAppUpdateDownloadStatus(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterUByte.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiAppUpdateDownloadStatus) = (
+            FfiConverterString.allocationSize(value.`state`) +
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`packageType`) +
+            FfiConverterULong.allocationSize(value.`downloadedBytes`) +
+            FfiConverterULong.allocationSize(value.`totalBytes`) +
+            FfiConverterUByte.allocationSize(value.`percent`) +
+            FfiConverterULong.allocationSize(value.`speedBytesPerSec`) +
+            FfiConverterOptionalString.allocationSize(value.`localPath`) +
+            FfiConverterOptionalString.allocationSize(value.`error`)
+    )
+
+    override fun write(value: FfiAppUpdateDownloadStatus, buf: ByteBuffer) {
+            FfiConverterString.write(value.`state`, buf)
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`packageType`, buf)
+            FfiConverterULong.write(value.`downloadedBytes`, buf)
+            FfiConverterULong.write(value.`totalBytes`, buf)
+            FfiConverterUByte.write(value.`percent`, buf)
+            FfiConverterULong.write(value.`speedBytesPerSec`, buf)
+            FfiConverterOptionalString.write(value.`localPath`, buf)
+            FfiConverterOptionalString.write(value.`error`, buf)
+    }
+}
+
+
+
+data class FfiAppUpdatePackage (
+    var `platform`: kotlin.String, 
+    var `arch`: kotlin.String, 
+    var `packageType`: kotlin.String, 
+    var `url`: kotlin.String, 
+    var `mirrors`: List<kotlin.String>, 
+    var `sha256`: kotlin.String, 
+    var `size`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiAppUpdatePackage: FfiConverterRustBuffer<FfiAppUpdatePackage> {
+    override fun read(buf: ByteBuffer): FfiAppUpdatePackage {
+        return FfiAppUpdatePackage(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiAppUpdatePackage) = (
+            FfiConverterString.allocationSize(value.`platform`) +
+            FfiConverterString.allocationSize(value.`arch`) +
+            FfiConverterString.allocationSize(value.`packageType`) +
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterSequenceString.allocationSize(value.`mirrors`) +
+            FfiConverterString.allocationSize(value.`sha256`) +
+            FfiConverterULong.allocationSize(value.`size`)
+    )
+
+    override fun write(value: FfiAppUpdatePackage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`platform`, buf)
+            FfiConverterString.write(value.`arch`, buf)
+            FfiConverterString.write(value.`packageType`, buf)
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterSequenceString.write(value.`mirrors`, buf)
+            FfiConverterString.write(value.`sha256`, buf)
+            FfiConverterULong.write(value.`size`, buf)
+    }
+}
+
+
+
 data class FfiCategoryItem (
     var `id`: kotlin.String, 
     var `name`: kotlin.String
@@ -2791,7 +4137,8 @@ data class FfiConfigCandidate (
     var `lives`: List<FfiLiveListEntry>, 
     var `spider`: kotlin.String?, 
     var `wallpaper`: kotlin.String?, 
-    var `warnings`: List<kotlin.String>
+    var `warnings`: List<kotlin.String>, 
+    var `flags`: List<kotlin.String>
 ) {
     
     companion object
@@ -2812,6 +4159,7 @@ public object FfiConverterTypeFfiConfigCandidate: FfiConverterRustBuffer<FfiConf
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
@@ -2824,7 +4172,8 @@ public object FfiConverterTypeFfiConfigCandidate: FfiConverterRustBuffer<FfiConf
             FfiConverterSequenceTypeFfiLiveListEntry.allocationSize(value.`lives`) +
             FfiConverterOptionalString.allocationSize(value.`spider`) +
             FfiConverterOptionalString.allocationSize(value.`wallpaper`) +
-            FfiConverterSequenceString.allocationSize(value.`warnings`)
+            FfiConverterSequenceString.allocationSize(value.`warnings`) +
+            FfiConverterSequenceString.allocationSize(value.`flags`)
     )
 
     override fun write(value: FfiConfigCandidate, buf: ByteBuffer) {
@@ -2837,6 +4186,7 @@ public object FfiConverterTypeFfiConfigCandidate: FfiConverterRustBuffer<FfiConf
             FfiConverterOptionalString.write(value.`spider`, buf)
             FfiConverterOptionalString.write(value.`wallpaper`, buf)
             FfiConverterSequenceString.write(value.`warnings`, buf)
+            FfiConverterSequenceString.write(value.`flags`, buf)
     }
 }
 
@@ -2929,6 +4279,50 @@ public object FfiConverterTypeFfiDanmakuItem: FfiConverterRustBuffer<FfiDanmakuI
             FfiConverterTypeFfiDanmakuMode.write(value.`mode`, buf)
             FfiConverterUInt.write(value.`colorRgb`, buf)
             FfiConverterString.write(value.`text`, buf)
+    }
+}
+
+
+
+data class FfiDlnaDevice (
+    var `friendlyName`: kotlin.String, 
+    var `deviceType`: kotlin.String, 
+    var `location`: kotlin.String, 
+    var `udn`: kotlin.String?, 
+    var `avTransportServiceId`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiDlnaDevice: FfiConverterRustBuffer<FfiDlnaDevice> {
+    override fun read(buf: ByteBuffer): FfiDlnaDevice {
+        return FfiDlnaDevice(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiDlnaDevice) = (
+            FfiConverterString.allocationSize(value.`friendlyName`) +
+            FfiConverterString.allocationSize(value.`deviceType`) +
+            FfiConverterString.allocationSize(value.`location`) +
+            FfiConverterOptionalString.allocationSize(value.`udn`) +
+            FfiConverterString.allocationSize(value.`avTransportServiceId`)
+    )
+
+    override fun write(value: FfiDlnaDevice, buf: ByteBuffer) {
+            FfiConverterString.write(value.`friendlyName`, buf)
+            FfiConverterString.write(value.`deviceType`, buf)
+            FfiConverterString.write(value.`location`, buf)
+            FfiConverterOptionalString.write(value.`udn`, buf)
+            FfiConverterString.write(value.`avTransportServiceId`, buf)
     }
 }
 
@@ -3222,6 +4616,134 @@ public object FfiConverterTypeFfiHeaderEntry: FfiConverterRustBuffer<FfiHeaderEn
 
 
 
+data class FfiImportUrlOutcome (
+    var `isSourcePack`: kotlin.Boolean, 
+    var `configRecord`: FfiConfigRecord?, 
+    var `configCandidate`: FfiConfigCandidate?, 
+    var `sourcePackStatus`: FfiSourcePackStatus?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiImportUrlOutcome: FfiConverterRustBuffer<FfiImportUrlOutcome> {
+    override fun read(buf: ByteBuffer): FfiImportUrlOutcome {
+        return FfiImportUrlOutcome(
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeFfiConfigRecord.read(buf),
+            FfiConverterOptionalTypeFfiConfigCandidate.read(buf),
+            FfiConverterOptionalTypeFfiSourcePackStatus.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiImportUrlOutcome) = (
+            FfiConverterBoolean.allocationSize(value.`isSourcePack`) +
+            FfiConverterOptionalTypeFfiConfigRecord.allocationSize(value.`configRecord`) +
+            FfiConverterOptionalTypeFfiConfigCandidate.allocationSize(value.`configCandidate`) +
+            FfiConverterOptionalTypeFfiSourcePackStatus.allocationSize(value.`sourcePackStatus`)
+    )
+
+    override fun write(value: FfiImportUrlOutcome, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`isSourcePack`, buf)
+            FfiConverterOptionalTypeFfiConfigRecord.write(value.`configRecord`, buf)
+            FfiConverterOptionalTypeFfiConfigCandidate.write(value.`configCandidate`, buf)
+            FfiConverterOptionalTypeFfiSourcePackStatus.write(value.`sourcePackStatus`, buf)
+    }
+}
+
+
+
+data class FfiJarSpiderRequest (
+    var `action`: kotlin.String, 
+    var `pluginPath`: kotlin.String, 
+    var `className`: kotlin.String, 
+    var `ext`: kotlin.String, 
+    var `paramsJson`: kotlin.String, 
+    var `timeoutMs`: kotlin.ULong, 
+    var `siteKey`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiJarSpiderRequest: FfiConverterRustBuffer<FfiJarSpiderRequest> {
+    override fun read(buf: ByteBuffer): FfiJarSpiderRequest {
+        return FfiJarSpiderRequest(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiJarSpiderRequest) = (
+            FfiConverterString.allocationSize(value.`action`) +
+            FfiConverterString.allocationSize(value.`pluginPath`) +
+            FfiConverterString.allocationSize(value.`className`) +
+            FfiConverterString.allocationSize(value.`ext`) +
+            FfiConverterString.allocationSize(value.`paramsJson`) +
+            FfiConverterULong.allocationSize(value.`timeoutMs`) +
+            FfiConverterString.allocationSize(value.`siteKey`)
+    )
+
+    override fun write(value: FfiJarSpiderRequest, buf: ByteBuffer) {
+            FfiConverterString.write(value.`action`, buf)
+            FfiConverterString.write(value.`pluginPath`, buf)
+            FfiConverterString.write(value.`className`, buf)
+            FfiConverterString.write(value.`ext`, buf)
+            FfiConverterString.write(value.`paramsJson`, buf)
+            FfiConverterULong.write(value.`timeoutMs`, buf)
+            FfiConverterString.write(value.`siteKey`, buf)
+    }
+}
+
+
+
+data class FfiJarSpiderResponse (
+    var `ok`: kotlin.Boolean, 
+    var `payloadJson`: kotlin.String?, 
+    var `error`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiJarSpiderResponse: FfiConverterRustBuffer<FfiJarSpiderResponse> {
+    override fun read(buf: ByteBuffer): FfiJarSpiderResponse {
+        return FfiJarSpiderResponse(
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiJarSpiderResponse) = (
+            FfiConverterBoolean.allocationSize(value.`ok`) +
+            FfiConverterOptionalString.allocationSize(value.`payloadJson`) +
+            FfiConverterOptionalString.allocationSize(value.`error`)
+    )
+
+    override fun write(value: FfiJarSpiderResponse, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ok`, buf)
+            FfiConverterOptionalString.write(value.`payloadJson`, buf)
+            FfiConverterOptionalString.write(value.`error`, buf)
+    }
+}
+
+
+
 data class FfiLineProbeStatus (
     var `lineKey`: kotlin.String, 
     var `lineName`: kotlin.String, 
@@ -3412,7 +4934,9 @@ data class FfiMediaCard (
     var `posterUrl`: kotlin.String?, 
     var `remarks`: kotlin.String?, 
     var `year`: kotlin.String?, 
-    var `isFolder`: kotlin.Boolean
+    var `isFolder`: kotlin.Boolean, 
+    var `backdropUrl`: kotlin.String?, 
+    var `synopsis`: kotlin.String?
 ) {
     
     companion object
@@ -3430,6 +4954,8 @@ public object FfiConverterTypeFfiMediaCard: FfiConverterRustBuffer<FfiMediaCard>
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -3439,7 +4965,9 @@ public object FfiConverterTypeFfiMediaCard: FfiConverterRustBuffer<FfiMediaCard>
             FfiConverterOptionalString.allocationSize(value.`posterUrl`) +
             FfiConverterOptionalString.allocationSize(value.`remarks`) +
             FfiConverterOptionalString.allocationSize(value.`year`) +
-            FfiConverterBoolean.allocationSize(value.`isFolder`)
+            FfiConverterBoolean.allocationSize(value.`isFolder`) +
+            FfiConverterOptionalString.allocationSize(value.`backdropUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`synopsis`)
     )
 
     override fun write(value: FfiMediaCard, buf: ByteBuffer) {
@@ -3449,6 +4977,8 @@ public object FfiConverterTypeFfiMediaCard: FfiConverterRustBuffer<FfiMediaCard>
             FfiConverterOptionalString.write(value.`remarks`, buf)
             FfiConverterOptionalString.write(value.`year`, buf)
             FfiConverterBoolean.write(value.`isFolder`, buf)
+            FfiConverterOptionalString.write(value.`backdropUrl`, buf)
+            FfiConverterOptionalString.write(value.`synopsis`, buf)
     }
 }
 
@@ -3464,7 +4994,8 @@ data class FfiMediaDetail (
     var `actors`: kotlin.String?, 
     var `director`: kotlin.String?, 
     var `description`: kotlin.String?, 
-    var `lines`: List<FfiPlayLine>
+    var `lines`: List<FfiPlayLine>, 
+    var `backdropUrl`: kotlin.String? = null
 ) {
     
     companion object
@@ -3486,6 +5017,7 @@ public object FfiConverterTypeFfiMediaDetail: FfiConverterRustBuffer<FfiMediaDet
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterSequenceTypeFfiPlayLine.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -3499,7 +5031,8 @@ public object FfiConverterTypeFfiMediaDetail: FfiConverterRustBuffer<FfiMediaDet
             FfiConverterOptionalString.allocationSize(value.`actors`) +
             FfiConverterOptionalString.allocationSize(value.`director`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
-            FfiConverterSequenceTypeFfiPlayLine.allocationSize(value.`lines`)
+            FfiConverterSequenceTypeFfiPlayLine.allocationSize(value.`lines`) +
+            FfiConverterOptionalString.allocationSize(value.`backdropUrl`)
     )
 
     override fun write(value: FfiMediaDetail, buf: ByteBuffer) {
@@ -3513,6 +5046,7 @@ public object FfiConverterTypeFfiMediaDetail: FfiConverterRustBuffer<FfiMediaDet
             FfiConverterOptionalString.write(value.`director`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterSequenceTypeFfiPlayLine.write(value.`lines`, buf)
+            FfiConverterOptionalString.write(value.`backdropUrl`, buf)
     }
 }
 
@@ -3590,10 +5124,372 @@ public object FfiConverterTypeFfiMediaPage: FfiConverterRustBuffer<FfiMediaPage>
 
 
 
+data class FfiPanAccountSummary (
+    var `panId`: kotlin.String, 
+    var `configured`: kotlin.Boolean, 
+    var `fieldKeys`: List<kotlin.String>, 
+    var `maskedHint`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPanAccountSummary: FfiConverterRustBuffer<FfiPanAccountSummary> {
+    override fun read(buf: ByteBuffer): FfiPanAccountSummary {
+        return FfiPanAccountSummary(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPanAccountSummary) = (
+            FfiConverterString.allocationSize(value.`panId`) +
+            FfiConverterBoolean.allocationSize(value.`configured`) +
+            FfiConverterSequenceString.allocationSize(value.`fieldKeys`) +
+            FfiConverterString.allocationSize(value.`maskedHint`)
+    )
+
+    override fun write(value: FfiPanAccountSummary, buf: ByteBuffer) {
+            FfiConverterString.write(value.`panId`, buf)
+            FfiConverterBoolean.write(value.`configured`, buf)
+            FfiConverterSequenceString.write(value.`fieldKeys`, buf)
+            FfiConverterString.write(value.`maskedHint`, buf)
+    }
+}
+
+
+
+data class FfiPanCapability (
+    var `id`: kotlin.String, 
+    var `name`: kotlin.String, 
+    var `fields`: List<FfiPanFieldSchema>, 
+    var `supportsCleanup`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPanCapability: FfiConverterRustBuffer<FfiPanCapability> {
+    override fun read(buf: ByteBuffer): FfiPanCapability {
+        return FfiPanCapability(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeFfiPanFieldSchema.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPanCapability) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterSequenceTypeFfiPanFieldSchema.allocationSize(value.`fields`) +
+            FfiConverterBoolean.allocationSize(value.`supportsCleanup`)
+    )
+
+    override fun write(value: FfiPanCapability, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterSequenceTypeFfiPanFieldSchema.write(value.`fields`, buf)
+            FfiConverterBoolean.write(value.`supportsCleanup`, buf)
+    }
+}
+
+
+
+data class FfiPanCleanupResult (
+    var `deletedCount`: kotlin.ULong, 
+    var `freedBytes`: kotlin.ULong?, 
+    var `errorCode`: kotlin.String?, 
+    var `message`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPanCleanupResult: FfiConverterRustBuffer<FfiPanCleanupResult> {
+    override fun read(buf: ByteBuffer): FfiPanCleanupResult {
+        return FfiPanCleanupResult(
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPanCleanupResult) = (
+            FfiConverterULong.allocationSize(value.`deletedCount`) +
+            FfiConverterOptionalULong.allocationSize(value.`freedBytes`) +
+            FfiConverterOptionalString.allocationSize(value.`errorCode`) +
+            FfiConverterOptionalString.allocationSize(value.`message`)
+    )
+
+    override fun write(value: FfiPanCleanupResult, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`deletedCount`, buf)
+            FfiConverterOptionalULong.write(value.`freedBytes`, buf)
+            FfiConverterOptionalString.write(value.`errorCode`, buf)
+            FfiConverterOptionalString.write(value.`message`, buf)
+    }
+}
+
+
+
+data class FfiPanFieldSchema (
+    var `key`: kotlin.String, 
+    var `label`: kotlin.String, 
+    var `fieldType`: kotlin.String, 
+    var `required`: kotlin.Boolean, 
+    var `placeholder`: kotlin.String, 
+    var `helpText`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPanFieldSchema: FfiConverterRustBuffer<FfiPanFieldSchema> {
+    override fun read(buf: ByteBuffer): FfiPanFieldSchema {
+        return FfiPanFieldSchema(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPanFieldSchema) = (
+            FfiConverterString.allocationSize(value.`key`) +
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterString.allocationSize(value.`fieldType`) +
+            FfiConverterBoolean.allocationSize(value.`required`) +
+            FfiConverterString.allocationSize(value.`placeholder`) +
+            FfiConverterString.allocationSize(value.`helpText`)
+    )
+
+    override fun write(value: FfiPanFieldSchema, buf: ByteBuffer) {
+            FfiConverterString.write(value.`key`, buf)
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterString.write(value.`fieldType`, buf)
+            FfiConverterBoolean.write(value.`required`, buf)
+            FfiConverterString.write(value.`placeholder`, buf)
+            FfiConverterString.write(value.`helpText`, buf)
+    }
+}
+
+
+
+data class FfiPanNotice (
+    var `errorCode`: kotlin.String, 
+    var `pan`: kotlin.String?, 
+    var `message`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPanNotice: FfiConverterRustBuffer<FfiPanNotice> {
+    override fun read(buf: ByteBuffer): FfiPanNotice {
+        return FfiPanNotice(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPanNotice) = (
+            FfiConverterString.allocationSize(value.`errorCode`) +
+            FfiConverterOptionalString.allocationSize(value.`pan`) +
+            FfiConverterString.allocationSize(value.`message`)
+    )
+
+    override fun write(value: FfiPanNotice, buf: ByteBuffer) {
+            FfiConverterString.write(value.`errorCode`, buf)
+            FfiConverterOptionalString.write(value.`pan`, buf)
+            FfiConverterString.write(value.`message`, buf)
+    }
+}
+
+
+
+data class FfiPanQrPollResult (
+    var `sessionId`: kotlin.String, 
+    var `panId`: kotlin.String, 
+    var `state`: kotlin.String, 
+    var `nickname`: kotlin.String?, 
+    var `message`: kotlin.String?, 
+    var `accountSummary`: FfiPanAccountSummary?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPanQrPollResult: FfiConverterRustBuffer<FfiPanQrPollResult> {
+    override fun read(buf: ByteBuffer): FfiPanQrPollResult {
+        return FfiPanQrPollResult(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeFfiPanAccountSummary.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPanQrPollResult) = (
+            FfiConverterString.allocationSize(value.`sessionId`) +
+            FfiConverterString.allocationSize(value.`panId`) +
+            FfiConverterString.allocationSize(value.`state`) +
+            FfiConverterOptionalString.allocationSize(value.`nickname`) +
+            FfiConverterOptionalString.allocationSize(value.`message`) +
+            FfiConverterOptionalTypeFfiPanAccountSummary.allocationSize(value.`accountSummary`)
+    )
+
+    override fun write(value: FfiPanQrPollResult, buf: ByteBuffer) {
+            FfiConverterString.write(value.`sessionId`, buf)
+            FfiConverterString.write(value.`panId`, buf)
+            FfiConverterString.write(value.`state`, buf)
+            FfiConverterOptionalString.write(value.`nickname`, buf)
+            FfiConverterOptionalString.write(value.`message`, buf)
+            FfiConverterOptionalTypeFfiPanAccountSummary.write(value.`accountSummary`, buf)
+    }
+}
+
+
+
+data class FfiPanQrSession (
+    var `sessionId`: kotlin.String, 
+    var `panId`: kotlin.String, 
+    var `qrUrl`: kotlin.String, 
+    var `qrSize`: kotlin.UInt, 
+    var `qrBits`: kotlin.String, 
+    var `expiresInSec`: kotlin.ULong, 
+    var `tip`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPanQrSession: FfiConverterRustBuffer<FfiPanQrSession> {
+    override fun read(buf: ByteBuffer): FfiPanQrSession {
+        return FfiPanQrSession(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPanQrSession) = (
+            FfiConverterString.allocationSize(value.`sessionId`) +
+            FfiConverterString.allocationSize(value.`panId`) +
+            FfiConverterString.allocationSize(value.`qrUrl`) +
+            FfiConverterUInt.allocationSize(value.`qrSize`) +
+            FfiConverterString.allocationSize(value.`qrBits`) +
+            FfiConverterULong.allocationSize(value.`expiresInSec`) +
+            FfiConverterString.allocationSize(value.`tip`)
+    )
+
+    override fun write(value: FfiPanQrSession, buf: ByteBuffer) {
+            FfiConverterString.write(value.`sessionId`, buf)
+            FfiConverterString.write(value.`panId`, buf)
+            FfiConverterString.write(value.`qrUrl`, buf)
+            FfiConverterUInt.write(value.`qrSize`, buf)
+            FfiConverterString.write(value.`qrBits`, buf)
+            FfiConverterULong.write(value.`expiresInSec`, buf)
+            FfiConverterString.write(value.`tip`, buf)
+    }
+}
+
+
+
+data class FfiPanVerifyResult (
+    var `valid`: kotlin.Boolean, 
+    var `nickname`: kotlin.String?, 
+    var `isVip`: kotlin.Boolean?, 
+    var `vipExpireAt`: kotlin.String?, 
+    var `usedBytes`: kotlin.ULong?, 
+    var `totalBytes`: kotlin.ULong?, 
+    var `errorCode`: kotlin.String?, 
+    var `message`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPanVerifyResult: FfiConverterRustBuffer<FfiPanVerifyResult> {
+    override fun read(buf: ByteBuffer): FfiPanVerifyResult {
+        return FfiPanVerifyResult(
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPanVerifyResult) = (
+            FfiConverterBoolean.allocationSize(value.`valid`) +
+            FfiConverterOptionalString.allocationSize(value.`nickname`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`isVip`) +
+            FfiConverterOptionalString.allocationSize(value.`vipExpireAt`) +
+            FfiConverterOptionalULong.allocationSize(value.`usedBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`totalBytes`) +
+            FfiConverterOptionalString.allocationSize(value.`errorCode`) +
+            FfiConverterOptionalString.allocationSize(value.`message`)
+    )
+
+    override fun write(value: FfiPanVerifyResult, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`valid`, buf)
+            FfiConverterOptionalString.write(value.`nickname`, buf)
+            FfiConverterOptionalBoolean.write(value.`isVip`, buf)
+            FfiConverterOptionalString.write(value.`vipExpireAt`, buf)
+            FfiConverterOptionalULong.write(value.`usedBytes`, buf)
+            FfiConverterOptionalULong.write(value.`totalBytes`, buf)
+            FfiConverterOptionalString.write(value.`errorCode`, buf)
+            FfiConverterOptionalString.write(value.`message`, buf)
+    }
+}
+
+
+
 data class FfiParseEntry (
     var `name`: kotlin.String, 
     var `rawType`: kotlin.Int, 
-    var `url`: kotlin.String
+    var `url`: kotlin.String, 
+    var `extFlags`: List<kotlin.String>, 
+    var `extHeaders`: List<FfiHeaderEntry>
 ) {
     
     companion object
@@ -3608,19 +5504,25 @@ public object FfiConverterTypeFfiParseEntry: FfiConverterRustBuffer<FfiParseEntr
             FfiConverterString.read(buf),
             FfiConverterInt.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceTypeFfiHeaderEntry.read(buf),
         )
     }
 
     override fun allocationSize(value: FfiParseEntry) = (
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterInt.allocationSize(value.`rawType`) +
-            FfiConverterString.allocationSize(value.`url`)
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterSequenceString.allocationSize(value.`extFlags`) +
+            FfiConverterSequenceTypeFfiHeaderEntry.allocationSize(value.`extHeaders`)
     )
 
     override fun write(value: FfiParseEntry, buf: ByteBuffer) {
             FfiConverterString.write(value.`name`, buf)
             FfiConverterInt.write(value.`rawType`, buf)
             FfiConverterString.write(value.`url`, buf)
+            FfiConverterSequenceString.write(value.`extFlags`, buf)
+            FfiConverterSequenceTypeFfiHeaderEntry.write(value.`extHeaders`, buf)
     }
 }
 
@@ -3671,7 +5573,9 @@ data class FfiPlayRequest (
     var `subtitles`: List<FfiSubtitleTrack>, 
     var `startPositionMs`: kotlin.ULong, 
     var `formatHint`: kotlin.String?, 
-    var `requestGeneration`: kotlin.ULong
+    var `requestGeneration`: kotlin.ULong, 
+    var `danmakuUrl`: kotlin.String?, 
+    var `formatHintOverride`: kotlin.String?
 ) {
     
     companion object
@@ -3692,6 +5596,8 @@ public object FfiConverterTypeFfiPlayRequest: FfiConverterRustBuffer<FfiPlayRequ
             FfiConverterULong.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -3704,7 +5610,9 @@ public object FfiConverterTypeFfiPlayRequest: FfiConverterRustBuffer<FfiPlayRequ
             FfiConverterSequenceTypeFfiSubtitleTrack.allocationSize(value.`subtitles`) +
             FfiConverterULong.allocationSize(value.`startPositionMs`) +
             FfiConverterOptionalString.allocationSize(value.`formatHint`) +
-            FfiConverterULong.allocationSize(value.`requestGeneration`)
+            FfiConverterULong.allocationSize(value.`requestGeneration`) +
+            FfiConverterOptionalString.allocationSize(value.`danmakuUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`formatHintOverride`)
     )
 
     override fun write(value: FfiPlayRequest, buf: ByteBuffer) {
@@ -3717,6 +5625,96 @@ public object FfiConverterTypeFfiPlayRequest: FfiConverterRustBuffer<FfiPlayRequ
             FfiConverterULong.write(value.`startPositionMs`, buf)
             FfiConverterOptionalString.write(value.`formatHint`, buf)
             FfiConverterULong.write(value.`requestGeneration`, buf)
+            FfiConverterOptionalString.write(value.`danmakuUrl`, buf)
+            FfiConverterOptionalString.write(value.`formatHintOverride`, buf)
+    }
+}
+
+
+
+data class FfiPlaybackHealth (
+    var `candidateId`: kotlin.String, 
+    var `playbackOk`: kotlin.Boolean, 
+    var `latencyMs`: kotlin.UInt?, 
+    var `lastCheckedMs`: kotlin.Long, 
+    var `highestStage`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPlaybackHealth: FfiConverterRustBuffer<FfiPlaybackHealth> {
+    override fun read(buf: ByteBuffer): FfiPlaybackHealth {
+        return FfiPlaybackHealth(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPlaybackHealth) = (
+            FfiConverterString.allocationSize(value.`candidateId`) +
+            FfiConverterBoolean.allocationSize(value.`playbackOk`) +
+            FfiConverterOptionalUInt.allocationSize(value.`latencyMs`) +
+            FfiConverterLong.allocationSize(value.`lastCheckedMs`) +
+            FfiConverterOptionalString.allocationSize(value.`highestStage`)
+    )
+
+    override fun write(value: FfiPlaybackHealth, buf: ByteBuffer) {
+            FfiConverterString.write(value.`candidateId`, buf)
+            FfiConverterBoolean.write(value.`playbackOk`, buf)
+            FfiConverterOptionalUInt.write(value.`latencyMs`, buf)
+            FfiConverterLong.write(value.`lastCheckedMs`, buf)
+            FfiConverterOptionalString.write(value.`highestStage`, buf)
+    }
+}
+
+
+
+data class FfiQualityOption (
+    var `quality`: kotlin.String, 
+    var `label`: kotlin.String, 
+    var `url`: kotlin.String, 
+    var `format`: kotlin.String?, 
+    var `adaptive`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiQualityOption: FfiConverterRustBuffer<FfiQualityOption> {
+    override fun read(buf: ByteBuffer): FfiQualityOption {
+        return FfiQualityOption(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiQualityOption) = (
+            FfiConverterString.allocationSize(value.`quality`) +
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterOptionalString.allocationSize(value.`format`) +
+            FfiConverterBoolean.allocationSize(value.`adaptive`)
+    )
+
+    override fun write(value: FfiQualityOption, buf: ByteBuffer) {
+            FfiConverterString.write(value.`quality`, buf)
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterOptionalString.write(value.`format`, buf)
+            FfiConverterBoolean.write(value.`adaptive`, buf)
     }
 }
 
@@ -3803,7 +5801,11 @@ data class FfiSiteDescriptor (
     var `filterable`: kotlin.Boolean, 
     var `changeable`: kotlin.Boolean, 
     var `enabled`: kotlin.Boolean, 
-    var `supportReason`: kotlin.String?
+    var `supportReason`: kotlin.String?, 
+    var `jar`: kotlin.String?, 
+    var `playerType`: kotlin.Int?, 
+    var `timeoutSec`: kotlin.UInt?, 
+    var `click`: kotlin.String?
 ) {
     
     companion object
@@ -3828,6 +5830,10 @@ public object FfiConverterTypeFfiSiteDescriptor: FfiConverterRustBuffer<FfiSiteD
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -3844,7 +5850,11 @@ public object FfiConverterTypeFfiSiteDescriptor: FfiConverterRustBuffer<FfiSiteD
             FfiConverterBoolean.allocationSize(value.`filterable`) +
             FfiConverterBoolean.allocationSize(value.`changeable`) +
             FfiConverterBoolean.allocationSize(value.`enabled`) +
-            FfiConverterOptionalString.allocationSize(value.`supportReason`)
+            FfiConverterOptionalString.allocationSize(value.`supportReason`) +
+            FfiConverterOptionalString.allocationSize(value.`jar`) +
+            FfiConverterOptionalInt.allocationSize(value.`playerType`) +
+            FfiConverterOptionalUInt.allocationSize(value.`timeoutSec`) +
+            FfiConverterOptionalString.allocationSize(value.`click`)
     )
 
     override fun write(value: FfiSiteDescriptor, buf: ByteBuffer) {
@@ -3861,6 +5871,10 @@ public object FfiConverterTypeFfiSiteDescriptor: FfiConverterRustBuffer<FfiSiteD
             FfiConverterBoolean.write(value.`changeable`, buf)
             FfiConverterBoolean.write(value.`enabled`, buf)
             FfiConverterOptionalString.write(value.`supportReason`, buf)
+            FfiConverterOptionalString.write(value.`jar`, buf)
+            FfiConverterOptionalInt.write(value.`playerType`, buf)
+            FfiConverterOptionalUInt.write(value.`timeoutSec`, buf)
+            FfiConverterOptionalString.write(value.`click`, buf)
     }
 }
 
@@ -3934,6 +5948,258 @@ public object FfiConverterTypeFfiSkipIntroOutro: FfiConverterRustBuffer<FfiSkipI
 
 
 
+data class FfiSourcePackBenchmarkReport (
+    var `keyword`: kotlin.String, 
+    var `totalSites`: kotlin.UInt, 
+    var `completedSites`: kotlin.UInt, 
+    var `succeededSites`: kotlin.UInt, 
+    var `failedSites`: kotlin.UInt, 
+    var `cancelledSites`: kotlin.UInt, 
+    var `totalElapsedMs`: kotlin.ULong, 
+    var `cancelLatencyMs`: kotlin.ULong?, 
+    var `peakJsMemoryBytes`: kotlin.ULong, 
+    var `currentJsMemoryBytes`: kotlin.ULong, 
+    var `timings`: List<FfiSourcePackSiteTiming>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSourcePackBenchmarkReport: FfiConverterRustBuffer<FfiSourcePackBenchmarkReport> {
+    override fun read(buf: ByteBuffer): FfiSourcePackBenchmarkReport {
+        return FfiSourcePackBenchmarkReport(
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeFfiSourcePackSiteTiming.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSourcePackBenchmarkReport) = (
+            FfiConverterString.allocationSize(value.`keyword`) +
+            FfiConverterUInt.allocationSize(value.`totalSites`) +
+            FfiConverterUInt.allocationSize(value.`completedSites`) +
+            FfiConverterUInt.allocationSize(value.`succeededSites`) +
+            FfiConverterUInt.allocationSize(value.`failedSites`) +
+            FfiConverterUInt.allocationSize(value.`cancelledSites`) +
+            FfiConverterULong.allocationSize(value.`totalElapsedMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`cancelLatencyMs`) +
+            FfiConverterULong.allocationSize(value.`peakJsMemoryBytes`) +
+            FfiConverterULong.allocationSize(value.`currentJsMemoryBytes`) +
+            FfiConverterSequenceTypeFfiSourcePackSiteTiming.allocationSize(value.`timings`)
+    )
+
+    override fun write(value: FfiSourcePackBenchmarkReport, buf: ByteBuffer) {
+            FfiConverterString.write(value.`keyword`, buf)
+            FfiConverterUInt.write(value.`totalSites`, buf)
+            FfiConverterUInt.write(value.`completedSites`, buf)
+            FfiConverterUInt.write(value.`succeededSites`, buf)
+            FfiConverterUInt.write(value.`failedSites`, buf)
+            FfiConverterUInt.write(value.`cancelledSites`, buf)
+            FfiConverterULong.write(value.`totalElapsedMs`, buf)
+            FfiConverterOptionalULong.write(value.`cancelLatencyMs`, buf)
+            FfiConverterULong.write(value.`peakJsMemoryBytes`, buf)
+            FfiConverterULong.write(value.`currentJsMemoryBytes`, buf)
+            FfiConverterSequenceTypeFfiSourcePackSiteTiming.write(value.`timings`, buf)
+    }
+}
+
+
+
+data class FfiSourcePackDetailOutcome (
+    var `detail`: FfiMediaDetail, 
+    var `panNotice`: FfiPanNotice?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSourcePackDetailOutcome: FfiConverterRustBuffer<FfiSourcePackDetailOutcome> {
+    override fun read(buf: ByteBuffer): FfiSourcePackDetailOutcome {
+        return FfiSourcePackDetailOutcome(
+            FfiConverterTypeFfiMediaDetail.read(buf),
+            FfiConverterOptionalTypeFfiPanNotice.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSourcePackDetailOutcome) = (
+            FfiConverterTypeFfiMediaDetail.allocationSize(value.`detail`) +
+            FfiConverterOptionalTypeFfiPanNotice.allocationSize(value.`panNotice`)
+    )
+
+    override fun write(value: FfiSourcePackDetailOutcome, buf: ByteBuffer) {
+            FfiConverterTypeFfiMediaDetail.write(value.`detail`, buf)
+            FfiConverterOptionalTypeFfiPanNotice.write(value.`panNotice`, buf)
+    }
+}
+
+
+
+data class FfiSourcePackPlayOutcome (
+    var `outcome`: FfiResolveOutcome, 
+    var `qualityOptions`: List<FfiQualityOption>, 
+    var `panNotice`: FfiPanNotice?, 
+    var `pan`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSourcePackPlayOutcome: FfiConverterRustBuffer<FfiSourcePackPlayOutcome> {
+    override fun read(buf: ByteBuffer): FfiSourcePackPlayOutcome {
+        return FfiSourcePackPlayOutcome(
+            FfiConverterTypeFfiResolveOutcome.read(buf),
+            FfiConverterSequenceTypeFfiQualityOption.read(buf),
+            FfiConverterOptionalTypeFfiPanNotice.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSourcePackPlayOutcome) = (
+            FfiConverterTypeFfiResolveOutcome.allocationSize(value.`outcome`) +
+            FfiConverterSequenceTypeFfiQualityOption.allocationSize(value.`qualityOptions`) +
+            FfiConverterOptionalTypeFfiPanNotice.allocationSize(value.`panNotice`) +
+            FfiConverterOptionalString.allocationSize(value.`pan`)
+    )
+
+    override fun write(value: FfiSourcePackPlayOutcome, buf: ByteBuffer) {
+            FfiConverterTypeFfiResolveOutcome.write(value.`outcome`, buf)
+            FfiConverterSequenceTypeFfiQualityOption.write(value.`qualityOptions`, buf)
+            FfiConverterOptionalTypeFfiPanNotice.write(value.`panNotice`, buf)
+            FfiConverterOptionalString.write(value.`pan`, buf)
+    }
+}
+
+
+
+data class FfiSourcePackSiteTiming (
+    var `siteKey`: kotlin.String, 
+    var `status`: kotlin.String, 
+    var `elapsedMs`: kotlin.ULong, 
+    var `resultCount`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSourcePackSiteTiming: FfiConverterRustBuffer<FfiSourcePackSiteTiming> {
+    override fun read(buf: ByteBuffer): FfiSourcePackSiteTiming {
+        return FfiSourcePackSiteTiming(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSourcePackSiteTiming) = (
+            FfiConverterString.allocationSize(value.`siteKey`) +
+            FfiConverterString.allocationSize(value.`status`) +
+            FfiConverterULong.allocationSize(value.`elapsedMs`) +
+            FfiConverterUInt.allocationSize(value.`resultCount`)
+    )
+
+    override fun write(value: FfiSourcePackSiteTiming, buf: ByteBuffer) {
+            FfiConverterString.write(value.`siteKey`, buf)
+            FfiConverterString.write(value.`status`, buf)
+            FfiConverterULong.write(value.`elapsedMs`, buf)
+            FfiConverterUInt.write(value.`resultCount`, buf)
+    }
+}
+
+
+
+data class FfiSourcePackStatus (
+    var `installed`: kotlin.Boolean, 
+    var `manifestUrl`: kotlin.String, 
+    var `packId`: kotlin.String, 
+    var `name`: kotlin.String, 
+    var `version`: kotlin.String, 
+    var `sitesVersion`: kotlin.String, 
+    var `enabledSiteCount`: kotlin.UInt, 
+    var `hostApiVersion`: kotlin.UInt, 
+    var `minHostVersion`: kotlin.String, 
+    var `hostVersionWarning`: kotlin.String?, 
+    var `updatedAtMs`: kotlin.Long, 
+    var `lastError`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSourcePackStatus: FfiConverterRustBuffer<FfiSourcePackStatus> {
+    override fun read(buf: ByteBuffer): FfiSourcePackStatus {
+        return FfiSourcePackStatus(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSourcePackStatus) = (
+            FfiConverterBoolean.allocationSize(value.`installed`) +
+            FfiConverterString.allocationSize(value.`manifestUrl`) +
+            FfiConverterString.allocationSize(value.`packId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`sitesVersion`) +
+            FfiConverterUInt.allocationSize(value.`enabledSiteCount`) +
+            FfiConverterUInt.allocationSize(value.`hostApiVersion`) +
+            FfiConverterString.allocationSize(value.`minHostVersion`) +
+            FfiConverterOptionalString.allocationSize(value.`hostVersionWarning`) +
+            FfiConverterLong.allocationSize(value.`updatedAtMs`) +
+            FfiConverterOptionalString.allocationSize(value.`lastError`)
+    )
+
+    override fun write(value: FfiSourcePackStatus, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`installed`, buf)
+            FfiConverterString.write(value.`manifestUrl`, buf)
+            FfiConverterString.write(value.`packId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`sitesVersion`, buf)
+            FfiConverterUInt.write(value.`enabledSiteCount`, buf)
+            FfiConverterUInt.write(value.`hostApiVersion`, buf)
+            FfiConverterString.write(value.`minHostVersion`, buf)
+            FfiConverterOptionalString.write(value.`hostVersionWarning`, buf)
+            FfiConverterLong.write(value.`updatedAtMs`, buf)
+            FfiConverterOptionalString.write(value.`lastError`, buf)
+    }
+}
+
+
+
 data class FfiSubtitleTrack (
     var `url`: kotlin.String, 
     var `title`: kotlin.String?, 
@@ -3969,6 +6235,86 @@ public object FfiConverterTypeFfiSubtitleTrack: FfiConverterRustBuffer<FfiSubtit
             FfiConverterOptionalString.write(value.`title`, buf)
             FfiConverterOptionalString.write(value.`language`, buf)
             FfiConverterOptionalString.write(value.`format`, buf)
+    }
+}
+
+
+
+data class FfiTmdbConfig (
+    var `apiKey`: kotlin.String, 
+    var `region`: kotlin.String, 
+    var `language`: kotlin.String, 
+    var `apiBaseUrl`: kotlin.String, 
+    var `imageBaseUrl`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiTmdbConfig: FfiConverterRustBuffer<FfiTmdbConfig> {
+    override fun read(buf: ByteBuffer): FfiTmdbConfig {
+        return FfiTmdbConfig(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiTmdbConfig) = (
+            FfiConverterString.allocationSize(value.`apiKey`) +
+            FfiConverterString.allocationSize(value.`region`) +
+            FfiConverterString.allocationSize(value.`language`) +
+            FfiConverterString.allocationSize(value.`apiBaseUrl`) +
+            FfiConverterString.allocationSize(value.`imageBaseUrl`)
+    )
+
+    override fun write(value: FfiTmdbConfig, buf: ByteBuffer) {
+            FfiConverterString.write(value.`apiKey`, buf)
+            FfiConverterString.write(value.`region`, buf)
+            FfiConverterString.write(value.`language`, buf)
+            FfiConverterString.write(value.`apiBaseUrl`, buf)
+            FfiConverterString.write(value.`imageBaseUrl`, buf)
+    }
+}
+
+
+
+data class FfiTmdbTestResult (
+    var `ok`: kotlin.Boolean, 
+    var `message`: kotlin.String, 
+    var `latencyMs`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiTmdbTestResult: FfiConverterRustBuffer<FfiTmdbTestResult> {
+    override fun read(buf: ByteBuffer): FfiTmdbTestResult {
+        return FfiTmdbTestResult(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiTmdbTestResult) = (
+            FfiConverterBoolean.allocationSize(value.`ok`) +
+            FfiConverterString.allocationSize(value.`message`) +
+            FfiConverterULong.allocationSize(value.`latencyMs`)
+    )
+
+    override fun write(value: FfiTmdbTestResult, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ok`, buf)
+            FfiConverterString.write(value.`message`, buf)
+            FfiConverterULong.write(value.`latencyMs`, buf)
     }
 }
 
@@ -4657,6 +7003,59 @@ public object FfiConverterTypeFfiSourceProtocol: FfiConverterRustBuffer<FfiSourc
 
 
 
+public interface FfiJarSpiderHost {
+    
+    fun `execute`(`request`: FfiJarSpiderRequest): FfiJarSpiderResponse
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceFfiJarSpiderHost {
+    internal object `execute`: UniffiCallbackInterfaceFfiJarSpiderHostMethod0 {
+        override fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeFfiJarSpiderHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`execute`(
+                    FfiConverterTypeFfiJarSpiderRequest.lift(`request`),
+                )
+            }
+            val writeReturn = { value: FfiJarSpiderResponse -> uniffiOutReturn.setValue(FfiConverterTypeFfiJarSpiderResponse.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeFfiJarSpiderHost.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceFfiJarSpiderHost.UniffiByValue(
+        `execute`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_iris_ffi_fn_init_callback_vtable_ffijarspiderhost(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeFfiJarSpiderHost: FfiConverterCallbackInterface<FfiJarSpiderHost>()
+
+
+
+
+
 public interface FfiPlatformInfo {
     
     fun `platformName`(): kotlin.String
@@ -4856,6 +7255,38 @@ public object FfiConverterOptionalUInt: FfiConverterRustBuffer<kotlin.UInt?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalInt: FfiConverterRustBuffer<kotlin.Int?> {
+    override fun read(buf: ByteBuffer): kotlin.Int? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterInt.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Int?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterInt.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Int?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterInt.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
     override fun read(buf: ByteBuffer): kotlin.ULong? {
         if (buf.get().toInt() == 0) {
@@ -4878,6 +7309,38 @@ public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
         } else {
             buf.put(1)
             FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalBoolean: FfiConverterRustBuffer<kotlin.Boolean?> {
+    override fun read(buf: ByteBuffer): kotlin.Boolean? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterBoolean.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Boolean?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterBoolean.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Boolean?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterBoolean.write(value, buf)
         }
     }
 }
@@ -4920,6 +7383,198 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeFfiAppUpdatePackage: FfiConverterRustBuffer<FfiAppUpdatePackage?> {
+    override fun read(buf: ByteBuffer): FfiAppUpdatePackage? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiAppUpdatePackage.read(buf)
+    }
+
+    override fun allocationSize(value: FfiAppUpdatePackage?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiAppUpdatePackage.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiAppUpdatePackage?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiAppUpdatePackage.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiConfigCandidate: FfiConverterRustBuffer<FfiConfigCandidate?> {
+    override fun read(buf: ByteBuffer): FfiConfigCandidate? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiConfigCandidate.read(buf)
+    }
+
+    override fun allocationSize(value: FfiConfigCandidate?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiConfigCandidate.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiConfigCandidate?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiConfigCandidate.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiConfigRecord: FfiConverterRustBuffer<FfiConfigRecord?> {
+    override fun read(buf: ByteBuffer): FfiConfigRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiConfigRecord.read(buf)
+    }
+
+    override fun allocationSize(value: FfiConfigRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiConfigRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiConfigRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiConfigRecord.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiPanAccountSummary: FfiConverterRustBuffer<FfiPanAccountSummary?> {
+    override fun read(buf: ByteBuffer): FfiPanAccountSummary? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiPanAccountSummary.read(buf)
+    }
+
+    override fun allocationSize(value: FfiPanAccountSummary?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiPanAccountSummary.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiPanAccountSummary?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiPanAccountSummary.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiPanNotice: FfiConverterRustBuffer<FfiPanNotice?> {
+    override fun read(buf: ByteBuffer): FfiPanNotice? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiPanNotice.read(buf)
+    }
+
+    override fun allocationSize(value: FfiPanNotice?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiPanNotice.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiPanNotice?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiPanNotice.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiPlaybackHealth: FfiConverterRustBuffer<FfiPlaybackHealth?> {
+    override fun read(buf: ByteBuffer): FfiPlaybackHealth? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiPlaybackHealth.read(buf)
+    }
+
+    override fun allocationSize(value: FfiPlaybackHealth?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiPlaybackHealth.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiPlaybackHealth?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiPlaybackHealth.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeFfiSkipIntroOutro: FfiConverterRustBuffer<FfiSkipIntroOutro?> {
     override fun read(buf: ByteBuffer): FfiSkipIntroOutro? {
         if (buf.get().toInt() == 0) {
@@ -4942,6 +7597,70 @@ public object FfiConverterOptionalTypeFfiSkipIntroOutro: FfiConverterRustBuffer<
         } else {
             buf.put(1)
             FfiConverterTypeFfiSkipIntroOutro.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiSourcePackStatus: FfiConverterRustBuffer<FfiSourcePackStatus?> {
+    override fun read(buf: ByteBuffer): FfiSourcePackStatus? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiSourcePackStatus.read(buf)
+    }
+
+    override fun allocationSize(value: FfiSourcePackStatus?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiSourcePackStatus.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiSourcePackStatus?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiSourcePackStatus.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiTmdbConfig: FfiConverterRustBuffer<FfiTmdbConfig?> {
+    override fun read(buf: ByteBuffer): FfiTmdbConfig? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiTmdbConfig.read(buf)
+    }
+
+    override fun allocationSize(value: FfiTmdbConfig?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiTmdbConfig.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiTmdbConfig?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiTmdbConfig.write(value, buf)
         }
     }
 }
@@ -5054,6 +7773,34 @@ public object FfiConverterSequenceTypeFfiDanmakuItem: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiDanmakuItem.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiDlnaDevice: FfiConverterRustBuffer<List<FfiDlnaDevice>> {
+    override fun read(buf: ByteBuffer): List<FfiDlnaDevice> {
+        val len = buf.getInt()
+        return List<FfiDlnaDevice>(len) {
+            FfiConverterTypeFfiDlnaDevice.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiDlnaDevice>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiDlnaDevice.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiDlnaDevice>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiDlnaDevice.write(it, buf)
         }
     }
 }
@@ -5428,6 +8175,90 @@ public object FfiConverterSequenceTypeFfiMediaCard: FfiConverterRustBuffer<List<
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFfiPanAccountSummary: FfiConverterRustBuffer<List<FfiPanAccountSummary>> {
+    override fun read(buf: ByteBuffer): List<FfiPanAccountSummary> {
+        val len = buf.getInt()
+        return List<FfiPanAccountSummary>(len) {
+            FfiConverterTypeFfiPanAccountSummary.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiPanAccountSummary>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiPanAccountSummary.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiPanAccountSummary>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiPanAccountSummary.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiPanCapability: FfiConverterRustBuffer<List<FfiPanCapability>> {
+    override fun read(buf: ByteBuffer): List<FfiPanCapability> {
+        val len = buf.getInt()
+        return List<FfiPanCapability>(len) {
+            FfiConverterTypeFfiPanCapability.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiPanCapability>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiPanCapability.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiPanCapability>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiPanCapability.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiPanFieldSchema: FfiConverterRustBuffer<List<FfiPanFieldSchema>> {
+    override fun read(buf: ByteBuffer): List<FfiPanFieldSchema> {
+        val len = buf.getInt()
+        return List<FfiPanFieldSchema>(len) {
+            FfiConverterTypeFfiPanFieldSchema.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiPanFieldSchema>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiPanFieldSchema.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiPanFieldSchema>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiPanFieldSchema.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFfiParseEntry: FfiConverterRustBuffer<List<FfiParseEntry>> {
     override fun read(buf: ByteBuffer): List<FfiParseEntry> {
         val len = buf.getInt()
@@ -5484,6 +8315,34 @@ public object FfiConverterSequenceTypeFfiPlayLine: FfiConverterRustBuffer<List<F
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFfiQualityOption: FfiConverterRustBuffer<List<FfiQualityOption>> {
+    override fun read(buf: ByteBuffer): List<FfiQualityOption> {
+        val len = buf.getInt()
+        return List<FfiQualityOption>(len) {
+            FfiConverterTypeFfiQualityOption.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiQualityOption>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiQualityOption.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiQualityOption>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiQualityOption.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFfiRepoEntry: FfiConverterRustBuffer<List<FfiRepoEntry>> {
     override fun read(buf: ByteBuffer): List<FfiRepoEntry> {
         val len = buf.getInt()
@@ -5530,6 +8389,34 @@ public object FfiConverterSequenceTypeFfiSiteDescriptor: FfiConverterRustBuffer<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiSiteDescriptor.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiSourcePackSiteTiming: FfiConverterRustBuffer<List<FfiSourcePackSiteTiming>> {
+    override fun read(buf: ByteBuffer): List<FfiSourcePackSiteTiming> {
+        val len = buf.getInt()
+        return List<FfiSourcePackSiteTiming>(len) {
+            FfiConverterTypeFfiSourcePackSiteTiming.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiSourcePackSiteTiming>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiSourcePackSiteTiming.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiSourcePackSiteTiming>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiSourcePackSiteTiming.write(it, buf)
         }
     }
 }

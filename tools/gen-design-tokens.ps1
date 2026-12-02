@@ -18,6 +18,7 @@ $colorKeys = @(
     "bg",
     "bgElev",
     "bgElev2",
+    "surfaceWell",
     "fill",
     "fill2",
     "fill3",
@@ -29,28 +30,54 @@ $colorKeys = @(
     "priBg",
     "priTx",
     "accent",
+    "accentHover",
     "accentTx",
     "accentSoft",
     "accentLine",
+    "cinemaAccent",
+    "prismStart",
+    "prismMid",
+    "prismEnd",
     "ok",
     "warn",
     "err",
-    "info"
+    "info",
+    "glassFillStart",
+    "glassFillMid",
+    "glassFillEnd",
+    "glassStrongStart",
+    "glassStrongEnd",
+    "glassBorder",
+    "glassRimTop",
+    "glassRimBottom",
+    "glassShadowPrimary",
+    "glassShadowSecondary",
+    "sheetBg",
+    "sheetBorder",
+    "playerDockBg",
+    "playerDockBorder",
+    "phoneDockBg",
+    "phoneDockBorder"
 )
 
-$motionKeys = @(
-    "durPressMs",
-    "durFastMs",
-    "durMediumMs",
-    "durExitMs",
-    "durSlowMs"
-)
+$motionKeys = @($tokens.motion.PSObject.Properties | ForEach-Object { $_.Name })
+$glassKeys = @($tokens.glass.PSObject.Properties | ForEach-Object { $_.Name })
+$easeApple = @($tokens.easing.apple | ForEach-Object { [double]$_ })
 
-$radiusKeys = @(
-    "sm",
-    "md",
-    "lg",
-    "xl"
+$radiusKeys = @($tokens.radius.PSObject.Properties | ForEach-Object { $_.Name })
+$typographyKeys = @($tokens.typography.PSObject.Properties | ForEach-Object { $_.Name })
+$cinemaGlassColorKeys = @(
+    "fillStart",
+    "fillMid",
+    "fillEnd",
+    "border",
+    "rimTop",
+    "rimBottom",
+    "shadow"
+)
+$cinemaGlassRealKeys = @(
+    "blurPx",
+    "saturation"
 )
 
 function Convert-CssColorToArgb {
@@ -125,6 +152,15 @@ foreach ($key in $colorKeys) {
     $lightParsed[$key] = Convert-CssColorToArgb -Value $lightVal
 }
 
+$cinemaGlassParsed = @{}
+foreach ($key in $cinemaGlassColorKeys) {
+    $val = $tokens.cinemaGlass.$key
+    if ([string]::IsNullOrWhiteSpace($val)) {
+        throw "Missing cinemaGlass.$key in $TokensPath"
+    }
+    $cinemaGlassParsed[$key] = Convert-CssColorToArgb -Value $val
+}
+
 # Build Theme.qml
 $qmlLines = New-Object System.Collections.Generic.List[string]
 $qmlLines.Add("// GENERATED FILE - DO NOT EDIT DIRECTLY.")
@@ -136,7 +172,7 @@ $qmlLines.Add("")
 $qmlLines.Add("QtObject {")
 $qmlLines.Add("    property bool darkMode: true")
 $qmlLines.Add("")
-$qmlLines.Add("    // Canonical color tokens (Projection-Booth Warm Graphite / Archival Contact-Sheet Paper)")
+$qmlLines.Add("    // Canonical color tokens")
 foreach ($key in $colorKeys) {
     $d = $darkParsed[$key].Qml
     $l = $lightParsed[$key].Qml
@@ -152,16 +188,36 @@ $qmlLines.Add("    readonly property color textPrimary: tx")
 $qmlLines.Add("    readonly property color textSecondary: tx2")
 $qmlLines.Add("    readonly property color textMuted: tx2")
 $qmlLines.Add("    readonly property color textTertiary: tx3")
-$qmlLines.Add("    readonly property color accentHover: darkMode ? `"#E5AA4B`" : `"#B57816`"")
 $qmlLines.Add("    readonly property color border: line")
 $qmlLines.Add("    readonly property color borderSubtle: line2")
 $qmlLines.Add("    readonly property color danger: err")
 $qmlLines.Add("    readonly property color errorText: err")
 $qmlLines.Add("")
-$qmlLines.Add("    // Motion tokens (ms)")
+$qmlLines.Add("    // Motion tokens (ms / spring params)")
 foreach ($mKey in $motionKeys) {
     $mVal = [int]$tokens.motion.$mKey
     $qmlLines.Add("    readonly property int ${mKey}: $mVal")
+}
+$inv = [Globalization.CultureInfo]::InvariantCulture
+$qmlLines.Add("    // Easing: cubic-bezier for Easing.BezierSpline (control points + end point)")
+$qmlLines.Add(("    readonly property var easeAppleCurve: [{0}, {1}, {2}, {3}, 1, 1]" -f $easeApple[0].ToString($inv), $easeApple[1].ToString($inv), $easeApple[2].ToString($inv), $easeApple[3].ToString($inv)))
+$qmlLines.Add("")
+$qmlLines.Add("    // Glass material tokens")
+foreach ($gKey in $glassKeys) {
+    $gVal = ([double]$tokens.glass.$gKey).ToString($inv)
+    $qmlLines.Add("    readonly property real glass$($gKey.Substring(0,1).ToUpperInvariant() + $gKey.Substring(1)): $gVal")
+}
+$qmlLines.Add("")
+$qmlLines.Add("    // Fixed cinema dark optical glass tokens")
+foreach ($cgKey in $cinemaGlassColorKeys) {
+    $pascal = $cgKey.Substring(0, 1).ToUpperInvariant() + $cgKey.Substring(1)
+    $cgColor = $cinemaGlassParsed[$cgKey].Qml
+    $qmlLines.Add("    readonly property color cinemaGlass${pascal}: `"$cgColor`"")
+}
+foreach ($cgKey in $cinemaGlassRealKeys) {
+    $pascal = $cgKey.Substring(0, 1).ToUpperInvariant() + $cgKey.Substring(1)
+    $cgVal = ([double]$tokens.cinemaGlass.$cgKey).ToString($inv)
+    $qmlLines.Add("    readonly property real cinemaGlass${pascal}: $cgVal")
 }
 $qmlLines.Add("")
 $qmlLines.Add("    // Radius tokens (px)")
@@ -169,6 +225,13 @@ foreach ($rKey in $radiusKeys) {
     $rVal = [int]$tokens.radius.$rKey
     $pascal = $rKey.Substring(0, 1).ToUpperInvariant() + $rKey.Substring(1)
     $qmlLines.Add("    readonly property int radius${pascal}: $rVal")
+}
+$qmlLines.Add("")
+$qmlLines.Add("    // Typography scale tokens (px)")
+foreach ($tKey in $typographyKeys) {
+    $tVal = [int]$tokens.typography.$tKey
+    $pascal = $tKey.Substring(0, 1).ToUpperInvariant() + $tKey.Substring(1)
+    $qmlLines.Add("    readonly property int font${pascal}: $tVal")
 }
 $qmlLines.Add("}")
 
@@ -217,12 +280,39 @@ foreach ($mKey in $motionKeys) {
     $mVal = [int]$tokens.motion.$mKey
     $ktLines.Add("    const val ${mKey}: Int = $mVal")
 }
+$inv = [Globalization.CultureInfo]::InvariantCulture
+$ktLines.Add(("    val easeApple: FloatArray = floatArrayOf({0}f, {1}f, {2}f, {3}f)" -f $easeApple[0].ToString($inv), $easeApple[1].ToString($inv), $easeApple[2].ToString($inv), $easeApple[3].ToString($inv)))
+$ktLines.Add("}")
+$ktLines.Add("")
+$ktLines.Add("object IrisGlassTokens {")
+foreach ($gKey in $glassKeys) {
+    $gVal = ([double]$tokens.glass.$gKey).ToString($inv)
+    $ktLines.Add("    const val ${gKey}: Float = ${gVal}f")
+}
+$ktLines.Add("}")
+$ktLines.Add("")
+$ktLines.Add("object IrisCinemaGlassTokens {")
+foreach ($cgKey in $cinemaGlassColorKeys) {
+    $cgColor = $cinemaGlassParsed[$cgKey].Kotlin
+    $ktLines.Add("    val ${cgKey}: Color = $cgColor")
+}
+foreach ($cgKey in $cinemaGlassRealKeys) {
+    $cgVal = ([double]$tokens.cinemaGlass.$cgKey).ToString($inv)
+    $ktLines.Add("    const val ${cgKey}: Float = ${cgVal}f")
+}
 $ktLines.Add("}")
 $ktLines.Add("")
 $ktLines.Add("object IrisRadiusTokens {")
 foreach ($rKey in $radiusKeys) {
     $rVal = [int]$tokens.radius.$rKey
     $ktLines.Add("    const val ${rKey}: Int = $rVal")
+}
+$ktLines.Add("}")
+$ktLines.Add("")
+$ktLines.Add("object IrisTypographyTokens {")
+foreach ($tKey in $typographyKeys) {
+    $tVal = [int]$tokens.typography.$tKey
+    $ktLines.Add("    const val ${tKey}: Int = $tVal")
 }
 $ktLines.Add("}")
 

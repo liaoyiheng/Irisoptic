@@ -306,3 +306,101 @@ async fn resolve_episode_strips_inline_headers_on_direct_cms_channel() {
         other => panic!("expected Direct, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn json_parsers_race_in_parallel_filter_by_flags_and_preserve_subs_and_danmaku() {
+    use std::time::{Duration, Instant};
+
+    use iris_net::{BoxFuture, HttpFetcher};
+
+    struct RacingParserFetcher;
+
+    impl HttpFetcher for RacingParserFetcher {
+        fn get_text<'a>(
+            &'a self,
+            url: &'a str,
+            headers: &'a [HeaderEntry],
+            cancel: CancellationToken,
+        ) -> BoxFuture<'a, Result<String, IrisError>> {
+            let url = url.to_string();
+            let headers = headers.to_vec();
+            Box::pin(async move {
+                if url.starts_with("https://jx-slow.test.local/api?url=") {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(IrisError::Cancelled),
+                        _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                            return Ok(r#"{"url":"https://slow.test.local/video.m3u8"}"#.to_string());
+                        }
+                    }
+                }
+                if url.starts_with("https://jx-fast.test.local/api?url=") {
+                    assert!(
+                        headers
+                            .iter()
+                            .any(|h| h.name == "X-Parser-Token" && h.value == "secret-1"),
+                        "expected ext_headers to be forwarded"
+                    );
+                    return Ok(r#"{
+                        "url": "https://fast.test.local/4k.m3u8",
+                        "danmaku": "https://dm.test.local/ep1.xml",
+                        "format": "hls",
+                        "subs": [{"url": "https://sub.test.local/zh.srt", "name": "简体", "lang": "zh"}]
+                    }"#
+                    .to_string());
+                }
+                if url.starts_with("https://jx-other-flag.test.local/api?url=") {
+                    panic!("parser for unrelated flag should not be prioritized over matching flag");
+                }
+                Err(IrisError::Network(format!("unexpected url: {url}")))
+            })
+        }
+    }
+
+    let store = Arc::new(IrisStore::open_in_memory().expect("open store"));
+    let core = IrisCore::with_dependencies(
+        store,
+        Arc::new(RacingParserFetcher),
+        TestPlatform::desktop(),
+        Arc::new(MemorySecureStore::default()),
+    );
+    let cfg = r#"{
+        "flags": ["qq", "iqiyi"],
+        "sites": [{"key": "cms", "name": "CMS", "type": 1, "api": "https://cms.test.local/api"}],
+        "parses": [
+            {"name": "OtherOnly", "type": 1, "url": "https://jx-other-flag.test.local/api?url=", "ext": {"flag": ["mgtv"]}},
+            {"name": "SlowQQ", "type": 1, "url": "https://jx-slow.test.local/api?url=", "ext": {"flag": ["qq"]}},
+            {"name": "FastQQ", "type": 1, "url": "https://jx-fast.test.local/api?url=", "ext": {"flag": ["qq"], "header": {"X-Parser-Token": "secret-1"}}}
+        ]
+    }"#;
+    let candidate = core
+        .preview_config_text("https://cfg.test.local/race.json", cfg)
+        .expect("preview");
+    core.activate_config("cfg-race".to_string(), "Race".to_string(), candidate, 1_000)
+        .expect("activate");
+
+    let started = Instant::now();
+    let outcome = core
+        .resolve_episode(
+            "cms",
+            "v1",
+            "qq",
+            &sample_episode("https://v.qq.com/x/cover/demo.html"),
+        )
+        .await
+        .expect("resolve ok");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "fast parser should win immediately without waiting for slow parser"
+    );
+
+    match outcome {
+        ResolveOutcome::Direct(req) => {
+            assert_eq!(req.url, "https://fast.test.local/4k.m3u8");
+            assert_eq!(req.danmaku_url.as_deref(), Some("https://dm.test.local/ep1.xml"));
+            assert_eq!(req.format_hint_override.as_deref(), Some("hls"));
+            assert_eq!(req.subtitles.len(), 1);
+            assert_eq!(req.subtitles[0].url, "https://sub.test.local/zh.srt");
+        }
+        other => panic!("expected Direct, got {other:?}"),
+    }
+}

@@ -12,7 +12,7 @@ use iris_source::{DEFAULT_VIP_FLAGS, SourceAdapter, parse_tvbox_player_content};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::client::PluginProcessClient;
+use crate::client::PluginInvoker;
 use crate::protocol::PluginOp;
 
 /// Configuration binding a [`SiteDescriptor`] to an external plugin file and host client.
@@ -25,27 +25,32 @@ pub struct IpcSpiderConfig {
     pub request_timeout: Option<Duration>,
 }
 
-/// [`SourceAdapter`] backed by an out-of-process JAR or Python plugin host over NDJSON IPC.
+/// [`SourceAdapter`] backed by an external JAR or Python plugin host invoker.
 pub struct IpcSpiderAdapter {
     config: IpcSpiderConfig,
-    client: Arc<PluginProcessClient>,
+    client: Arc<dyn PluginInvoker>,
 }
 
 impl IpcSpiderAdapter {
-    pub fn new(config: IpcSpiderConfig, client: Arc<PluginProcessClient>) -> Self {
+    pub fn new(config: IpcSpiderConfig, client: Arc<dyn PluginInvoker>) -> Self {
         Self { config, client }
     }
 
-    pub fn client(&self) -> &Arc<PluginProcessClient> {
+    pub fn client(&self) -> &Arc<dyn PluginInvoker> {
         &self.client
     }
 
     async fn invoke(
         &self,
         op: PluginOp,
-        params: Value,
+        mut params: Value,
         cancel: CancellationToken,
     ) -> Result<String, IrisError> {
+        if let Some(obj) = params.as_object_mut() {
+            if !obj.contains_key("site_key") && !self.config.site.key.trim().is_empty() {
+                obj.insert("site_key".to_string(), Value::String(self.config.site.key.clone()));
+            }
+        }
         self.client
             .call_data(
                 op,

@@ -1,8 +1,10 @@
 package com.irisoptic.jarhost.loader;
 
+import android.util.Log;
 import com.github.catvod.Init;
 import com.github.catvod.Proxy;
 import com.github.catvod.crawler.Spider;
+import com.github.catvod.crawler.SpiderApi;
 import com.irisoptic.jarhost.desktop.DesktopContext;
 import com.irisoptic.jarhost.dex.DexConversionException;
 import com.irisoptic.jarhost.dex.DexConverter;
@@ -42,6 +44,7 @@ import org.json.JSONObject;
  * Local desktop host that inspects, loads, caches, and executes CatVod {@link Spider} JAR plugins.
  */
 public final class JarSpiderHost implements Closeable {
+    private static final String TAG = "JarSpiderHost";
     private static final String DEFAULT_SPIDER_PACKAGE = "com.github.catvod.spider.";
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
 
@@ -108,10 +111,15 @@ public final class JarSpiderHost implements Closeable {
     }
 
     public String home(Path jarPath, String className, String ext, boolean filter) throws Exception {
-        LoadedSpider loaded = getOrLoad(jarPath, className, ext);
+        return home(jarPath, className, ext, null, filter);
+    }
+
+    public String home(Path jarPath, String className, String ext, String siteKey, boolean filter) throws Exception {
+        LoadedSpider loaded = getOrLoad(jarPath, className, ext, siteKey);
         return runWithTimeout(() -> {
             String homeJson = nonNull(loaded.spider().homeContent(filter));
-            return mergeHomeVideoFallback(loaded.spider(), homeJson);
+            String merged = mergeHomeVideoFallback(loaded.spider(), homeJson);
+            return proxyBridge.rewriteUrls(merged, effectiveSiteKey(loaded), proxyPortProvider);
         });
     }
 
@@ -124,10 +132,27 @@ public final class JarSpiderHost implements Closeable {
             boolean filter,
             HashMap<String, String> extend
     ) throws Exception {
-        LoadedSpider loaded = getOrLoad(jarPath, className, ext);
+        return list(jarPath, className, ext, null, tid, pg, filter, extend);
+    }
+
+    public String list(
+            Path jarPath,
+            String className,
+            String ext,
+            String siteKey,
+            String tid,
+            String pg,
+            boolean filter,
+            HashMap<String, String> extend
+    ) throws Exception {
+        LoadedSpider loaded = getOrLoad(jarPath, className, ext, siteKey);
         HashMap<String, String> safeExtend = extend == null ? new HashMap<>() : new HashMap<>(extend);
         String page = (pg == null || pg.isBlank()) ? "1" : pg;
-        return runWithTimeout(() -> nonNull(loaded.spider().categoryContent(tid, page, filter, safeExtend)));
+        return runWithTimeout(() -> proxyBridge.rewriteUrls(
+                nonNull(loaded.spider().categoryContent(tid, page, filter, safeExtend)),
+                effectiveSiteKey(loaded),
+                proxyPortProvider
+        ));
     }
 
     public String search(
@@ -138,19 +163,40 @@ public final class JarSpiderHost implements Closeable {
             boolean quick,
             String pg
     ) throws Exception {
-        LoadedSpider loaded = getOrLoad(jarPath, className, ext);
+        return search(jarPath, className, ext, null, key, quick, pg);
+    }
+
+    public String search(
+            Path jarPath,
+            String className,
+            String ext,
+            String siteKey,
+            String key,
+            boolean quick,
+            String pg
+    ) throws Exception {
+        LoadedSpider loaded = getOrLoad(jarPath, className, ext, siteKey);
         return runWithTimeout(() -> {
-            if (pg != null && !pg.isBlank()) {
-                return nonNull(loaded.spider().searchContent(key, quick, pg));
-            }
-            return nonNull(loaded.spider().searchContent(key, quick));
+            String raw = (pg != null && !pg.isBlank())
+                    ? nonNull(loaded.spider().searchContent(key, quick, pg))
+                    : nonNull(loaded.spider().searchContent(key, quick));
+            return proxyBridge.rewriteUrls(raw, effectiveSiteKey(loaded), proxyPortProvider);
         });
     }
 
     public String detail(Path jarPath, String className, String ext, List<String> ids) throws Exception {
-        LoadedSpider loaded = getOrLoad(jarPath, className, ext);
+        return detail(jarPath, className, ext, null, ids);
+    }
+
+    public String detail(Path jarPath, String className, String ext, String siteKey, List<String> ids)
+            throws Exception {
+        LoadedSpider loaded = getOrLoad(jarPath, className, ext, siteKey);
         List<String> safeIds = ids == null ? Collections.emptyList() : List.copyOf(ids);
-        return runWithTimeout(() -> nonNull(loaded.spider().detailContent(safeIds)));
+        return runWithTimeout(() -> proxyBridge.rewriteUrls(
+                nonNull(loaded.spider().detailContent(safeIds)),
+                effectiveSiteKey(loaded),
+                proxyPortProvider
+        ));
     }
 
     public String play(
@@ -161,15 +207,29 @@ public final class JarSpiderHost implements Closeable {
             String id,
             List<String> vipFlags
     ) throws Exception {
-        LoadedSpider loaded = getOrLoad(jarPath, className, ext);
+        return play(jarPath, className, ext, null, flag, id, vipFlags);
+    }
+
+    public String play(
+            Path jarPath,
+            String className,
+            String ext,
+            String siteKey,
+            String flag,
+            String id,
+            List<String> vipFlags
+    ) throws Exception {
+        LoadedSpider loaded = getOrLoad(jarPath, className, ext, siteKey);
         List<String> safeVip = vipFlags == null ? Collections.emptyList() : List.copyOf(vipFlags);
-        return runWithTimeout(() -> proxyBridge.rewritePlayUrls(
+        return runWithTimeout(() -> proxyBridge.rewriteUrls(
                 nonNull(loaded.spider().playerContent(flag, id, safeVip)),
+                effectiveSiteKey(loaded),
                 proxyPortProvider
         ));
     }
 
-    private LoadedSpider getOrLoad(Path jarPath, String className, String ext) throws SpiderLoadException {
+    private LoadedSpider getOrLoad(Path jarPath, String className, String ext, String siteKey)
+            throws SpiderLoadException {
         if (jarPath == null) {
             throw new SpiderLoadException("INVALID_REQUEST", "jar_path is required");
         }
@@ -177,8 +237,12 @@ public final class JarSpiderHost implements Closeable {
             throw new SpiderLoadException("INVALID_REQUEST", "class_name is required");
         }
         Path normalized = jarPath.toAbsolutePath().normalize();
+        String trimmedClass = className.trim();
         String safeExt = ext == null ? "" : ext;
-        SpiderKey key = new SpiderKey(normalized, className.trim(), safeExt);
+        String resolvedSiteKey = (siteKey == null || siteKey.isBlank())
+                ? deriveSiteKey(trimmedClass)
+                : siteKey.trim();
+        SpiderKey key = new SpiderKey(normalized, trimmedClass, safeExt, resolvedSiteKey);
 
         LoadedSpider existing = loadedSpiders.get(key);
         if (existing != null) {
@@ -190,7 +254,7 @@ public final class JarSpiderHost implements Closeable {
             if (existing != null) {
                 return existing;
             }
-            LoadedSpider created = loadNew(normalized, className.trim(), safeExt);
+            LoadedSpider created = loadNew(normalized, trimmedClass, safeExt, resolvedSiteKey);
             loadedSpiders.put(key, created);
             return created;
         }
@@ -215,6 +279,10 @@ public final class JarSpiderHost implements Closeable {
             return created;
         } catch (Throwable ex) {
             closeQuietly(created);
+            Throwable root = unwrapRootCause(ex);
+            if (root instanceof UnsatisfiedLinkError) {
+                throw new SpiderLoadException("UNSUPPORTED_NATIVE_LIB", buildRuntimeNativeError(root), ex);
+            }
             throw new SpiderLoadException(
                     "SPIDER_INIT_FAILED",
                     formatThrowable("Failed to initialize plugin class loader", ex),
@@ -223,7 +291,8 @@ public final class JarSpiderHost implements Closeable {
         }
     }
 
-    private LoadedSpider loadNew(Path jarPath, String className, String ext) throws SpiderLoadException {
+    private LoadedSpider loadNew(Path jarPath, String className, String ext, String siteKey)
+            throws SpiderLoadException {
         SpiderClassLoader classLoader = getOrCreateJarClassLoader(jarPath);
         try {
             Class<?> rawClass = loadSpiderClass(classLoader, className);
@@ -234,17 +303,23 @@ public final class JarSpiderHost implements Closeable {
                 );
             }
             Spider spider = (Spider) rawClass.getDeclaredConstructor().newInstance();
-            if (ext.isEmpty()) {
-                spider.init(context);
-            } else {
-                spider.init(context, ext);
-            }
+            spider.siteKey = siteKey;
+            spider.initApi(new SpiderApi(proxyPortProvider));
+            spider.init(context, ext);
             return new LoadedSpider(spider, classLoader, className);
         } catch (SpiderLoadException ex) {
             throw ex;
         } catch (ClassNotFoundException ex) {
+            InspectionResult recheck = inspector.inspect(jarPath, className);
+            if (recheck.status() == InspectionStatus.UNSUPPORTED_NATIVE_LIB) {
+                throw new SpiderLoadException("UNSUPPORTED_NATIVE_LIB", recheck.message(), ex);
+            }
             throw new SpiderLoadException("CLASS_NOT_FOUND", "Spider class not found: " + className, ex);
         } catch (Throwable ex) {
+            Throwable root = unwrapRootCause(ex);
+            if (root instanceof UnsatisfiedLinkError) {
+                throw new SpiderLoadException("UNSUPPORTED_NATIVE_LIB", buildRuntimeNativeError(root), ex);
+            }
             throw new SpiderLoadException(
                     "SPIDER_INIT_FAILED",
                     formatThrowable("Failed to initialize spider", ex),
@@ -263,8 +338,9 @@ public final class JarSpiderHost implements Closeable {
             initMethod.invoke(null, context);
         } catch (ClassNotFoundException | NoSuchMethodException ignored) {
             // Optional plugin-bundled Init class.
-        } catch (Throwable ignored) {
-            // Best-effort plugin Init; spider.init(...) will surface any fatal error.
+        } catch (Throwable ex) {
+            // Best-effort plugin Init (e.g. Linux chmod calls on Windows); log and continue.
+            Log.w(TAG, formatThrowable("Non-fatal error in " + initClassName + ".init(Context)", ex));
         }
     }
 
@@ -408,11 +484,39 @@ public final class JarSpiderHost implements Closeable {
             throw ex;
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause();
+            Throwable root = unwrapRootCause(cause);
+            if (root instanceof UnsatisfiedLinkError) {
+                throw new SpiderLoadException("UNSUPPORTED_NATIVE_LIB", buildRuntimeNativeError(root), cause);
+            }
             if (cause instanceof Exception e) {
                 throw e;
             }
             throw new RuntimeException(cause);
         }
+    }
+
+    public static String deriveSiteKey(String className) {
+        if (className == null || className.isBlank()) {
+            return "";
+        }
+        String trimmed = className.trim();
+        int dot = trimmed.lastIndexOf('.');
+        return (dot >= 0 && dot + 1 < trimmed.length()) ? trimmed.substring(dot + 1) : trimmed;
+    }
+
+    private static String effectiveSiteKey(LoadedSpider loaded) {
+        String key = loaded.spider().siteKey;
+        if (key != null && !key.isBlank()) {
+            return key.trim();
+        }
+        return deriveSiteKey(loaded.className());
+    }
+
+    private static String buildRuntimeNativeError(Throwable root) {
+        String detail = root != null && root.getMessage() != null && !root.getMessage().isBlank()
+                ? root.getMessage()
+                : "native library";
+        return "该站源依赖 Android ARM 原生库（" + detail + "），Windows 桌面端无法直接运行，请在 Android 手机/TV 端使用";
     }
 
     private static String nonNull(String value) {
@@ -445,6 +549,6 @@ public final class JarSpiderHost implements Closeable {
         executor.shutdownNow();
     }
 
-    private record SpiderKey(Path jarPath, String className, String ext) {
+    private record SpiderKey(Path jarPath, String className, String ext, String siteKey) {
     }
 }

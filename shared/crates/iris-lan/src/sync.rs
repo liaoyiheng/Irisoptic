@@ -104,14 +104,11 @@ pub fn merge_sync_snapshot(
         store.clear_favorites()?;
         store.clear_watch_history()?;
 
-        for fav in &sanitized_favorites {
-            store.upsert_favorite(fav)?;
-            report.favorites_added += 1;
-        }
-        for rec in &sanitized_history {
-            store.upsert_watch_history(rec)?;
-            report.history_added += 1;
-        }
+        store.upsert_favorites_batch(&sanitized_favorites)?;
+        report.favorites_added += sanitized_favorites.len();
+
+        store.upsert_watch_history_batch(&sanitized_history)?;
+        report.history_added += sanitized_history.len();
         return Ok(report);
     }
 
@@ -121,14 +118,15 @@ pub fn merge_sync_snapshot(
         .map(|fav| (fav.media_key.clone(), fav))
         .collect();
 
-    for fav in &sanitized_favorites {
+    let mut favorites_to_upsert = Vec::new();
+    for fav in sanitized_favorites {
         match existing_favorites.get(&fav.media_key) {
             None => {
-                store.upsert_favorite(fav)?;
+                favorites_to_upsert.push(fav);
                 report.favorites_added += 1;
             }
             Some(local) if fav.added_at_ms > local.added_at_ms => {
-                store.upsert_favorite(fav)?;
+                favorites_to_upsert.push(fav);
                 report.favorites_updated += 1;
             }
             Some(_) => {
@@ -136,6 +134,7 @@ pub fn merge_sync_snapshot(
             }
         }
     }
+    store.upsert_favorites_batch(&favorites_to_upsert)?;
 
     let existing_history: HashMap<MediaKey, WatchHistoryRecord> = store
         .list_watch_history(u32::MAX)?
@@ -143,14 +142,15 @@ pub fn merge_sync_snapshot(
         .map(|rec| (rec.media_key.clone(), rec))
         .collect();
 
-    for rec in &sanitized_history {
+    let mut history_to_upsert = Vec::new();
+    for rec in sanitized_history {
         match existing_history.get(&rec.media_key) {
             None => {
-                store.upsert_watch_history(rec)?;
+                history_to_upsert.push(rec);
                 report.history_added += 1;
             }
             Some(local) if rec.updated_at_ms > local.updated_at_ms => {
-                store.upsert_watch_history(rec)?;
+                history_to_upsert.push(rec);
                 report.history_updated += 1;
             }
             Some(_) => {
@@ -158,6 +158,7 @@ pub fn merge_sync_snapshot(
             }
         }
     }
+    store.upsert_watch_history_batch(&history_to_upsert)?;
 
     Ok(report)
 }

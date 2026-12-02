@@ -1,35 +1,94 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
+import Irisoptic.Desktop
 
 Item {
     id: centerOverlay
 
+    property bool isPlaying: true
+    property bool compact: false
+    property bool suppressPauseBadge: false
+    property string pausedCaption: "已暂停 · 点击继续播放"
     property bool isBuffering: false
     property int bufferingPercent: 0
     property bool isIdleOrReady: true
     property string activeMediaTitle: ""
     property string activeMediaUrl: ""
     property string playerError: ""
+    property Item backdropSource: null
     property string feedbackIcon: "play"
+    property string feedbackText: ""
+    property int feedbackSide: 0
+    property bool feedbackShown: false
+    property real feedbackProgress: 0
+    readonly property int feedbackHoldMs: 780
     property bool hasLines: false
     property string switchToastText: ""
+
+    readonly property bool showPausedOverlay: !isPlaying && !isBuffering && !isIdleOrReady && playerError.length === 0 && !suppressPauseBadge
+    readonly property bool feedbackMuted: feedbackIcon === "vol" && feedbackText.indexOf("静音") >= 0
 
     signal openLocalFileRequested()
     signal clearErrorRequested()
     signal retryPlaybackRequested()
     signal switchLineRequested()
     signal exitRequested()
+    signal resumeRequested()
 
-    function showFeedback(iconName) {
-        if (iconName && feedbackIcon !== iconName) {
-            feedbackIcon = iconName
+    function showFeedback(iconName, label, side) {
+        feedbackIcon = iconName
+        feedbackText = label
+        feedbackSide = side
+        if (!feedbackShown) {
+            feedbackMotion.stop()
+            feedbackProgress = Motion.reduced ? 1 : 0
+            feedbackShown = true
+            feedbackMotion.to = 1
+            feedbackMotion.start()
         }
-        feedbackAnim.restart()
+        feedbackHold.restart()
+    }
+
+    Timer {
+        id: feedbackHold
+        interval: centerOverlay.feedbackHoldMs
+        onTriggered: {
+            centerOverlay.feedbackShown = false
+            feedbackMotion.stop()
+            feedbackMotion.to = 0
+            feedbackMotion.start()
+        }
+    }
+    NumberAnimation {
+        id: feedbackMotion
+        target: centerOverlay; property: "feedbackProgress"
+        duration: Motion.reduced ? 0 : Theme.durOverlayMs
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Theme.easeAppleCurve
+    }
+
+    // Measured Screening-Room Dim While Paused or Buffering (bg-black/32)
+    Rectangle {
+        anchors.fill: parent
+        color: "#52000000"
+        opacity: (centerOverlay.showPausedOverlay || centerOverlay.isBuffering) ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            NumberAnimation {
+                duration: Motion.reduced ? 0 : Theme.durFastMs
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.easeAppleCurve
+            }
+        }
     }
 
     // Soft top auto-switch / line-change status capsule
-    Rectangle {
+    GlassSurface {
+        variant: "playerDock"
+        backdropSource: centerOverlay.backdropSource
         visible: centerOverlay.switchToastText.length > 0
         anchors.top: parent.top
         anchors.topMargin: 76
@@ -37,9 +96,6 @@ Item {
         implicitWidth: Math.min(parent.width - 48, switchToastRow.implicitWidth + 28)
         implicitHeight: 34
         radius: 17
-        color: "#E0141418"
-        border.width: 1
-        border.color: "#4D0A84FF"
         z: 12
 
         RowLayout {
@@ -48,95 +104,282 @@ Item {
             spacing: 8
 
             Rectangle {
-                width: 8
-                height: 8
-                radius: 4
-                color: Theme.accent
+                implicitWidth: 7
+                implicitHeight: 7
+                radius: 3.5
+                color: Theme.cinemaAccent
             }
 
             Text {
                 text: centerOverlay.switchToastText
-                color: "#F5F5F7"
+                color: "#F5F7FC"
                 font.pixelSize: 12
                 font.weight: Font.Medium
+                font.features: ({ "tnum": 1 })
                 elide: Text.ElideRight
                 Layout.maximumWidth: Math.max(180, centerOverlay.width - 104)
             }
         }
     }
 
-    // Center subtle play/pause tap feedback
-    Rectangle {
-        id: centerFeedbackBadge
+    // Transient Seek / Audio / Lock Feedback Readout (1:1 PlayerCenterOverlays.tsx)
+    GlassSurface {
         anchors.centerIn: parent
-        width: 64
-        height: 64
-        radius: 32
-        color: "#BA121216"
-        border.width: 1
-        border.color: "#29FFFFFF"
-        opacity: 0.0
-        scale: 0.85
-        visible: opacity > 0.01
+        anchors.verticalCenterOffset: centerOverlay.showPausedOverlay ? -centerOverlay.height * 0.24 : 0
+        anchors.horizontalCenterOffset: centerOverlay.feedbackSide * parent.width / 4
+        width: feedbackRow.implicitWidth + 32
+        height: 36
+        radius: height / 2
+        variant: "playerDock"
+        backdropSource: centerOverlay.backdropSource
+        opacity: centerOverlay.feedbackProgress
+        visible: opacity > 0
+        z: 5
+        scale: Motion.reduced || centerOverlay.feedbackSide !== 0 ? 1
+            : 1 + (1 - opacity) * (centerOverlay.feedbackShown ? -0.10 : 0.05)
+        transform: Translate { x: Motion.reduced ? 0 : centerOverlay.feedbackSide * (1 - centerOverlay.feedbackProgress) * 12 }
 
-        IrisIcon {
-            anchors.centerIn: parent
-            anchors.horizontalCenterOffset: centerOverlay.feedbackIcon === "play" ? 2 : 0
-            name: centerOverlay.feedbackIcon
-            size: 24
-            color: "#F5F5F7"
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.width: 1
+            border.color: Qt.rgba(Theme.prismStart.r, Theme.prismStart.g, Theme.prismStart.b, 0.34)
         }
 
-        SequentialAnimation {
-            id: feedbackAnim
-            ParallelAnimation {
-                NumberAnimation { target: centerFeedbackBadge; property: "opacity"; from: 0.0; to: 1.0; duration: 110; easing.type: Easing.OutCubic }
-                NumberAnimation { target: centerFeedbackBadge; property: "scale"; from: 0.84; to: 1.0; duration: 130; easing.type: Easing.OutCubic }
+        RowLayout {
+            id: feedbackRow
+            anchors.centerIn: parent
+            spacing: 8
+            IrisIcon {
+                name: centerOverlay.feedbackIcon
+                size: 15
+                color: centerOverlay.feedbackMuted ? "#FFFFFF" : Theme.cinemaAccent
             }
-            PauseAnimation { duration: 180 }
-            ParallelAnimation {
-                NumberAnimation { target: centerFeedbackBadge; property: "opacity"; from: 1.0; to: 0.0; duration: 220; easing.type: Easing.OutCubic }
-                NumberAnimation { target: centerFeedbackBadge; property: "scale"; from: 1.0; to: 1.12; duration: 220; easing.type: Easing.OutCubic }
+            Text {
+                text: centerOverlay.feedbackText
+                color: "#FFFFFF"
+                font.pixelSize: 13
+                font.weight: Font.Medium
+                font.features: ({ "tnum": 1 })
             }
         }
     }
 
-    // Restrained Buffering / Loading Indicator
-    Rectangle {
+    // 1. Optical Stream Handshake & Buffering HUD (1:1 PlayerCenterOverlays.tsx)
+    GlassSurface {
+        variant: "playerDock"
+        backdropSource: centerOverlay.backdropSource
         visible: centerOverlay.isBuffering
         anchors.centerIn: parent
-        implicitWidth: bufRow.implicitWidth + 28
-        implicitHeight: 40
-        radius: 20
-        color: "#CC121216"
-        border.width: 1
-        border.color: "#24FFFFFF"
+        implicitWidth: Math.min(parent.width - 32, bufRow.implicitWidth + (centerOverlay.compact ? 32 : 40))
+        implicitHeight: centerOverlay.compact ? 52 : 66
+        radius: 18
+        z: 4
+
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.width: 1
+            border.color: Qt.rgba(Theme.prismStart.r, Theme.prismStart.g, Theme.prismStart.b, 0.30)
+        }
 
         RowLayout {
             id: bufRow
             anchors.centerIn: parent
-            spacing: 10
+            spacing: 14
 
-            Rectangle {
-                width: 10
-                height: 10
-                radius: 5
-                color: Theme.accent
-                SequentialAnimation on opacity {
-                    running: centerOverlay.isBuffering
-                    loops: Animation.Infinite
-                    NumberAnimation { from: 1.0; to: 0.3; duration: 650; easing.type: Easing.InOutSine }
-                    NumberAnimation { from: 0.3; to: 1.0; duration: 650; easing.type: Easing.InOutSine }
+            // OpticalSpinner: spectral prism arc + counter-rotating reticle + cyan core
+            Item {
+                id: spinnerRoot
+                readonly property int sz: centerOverlay.compact ? 30 : 38
+                implicitWidth: sz
+                implicitHeight: sz
+
+                Canvas {
+                    id: outerArc
+                    anchors.fill: parent
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.reset()
+                        ctx.clearRect(0, 0, width, height)
+                        var cx = width / 2
+                        var cy = height / 2
+                        var r = Math.max(4, Math.min(cx, cy) - 3)
+                        ctx.beginPath()
+                        ctx.arc(cx, cy, r, 0, Math.PI * 2)
+                        ctx.strokeStyle = "rgba(245, 247, 252, 0.16)"
+                        ctx.lineWidth = 2
+                        ctx.stroke()
+
+                        var grad = ctx.createLinearGradient(0, 0, width, height)
+                        grad.addColorStop(0.0, Theme.prismStart.toString())
+                        grad.addColorStop(0.48, Theme.prismMid.toString())
+                        grad.addColorStop(0.92, Theme.prismEnd.toString())
+                        grad.addColorStop(1.0, "rgba("
+                            + Math.round(Theme.prismEnd.r * 255) + ", "
+                            + Math.round(Theme.prismEnd.g * 255) + ", "
+                            + Math.round(Theme.prismEnd.b * 255) + ", 0)")
+                        ctx.beginPath()
+                        ctx.arc(cx, cy, r, -Math.PI / 2, Math.PI * 0.65)
+                        ctx.strokeStyle = grad
+                        ctx.lineWidth = 2.8
+                        ctx.lineCap = "round"
+                        ctx.stroke()
+                    }
+                    RotationAnimator on rotation {
+                        from: 0; to: 360; duration: 1100; loops: Animation.Infinite
+                        running: centerOverlay.isBuffering && !Motion.reduced
+                    }
+                }
+
+                Canvas {
+                    id: innerReticle
+                    anchors.fill: parent
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.reset()
+                        ctx.clearRect(0, 0, width, height)
+                        var cx = width / 2
+                        var cy = height / 2
+                        var r = Math.max(3, Math.min(cx, cy) * 0.5)
+                        ctx.setLineDash([3, 5])
+                        ctx.beginPath()
+                        ctx.arc(cx, cy, r, 0, Math.PI * 2)
+                        ctx.strokeStyle = "rgba(245, 247, 252, 0.34)"
+                        ctx.lineWidth = 1.2
+                        ctx.stroke()
+                    }
+                    RotationAnimator on rotation {
+                        from: 360; to: 0; duration: 2200; loops: Animation.Infinite
+                        running: centerOverlay.isBuffering && !Motion.reduced
+                    }
+                }
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 6
+                    height: 6
+                    radius: 3
+                    color: Theme.cinemaAccent
+                    layer.enabled: true
+                    layer.effect: MultiEffect {
+                        shadowEnabled: true
+                        shadowColor: Theme.cinemaAccent
+                        blurMax: 8
+                        shadowBlur: 1
+                    }
                 }
             }
 
+            ColumnLayout {
+                spacing: 2
+                Layout.maximumWidth: 280
+
+                Text {
+                    Layout.fillWidth: true
+                    text: centerOverlay.bufferingPercent > 0 && centerOverlay.bufferingPercent < 100
+                        ? ("正在缓冲 · " + centerOverlay.bufferingPercent + "%")
+                        : "正在加载片源..."
+                    color: "#FFFFFF"
+                    font.pixelSize: centerOverlay.compact ? 12.5 : 14
+                    font.weight: Font.DemiBold
+                    font.features: ({ "tnum": 1 })
+                    elide: Text.ElideRight
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: centerOverlay.activeMediaTitle.length > 0
+                        ? centerOverlay.activeMediaTitle
+                        : "光学流管线握手中"
+                    color: "#A3F5F7FC"
+                    font.pixelSize: centerOverlay.compact ? 10.5 : 11.5
+                    font.features: ({ "tnum": 1 })
+                    elide: Text.ElideRight
+                }
+            }
+        }
+    }
+
+    // 2. Centered Optical Glass Play Trigger When Paused (1:1 PlayerCenterOverlays.tsx)
+    ColumnLayout {
+        anchors.centerIn: parent
+        visible: centerOverlay.showPausedOverlay
+        spacing: 12
+        z: 4
+
+        Button {
+            id: resumeButton
+            Layout.alignment: Qt.AlignHCenter
+            readonly property int sz: centerOverlay.compact ? 56 : 72
+            implicitWidth: sz
+            implicitHeight: sz
+            padding: 0
+            hoverEnabled: true
+            Accessible.name: "继续播放"
+            onClicked: centerOverlay.resumeRequested()
+            PressScale { pressed: resumeButton.down; hoverScale: 1.05; pressScale: 0.96 }
+
+            contentItem: Item {
+                IrisIcon {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: 2
+                    name: "play"
+                    size: centerOverlay.compact ? 24 : 28
+                    color: resumeButton.hovered ? "#090A0E" : "#FFFFFF"
+                }
+            }
+
+            background: Item {
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -1.5
+                    radius: height / 2
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: Qt.rgba(Theme.prismStart.r, Theme.prismStart.g, Theme.prismStart.b, 0.42)
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: resumeButton.hovered ? "#FFFFFF" : "#C70D0F18"
+                    border.width: 1
+                    border.color: resumeButton.hovered ? "#FFFFFF" : "#4DFFFFFF"
+                    Behavior on color {
+                        ColorAnimation { duration: Motion.reduced ? 0 : Theme.durPressMs }
+                    }
+                    layer.enabled: true
+                    layer.effect: MultiEffect {
+                        shadowEnabled: true
+                        shadowBlur: 0.85
+                        shadowVerticalOffset: 10
+                        shadowColor: "#E0000000"
+                    }
+                }
+            }
+        }
+
+        GlassSurface {
+            Layout.alignment: Qt.AlignHCenter
+            visible: centerOverlay.pausedCaption.length > 0
+            variant: "playerDock"
+            radius: height / 2
+            backdropSource: centerOverlay.backdropSource
+            implicitWidth: pausedCaptionText.implicitWidth + 28
+            implicitHeight: centerOverlay.compact ? 26 : 30
+
             Text {
-                text: centerOverlay.bufferingPercent > 0 && centerOverlay.bufferingPercent < 100
-                    ? ("缓冲中 " + centerOverlay.bufferingPercent + "%")
-                    : "正在加载片源..."
-                color: "#F5F5F7"
-                font.family: "Consolas"
-                font.pixelSize: 12
+                id: pausedCaptionText
+                anchors.centerIn: parent
+                text: centerOverlay.pausedCaption
+                color: "#EBF5F7FC"
+                font.pixelSize: centerOverlay.compact ? 10.5 : 12
+                font.weight: Font.Medium
+                font.features: ({ "tnum": 1 })
             }
         }
     }
@@ -146,65 +389,57 @@ Item {
         anchors.centerIn: parent
         visible: centerOverlay.isIdleOrReady && centerOverlay.playerError.length === 0
         spacing: 14
+        z: 3
 
-        Rectangle {
+        GlassSurface {
             Layout.alignment: Qt.AlignHCenter
-            width: 56
-            height: 56
-            radius: 16
-            color: "#141418"
-            border.width: 1
-            border.color: "#24FFFFFF"
-            IrisIcon { anchors.centerIn: parent; name: "film"; size: 24; color: "#F5F5F7" }
+            variant: "playerDock"
+            radius: 18
+            backdropSource: centerOverlay.backdropSource
+            implicitWidth: 58
+            implicitHeight: 58
+            IrisIcon { anchors.centerIn: parent; isBrandMark: true; size: 26; color: Theme.cinemaAccent }
         }
 
         Text {
             Layout.alignment: Qt.AlignHCenter
-            text: centerOverlay.activeMediaTitle.length > 0 ? centerOverlay.activeMediaTitle : "libmpv 影院播放器已就绪"
-            color: "#F5F5F7"
+            text: centerOverlay.activeMediaTitle.length > 0 ? centerOverlay.activeMediaTitle : "准备放映"
+            color: "#F5F7FC"
             font.pixelSize: 18
             font.weight: Font.DemiBold
         }
 
         Text {
             Layout.alignment: Qt.AlignHCenter
-            text: "D3D11VA 硬解 · 外挂 ASS/SRT 字幕 · 原生 HDR 输出"
-            color: "#A1A1AA"
+            text: "选择剧集或打开本地视频开始播放"
+            color: "#8CF5F7FC"
             font.pixelSize: 12
         }
 
-        Button {
+        CinemaPillButton {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 4
-            scale: down ? 0.96 : 1.0
-            Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
+            variant: "cinema"
+            buttonHeight: 38
+            fontSize: 13
+            iconName: "folder"
+            iconSize: 14
+            text: "打开本地视频"
             onClicked: centerOverlay.openLocalFileRequested()
-            contentItem: RowLayout {
-                spacing: 8
-                IrisIcon { name: "folder"; size: 14; color: "#09090B" }
-                Text { text: "打开本地视频"; color: "#09090B"; font.pixelSize: 13; font.weight: Font.DemiBold }
-            }
-            background: Rectangle {
-                implicitWidth: 144
-                implicitHeight: 38
-                radius: 11
-                color: parent.hovered ? "#FFFFFF" : "#F5F5F7"
-            }
         }
     }
 
     // Restrained Center-Upper Error Card (with Retry + Return)
-    Rectangle {
+    GlassSurface {
+        variant: "playerDock"
+        backdropSource: centerOverlay.backdropSource
         visible: centerOverlay.playerError.length > 0
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: -20
         width: Math.min(parent.width - 48, 460)
         implicitHeight: errCol.implicitHeight + 36
-        radius: 16
-        color: "#EE141418"
-        border.width: 1
-        border.color: "#3DFF453A"
+        radius: 18
         z: 10
 
         ColumnLayout {
@@ -218,8 +453,8 @@ Item {
                 spacing: 8
 
                 Rectangle {
-                    width: 8
-                    height: 8
+                    implicitWidth: 8
+                    implicitHeight: 8
                     radius: 4
                     color: Theme.err
                 }
@@ -227,30 +462,26 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     text: "播放遇到问题"
-                    color: "#F5F5F7"
+                    color: "#F5F7FC"
                     font.pixelSize: 14
                     font.weight: Font.DemiBold
                 }
 
-                Button {
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    padding: 0
+                CinemaPillButton {
+                    variant: "circle"
+                    glassVariant: "playerDock"
+                    buttonHeight: 28
+                    iconName: "x"
+                    iconSize: 13
+                    Accessible.name: "关闭错误提示"
                     onClicked: centerOverlay.clearErrorRequested()
-                    contentItem: Item {
-                        IrisIcon { anchors.centerIn: parent; name: "x"; size: 13; color: "#A1A1AA" }
-                    }
-                    background: Rectangle {
-                        radius: 7
-                        color: parent.hovered ? "#22FFFFFF" : "transparent"
-                    }
                 }
             }
 
             Text {
                 Layout.fillWidth: true
                 text: centerOverlay.playerError
-                color: "#D4D4D8"
+                color: "#BDF5F7FC"
                 font.pixelSize: 12
                 lineHeight: 1.45
                 wrapMode: Text.Wrap
@@ -263,9 +494,13 @@ Item {
                 Layout.topMargin: 4
                 spacing: 10
 
-                Button {
-                    scale: down ? 0.96 : 1.0
-                    Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
+                CinemaPillButton {
+                    variant: "cinema"
+                    buttonHeight: 34
+                    fontSize: 12
+                    iconName: centerOverlay.activeMediaUrl.length > 0 ? "refresh" : "folder"
+                    iconSize: 13
+                    text: centerOverlay.activeMediaUrl.length > 0 ? "重试播放" : "打开本地文件"
                     onClicked: {
                         if (centerOverlay.activeMediaUrl.length > 0) {
                             centerOverlay.retryPlaybackRequested()
@@ -273,65 +508,28 @@ Item {
                             centerOverlay.openLocalFileRequested()
                         }
                     }
-                    contentItem: RowLayout {
-                        spacing: 6
-                        IrisIcon {
-                            name: centerOverlay.activeMediaUrl.length > 0 ? "refresh" : "folder"
-                            size: 13
-                            color: "#09090B"
-                        }
-                        Text {
-                            text: centerOverlay.activeMediaUrl.length > 0 ? "重试播放" : "打开本地文件"
-                            color: "#09090B"
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                        }
-                    }
-                    background: Rectangle {
-                        implicitWidth: parent.contentItem.implicitWidth + 24
-                        implicitHeight: 34
-                        radius: 9
-                        color: parent.hovered ? "#FFFFFF" : "#F5F5F7"
-                    }
                 }
 
-                Button {
+                CinemaPillButton {
                     visible: centerOverlay.hasLines
-                    scale: down ? 0.96 : 1.0
-                    Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
+                    variant: "frosted"
+                    active: true
+                    buttonHeight: 34
+                    fontSize: 12
+                    iconName: "layers"
+                    iconSize: 13
+                    text: "切换线路"
                     onClicked: centerOverlay.switchLineRequested()
-                    contentItem: RowLayout {
-                        spacing: 6
-                        IrisIcon { name: "layers"; size: 13; color: "#F5F5F7" }
-                        Text { text: "切换线路"; color: "#F5F5F7"; font.pixelSize: 12; font.weight: Font.DemiBold }
-                    }
-                    background: Rectangle {
-                        implicitWidth: parent.contentItem.implicitWidth + 22
-                        implicitHeight: 34
-                        radius: 9
-                        color: parent.hovered ? "#470A84FF" : "#2E0A84FF"
-                        border.width: 1
-                        border.color: "#660A84FF"
-                    }
                 }
 
-                Button {
-                    scale: down ? 0.96 : 1.0
-                    Behavior on scale { NumberAnimation { duration: Theme.durPressMs; easing.type: Easing.OutCubic } }
+                CinemaPillButton {
+                    variant: "frosted"
+                    buttonHeight: 34
+                    fontSize: 12
+                    iconName: "chevL"
+                    iconSize: 13
+                    text: "返回"
                     onClicked: centerOverlay.exitRequested()
-                    contentItem: RowLayout {
-                        spacing: 5
-                        IrisIcon { name: "chevL"; size: 13; color: "#F5F5F7" }
-                        Text { text: "返回"; color: "#F5F5F7"; font.pixelSize: 12; font.weight: Font.Medium }
-                    }
-                    background: Rectangle {
-                        implicitWidth: 82
-                        implicitHeight: 34
-                        radius: 9
-                        color: parent.hovered ? "#2BFFFFFF" : "#18FFFFFF"
-                        border.width: 1
-                        border.color: "#28FFFFFF"
-                    }
                 }
 
                 Item { Layout.fillWidth: true }

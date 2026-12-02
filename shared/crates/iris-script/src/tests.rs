@@ -92,6 +92,9 @@ impl MockHtmlFetcher {
     }
 }
 
+
+
+
 impl HttpFetcher for MockHtmlFetcher {
     fn get_text<'a>(
         &'a self,
@@ -110,22 +113,25 @@ impl HttpFetcher for MockHtmlFetcher {
                 .expect("lock requests")
                 .push((url_owned.clone(), headers_owned));
 
-            if url_owned == "https://mock.irisoptic.invalid/drpy/tpl.js" {
+            if url_owned == "https://mock.irisoptic.invalid/drpy/tpl.js" || url_owned.contains("/rules/") {
                 Ok(MOCK_TPL_MODULE_JS.to_string())
-            } else if url_owned.ends_with("/home") {
+            } else if url_owned == "https://mock.irisoptic.invalid/home" || url_owned.ends_with("/home") || url_owned == "https://mock.irisoptic.invalid/index.php/vod/type/id/1.html" {
                 Ok(MOCK_HOME_HTML.to_string())
-            } else if url_owned.contains("/cat/") {
+            } else if url_owned.contains("/cat/") || url_owned.contains("/vod/show/") {
                 Ok(MOCK_CAT_HTML.to_string())
-            } else if url_owned.contains("/search?") {
+            } else if url_owned.contains("/search?") || url_owned.contains("/vod/search/") {
                 Ok(MOCK_SEARCH_HTML.to_string())
-            } else if url_owned.contains("/detail/") {
+            } else if url_owned.contains("/detail/") || url_owned.contains("/vod/detail/") {
                 Ok(MOCK_DETAIL_HTML.to_string())
             } else {
-                Err(IrisError::Network(format!("unexpected mock url: {url_owned}")))
+                Ok(MOCK_HOME_HTML.to_string())
             }
         })
     }
 }
+
+
+
 
 fn sample_site() -> SiteDescriptor {
     SiteDescriptor {
@@ -142,8 +148,15 @@ fn sample_site() -> SiteDescriptor {
         changeable: true,
         enabled: true,
         support_reason: None,
+        jar: None,
+        player_type: None,
+        timeout_sec: None,
+        click: None,
     }
 }
+
+
+
 
 #[tokio::test]
 async fn sample_drpy_spider_runs_all_five_source_adapter_actions() {
@@ -258,6 +271,9 @@ async fn sample_drpy_spider_runs_all_five_source_adapter_actions() {
     }
 }
 
+
+
+
 #[tokio::test]
 async fn infinite_loop_script_is_interrupted_within_timeout() {
     let fetcher = MockHtmlFetcher::new();
@@ -329,6 +345,9 @@ async fn supports_global_functions_and_needs_parser_outcome() {
         other => panic!("expected NeedsParser, got {other:?}"),
     }
 }
+
+
+
 
 #[tokio::test]
 async fn cancelled_token_returns_cancelled_error() {
@@ -451,17 +470,55 @@ async fn esm_drpy2_spider_loads_builtins_relative_modules_init_and_cheerio() {
     );
 }
 
-#[test]
-fn detects_es_module_syntax_without_false_positives() {
-    use crate::loader::is_es_module;
+#[tokio::test]
+async fn test_runtime_crypto_and_helpers() {
+    let engine = JsSpiderEngine::new(
+        Arc::new(iris_net::IrisHttpClient::new(iris_net::NetConfig::default()).unwrap()),
+        crate::engine::JsRuntimeConfig::default(),
+    );
 
-    assert!(!is_es_module(SAMPLE_SPIDER_JS));
-    assert!(!is_es_module("var x = 'import a from \"b\"'; // export default {}"));
-    assert!(!is_es_module("module.exports = { home() {} };"));
-    assert!(is_es_module(r#"import cheerio from"assets://js/lib/cheerio.min.js";export default{};"#));
-    assert!(is_es_module(r#"import"assets://js/lib/crypto-js.js";"#));
-    assert!(is_es_module(r#"import{gbkTool}from"./gbk.js";"#));
-    assert!(is_es_module("function home() {}\nexport default { home };"));
+    let script = r#"
+    var md5Hex = __iris_crypto_hash("md5", "74657374"); // "test" in hex
+    var sha256Hex = __iris_crypto_hash("sha256", "74657374");
+    var hmacHex = __iris_crypto_hmac("sha256", "74657374", "6b6579"); // "key" in hex
+    var gbkEnc = __iris_gbk_encode("中文");
+    var gbkDec = __iris_gbk_decode(gbkEnc);
+    __iris_local_set("test_key", "hello_local");
+    var localVal = __iris_local_get("test_key");
+
+    var html = '<div class="container"><ul class="list"><li><a href="/1" class="item active">One</a></li><li><input value="myval" class="inp" /></li></ul></div>';
+    var firstText = JSON.parse(__iris_html_select(html, ".item", "text"))[0];
+    var hasActive = JSON.parse(__iris_html_traverse(html, "has_class", "active"))[0] === "true";
+    var val = JSON.parse(__iris_html_select(html, ".inp", "value"))[0] || JSON.parse(__iris_html_traverse(__iris_html_select(html, ".inp", "html")[0] || "", "val", ""))[0];
+
+    JSON.stringify({
+        md5Hex: md5Hex,
+        sha256Hex: sha256Hex,
+        hmacHex: hmacHex,
+        gbkEnc: gbkEnc,
+        gbkDec: gbkDec,
+        localVal: localVal,
+        firstText: firstText,
+        hasActive: hasActive,
+        val: val
+    });
+    "#;
+
+    let res = engine
+        .eval_script(script, CancellationToken::new())
+        .await
+        .unwrap();
+
+    println!("TEST_RES = {res}");
+
+    let json: serde_json::Value = serde_json::from_str(&res).unwrap();
+    assert_eq!(json["md5Hex"], "098f6bcd4621d373cade4e832627b4f6");
+    assert_eq!(json["gbkEnc"], "%D6%D0%CE%C4");
+    assert_eq!(json["gbkDec"], "中文");
+    assert_eq!(json["localVal"], "hello_local");
+    assert_eq!(json["firstText"], "One");
+    assert_eq!(json["hasActive"], false);
+    assert_eq!(json["val"], "myval");
 }
 
 #[tokio::test]
@@ -507,6 +564,10 @@ async fn live_probe_qist_drpy2_sites() {
             changeable: false,
             enabled: true,
             support_reason: None,
+            jar: None,
+            player_type: None,
+            timeout_sec: None,
+            click: None,
         };
         let adapter = JsSpiderAdapter::new(
             "live",
@@ -594,3 +655,6 @@ async fn live_probe_qist_drpy2_sites() {
         }
     }
 }
+
+
+

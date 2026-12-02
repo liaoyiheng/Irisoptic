@@ -1,3 +1,4 @@
+#[cfg(feature = "js-runtime")]
 use std::collections::HashMap;
 use std::net::SocketAddr;
 #[cfg(feature = "js-runtime")]
@@ -9,14 +10,18 @@ use std::time::Duration;
 use iris_lan::{LanServer, LanServerHandle};
 use iris_model::{IrisError, SiteDescriptor, SourceProtocol};
 use iris_net::HttpFetcher;
-use iris_plugin_ipc::{IpcSpiderAdapter, IpcSpiderConfig, PluginLaunchSpec, PluginProcessClient};
+use iris_plugin_ipc::{
+    IpcSpiderAdapter, IpcSpiderConfig, PluginInvoker, PluginLaunchSpec, PluginProcessClient,
+};
 use iris_probe::{HlsProbeResult, StreamCandidate, probe_hls_manifest};
 #[cfg(feature = "js-runtime")]
 use iris_script::{JsRuntimeConfig, JsSpiderAdapter};
 use iris_source::{HttpSourceAdapter, IrisNativeAdapter, SourceAdapter};
 use tokio_util::sync::CancellationToken;
 
-use crate::{IrisCore, plugin_cache};
+use crate::source_pack_adapter::{build_source_pack_adapter_with_deps, is_source_pack_site};
+use crate::source_pack_ops::SourcePackState;
+use crate::{IrisCore, SecureStore, plugin_cache};
 
 const DEFAULT_SPIDER_TIMEOUT_MS: u64 = 15_000;
 #[cfg(feature = "js-runtime")]
@@ -47,11 +52,12 @@ pub(crate) struct PluginHostState {
     config: PluginHostRuntimeConfig,
     jar_client: Option<Arc<PluginProcessClient>>,
     py_client: Option<Arc<PluginProcessClient>>,
+    custom_jar_invoker: Option<Arc<dyn PluginInvoker>>,
     #[cfg(feature = "js-runtime")]
     js_script_cache: HashMap<String, String>,
 }
 
-/// Strips TVBox spider metadata suffixes such as `https://.../spider.jar;md5;abcdef...`
+/// Strips TVBox spider metadata prefixes/suffixes such as `img+https://.../spider.jpg;md5;abcdef...`
 /// into `(clean_url, expected_md5)`.
 pub fn strip_tvbox_spider_spec(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim();
@@ -60,7 +66,12 @@ pub fn strip_tvbox_spider_spec(raw: &str) -> (String, Option<String>) {
     }
 
     let mut parts = trimmed.split(';');
-    let clean_url = parts.next().unwrap_or_default().trim().to_string();
+    let first = parts.next().unwrap_or_default().trim();
+    let clean_url = if first.len() >= 4 && first[..4].eq_ignore_ascii_case("img+") {
+        first[4..].trim().to_string()
+    } else {
+        first.to_string()
+    };
     let mut expected_md5 = None;
 
     while let Some(part) = parts.next() {
@@ -90,6 +101,8 @@ impl IrisCore {
         guard.py_client = None;
         #[cfg(feature = "js-runtime")]
         guard.js_script_cache.clear();
+        drop(guard);
+        self.invalidate_config_and_vod_caches();
     }
 
     /// Returns a snapshot of the currently configured plugin host runtime config.
@@ -99,6 +112,53 @@ impl IrisCore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .config
             .clone()
+    }
+
+    /// Injects or clears a custom platform JAR spider invoker (used by mobile sandbox hosts).
+    pub fn set_custom_jar_invoker(&self, invoker: Option<Arc<dyn PluginInvoker>>) {
+        let mut guard = self
+            .plugin_hosts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.custom_jar_invoker = invoker;
+        drop(guard);
+        self.invalidate_config_and_vod_caches();
+    }
+
+    /// Updates the local cache directory for downloaded remote spider plugins.
+    pub fn set_plugin_cache_dir(&self, cache_dir: Option<PathBuf>) {
+        let mut guard = self
+            .plugin_hosts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.config.cache_dir = cache_dir;
+    }
+
+    /// Updates the spider request timeout in milliseconds.
+    pub fn set_spider_timeout_ms(&self, timeout_ms: u64) {
+        let mut guard = self
+            .plugin_hosts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.config.spider_timeout_ms = timeout_ms;
+    }
+
+    /// Returns whether a JAR spider host (subprocess or custom bridge) is configured.
+    pub(crate) fn has_jar_host_configured(&self) -> bool {
+        let guard = self
+            .plugin_hosts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.custom_jar_invoker.is_some() || guard.config.jar_host_cmd.is_some()
+    }
+
+    /// Returns whether a Python spider host subprocess is configured.
+    pub(crate) fn has_py_host_configured(&self) -> bool {
+        let guard = self
+            .plugin_hosts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.config.py_host_cmd.is_some()
     }
 
     /// Probes an HLS stream candidate manifest and first segment reachability.
@@ -128,6 +188,8 @@ impl IrisCore {
         build_source_adapter_with_deps(
             Arc::clone(&self.fetcher),
             Arc::clone(&self.plugin_hosts),
+            Arc::clone(&self.source_pack),
+            Arc::clone(&self.secure_store),
             config_id,
             site,
             spider_spec.map(ToOwned::to_owned),
@@ -137,20 +199,42 @@ impl IrisCore {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_source_adapter_with_deps(
     fetcher: Arc<dyn HttpFetcher>,
     plugin_hosts: Arc<Mutex<PluginHostState>>,
+    source_pack: Arc<Mutex<SourcePackState>>,
+    secure_store: Arc<dyn SecureStore>,
     config_id: String,
     site: SiteDescriptor,
     spider_spec: Option<String>,
     cancel: CancellationToken,
 ) -> Result<Arc<dyn SourceAdapter>, IrisError> {
     match site.protocol {
-        SourceProtocol::CmsXml | SourceProtocol::CmsJson | SourceProtocol::Type4Http => {
+        SourceProtocol::CmsXml | SourceProtocol::CmsJson => {
             let adapter = HttpSourceAdapter::new(config_id, site, fetcher)?;
             Ok(Arc::new(adapter))
         }
+        SourceProtocol::Type4Http => {
+            let mut resolved_site = site;
+            if let Some(ext_raw) = resolved_site.ext.as_deref().map(str::trim) {
+                if !ext_raw.is_empty() {
+                    if let Some(prepared) =
+                        prepare_type4_ext(fetcher.as_ref(), ext_raw, cancel.clone()).await
+                    {
+                        resolved_site.ext = Some(prepared);
+                    }
+                }
+            }
+            let adapter = HttpSourceAdapter::new(config_id, resolved_site, fetcher)?;
+            Ok(Arc::new(adapter))
+        }
         SourceProtocol::IrisNative => {
+            if is_source_pack_site(&site) {
+                let adapter =
+                    build_source_pack_adapter_with_deps(&source_pack, secure_store, site)?;
+                return Ok(adapter);
+            }
             let adapter = IrisNativeAdapter::new(config_id, site, fetcher)?;
             Ok(Arc::new(adapter))
         }
@@ -160,7 +244,11 @@ pub(crate) async fn build_source_adapter_with_deps(
                 let script_source =
                     load_js_spider_source(fetcher.as_ref(), &plugin_hosts, &site.api, cancel)
                         .await?;
-                let timeout_ms = spider_timeout_ms(&plugin_hosts);
+                let timeout_ms = site
+                    .timeout_sec
+                    .filter(|&s| s > 0)
+                    .map(|s| u64::from(s) * 1000)
+                    .unwrap_or_else(|| spider_timeout_ms(&plugin_hosts));
                 let mut js_cfg = JsRuntimeConfig::default();
                 if timeout_ms > 0 {
                     js_cfg.timeout_ms = timeout_ms;
@@ -183,17 +271,28 @@ pub(crate) async fn build_source_adapter_with_deps(
             }
         }
         SourceProtocol::SpiderJar => {
-            let (client, timeout) = jar_host_client(&plugin_hosts, &site.key)?;
-            let raw_plugin = spider_spec
+            let (client, default_timeout) = jar_host_client(&plugin_hosts, &site.key)?;
+            let timeout = site
+                .timeout_sec
+                .filter(|&s| s > 0)
+                .map(|s| Duration::from_secs(u64::from(s)))
+                .or(default_timeout);
+            let raw_plugin = site
+                .jar
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
+                .or_else(|| spider_spec.as_deref().filter(|s| !s.trim().is_empty()))
                 .unwrap_or(site.api.as_str());
-            let (clean_plugin, _) = strip_tvbox_spider_spec(raw_plugin);
+            let (clean_plugin, expected_md5) = strip_tvbox_spider_spec(raw_plugin);
+            let cache_key = expected_md5
+                .as_deref()
+                .map(|m| format!("{clean_plugin}#md5={m}"));
             let cache_dir = plugin_cache_dir(&plugin_hosts);
-            let plugin_path = plugin_cache::resolve_remote_plugin_path(
+            let plugin_path = plugin_cache::resolve_remote_plugin_path_with_key(
                 fetcher.as_ref(),
                 cache_dir.as_deref(),
                 &clean_plugin,
+                cache_key.as_deref(),
                 true,
                 "jar",
                 cancel,
@@ -327,13 +426,16 @@ fn plugin_cache_dir(plugin_hosts: &Mutex<PluginHostState>) -> Option<PathBuf> {
 fn jar_host_client(
     plugin_hosts: &Mutex<PluginHostState>,
     site_key: &str,
-) -> Result<(Arc<PluginProcessClient>, Option<Duration>), IrisError> {
+) -> Result<(Arc<dyn PluginInvoker>, Option<Duration>), IrisError> {
     let mut guard = plugin_hosts
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let timeout = timeout_from_ms(guard.config.spider_timeout_ms);
+    if let Some(invoker) = &guard.custom_jar_invoker {
+        return Ok((Arc::clone(invoker), timeout));
+    }
     if let Some(client) = &guard.jar_client {
-        return Ok((Arc::clone(client), timeout));
+        return Ok((Arc::clone(client) as Arc<dyn PluginInvoker>, timeout));
     }
     let Some(spec) = guard.config.jar_host_cmd.clone() else {
         return Err(IrisError::NotSupported(format!(
@@ -342,7 +444,7 @@ fn jar_host_client(
     };
     let client = Arc::new(PluginProcessClient::new(spec));
     guard.jar_client = Some(Arc::clone(&client));
-    Ok((client, timeout))
+    Ok((client as Arc<dyn PluginInvoker>, timeout))
 }
 
 fn py_host_client(
@@ -364,6 +466,44 @@ fn py_host_client(
     let client = Arc::new(PluginProcessClient::new(spec));
     guard.py_client = Some(Arc::clone(&client));
     Ok((client, timeout))
+}
+
+async fn prepare_type4_ext(
+    fetcher: &dyn HttpFetcher,
+    ext_raw: &str,
+    cancel: CancellationToken,
+) -> Option<String> {
+    if is_http_url_any(ext_raw) {
+        let fetched = tokio::time::timeout(
+            Duration::from_secs(5),
+            fetcher.get_text(ext_raw, &[], cancel),
+        )
+        .await;
+        if let Ok(Ok(body)) = fetched {
+            let trimmed = body.trim();
+            if !trimmed.is_empty() {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    if let Ok(compact) = serde_json::to_string(&val) {
+                        return Some(compact);
+                    }
+                }
+                return Some(trimmed.to_string());
+            }
+        }
+        return None;
+    }
+    if (ext_raw.starts_with('{') || ext_raw.starts_with('['))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(ext_raw)
+        && let Ok(compact) = serde_json::to_string(&val)
+    {
+        return Some(compact);
+    }
+    None
+}
+
+fn is_http_url_any(raw: &str) -> bool {
+    (raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("http://"))
+        || (raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://"))
 }
 
 fn timeout_from_ms(ms: u64) -> Option<Duration> {
@@ -409,6 +549,10 @@ mod tests {
             changeable: true,
             enabled: true,
             support_reason: None,
+            jar: None,
+            player_type: None,
+            timeout_sec: None,
+            click: None,
         }
     }
 
@@ -423,6 +567,7 @@ mod tests {
             spider: None,
             wallpaper: None,
             warnings: Vec::new(),
+            flags: Vec::new(),
         }
     }
 
@@ -431,6 +576,10 @@ mod tests {
         assert_eq!(
             strip_tvbox_spider_spec("https://cdn.example.invalid/spider.jar;md5;abcdef0123456789"),
             ("https://cdn.example.invalid/spider.jar".to_string(), Some("abcdef0123456789".to_string()))
+        );
+        assert_eq!(
+            strip_tvbox_spider_spec("img+https://cdn.example.invalid/cover.png;md5;11223344"),
+            ("https://cdn.example.invalid/cover.png".to_string(), Some("11223344".to_string()))
         );
         assert_eq!(
             strip_tvbox_spider_spec("  https://cdn.example.invalid/s.jar;MD5;DEADbeef;extra=1  "),
@@ -531,7 +680,7 @@ mod tests {
             "second call should reuse cached JS spider source"
         );
 
-        core.set_plugin_host_config(PluginHostConfig::default());
+        core.set_plugin_host_config(PluginHostRuntimeConfig::default());
         let _ = core.site_home("cached_js").await.expect("third js site_home");
         assert_eq!(
             fetch_count.load(Ordering::SeqCst),

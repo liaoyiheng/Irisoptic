@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use iris_model::IrisError;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -15,6 +16,22 @@ use tracing::{debug, warn};
 use crate::protocol::{PluginLaunchSpec, PluginOp, PluginRequest, PluginResponse};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Platform-agnostic async invocation interface for external or sandboxed plugin hosts.
+#[async_trait]
+pub trait PluginInvoker: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    async fn call_data(
+        &self,
+        op: PluginOp,
+        plugin_path: Option<&str>,
+        class_name: Option<&str>,
+        ext: Option<&str>,
+        params: Value,
+        timeout: Option<Duration>,
+        cancel: CancellationToken,
+    ) -> Result<String, IrisError>;
+}
 
 enum WaiterOutcome {
     Response(PluginResponse),
@@ -484,12 +501,40 @@ fn map_host_error(op: PluginOp, code: Option<&str>, message: Option<&str>) -> Ir
     let detail = message.unwrap_or("unknown plugin host error");
     match code.unwrap_or_default() {
         "INVALID_INPUT" => IrisError::InvalidInput(detail.to_string()),
-        "UNSUPPORTED_OP" | "NOT_SUPPORTED" => IrisError::NotSupported(detail.to_string()),
+        "UNSUPPORTED_OP" | "NOT_SUPPORTED" | "UNSUPPORTED_NATIVE_LIB" => {
+            IrisError::NotSupported(detail.to_string())
+        }
         "PLUGIN_NOT_FOUND" => IrisError::Storage(detail.to_string()),
         other if !other.is_empty() => {
             IrisError::Internal(format!("plugin '{op}' failed [{other}]: {detail}"))
         }
         _ => IrisError::Internal(format!("plugin '{op}' failed: {detail}")),
+    }
+}
+
+#[async_trait]
+impl PluginInvoker for PluginProcessClient {
+    async fn call_data(
+        &self,
+        op: PluginOp,
+        plugin_path: Option<&str>,
+        class_name: Option<&str>,
+        ext: Option<&str>,
+        params: Value,
+        timeout: Option<Duration>,
+        cancel: CancellationToken,
+    ) -> Result<String, IrisError> {
+        Self::call_data(
+            self,
+            op,
+            plugin_path,
+            class_name,
+            ext,
+            params,
+            timeout,
+            cancel,
+        )
+        .await
     }
 }
 

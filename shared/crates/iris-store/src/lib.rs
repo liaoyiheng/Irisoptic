@@ -73,6 +73,12 @@ fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<(), IrisE
         .map_err(map_db_err)?;
     conn.pragma_update(None, "busy_timeout", 5000_i64)
         .map_err(map_db_err)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(map_db_err)?;
+    conn.pragma_update(None, "cache_size", -16384_i64)
+        .map_err(map_db_err)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")
+        .map_err(map_db_err)?;
     if enable_wal {
         let mode: String = conn
             .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))

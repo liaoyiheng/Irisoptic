@@ -4,9 +4,11 @@ use iris_model::{
 };
 use serde_json::{Map, Value};
 
+use crate::config_decode::{decode_tvbox_config_payload, split_pk_key};
 use crate::config_helpers::{
-    get_bool, get_i32, get_non_empty_str, has_extension, parse_ext_field, resolve_if_path_like,
-    resolve_relative_url, resolve_spider_url, strip_json_comments,
+    fix_content_path, get_bool, get_i32, get_non_empty_str, get_u32, has_extension,
+    parse_entry_ext, parse_ext_field, resolve_if_path_like, resolve_relative_url,
+    resolve_spider_url, strip_json_comments,
 };
 use crate::live::{is_hls_media_playlist, is_iptv_m3u, is_tvbox_txt};
 
@@ -82,6 +84,7 @@ pub fn parse_config_document(
         spider: None,
         wallpaper: None,
         warnings: Vec::new(),
+        flags: Vec::new(),
     };
 
     if cleaned.is_empty() {
@@ -89,21 +92,24 @@ pub fn parse_config_document(
         return Ok(candidate);
     }
 
+    let (base_url, pk_key) = split_pk_key(source_url);
     let stripped_json = strip_json_comments(cleaned);
     let json_trimmed = stripped_json.trim();
-    if json_trimmed.starts_with('{') {
-        match serde_json::from_str::<Value>(json_trimmed) {
+
+    if let Ok(decoded_json) = decode_tvbox_config_payload(cleaned.as_bytes(), pk_key) {
+        let fixed_json = fix_content_path(base_url, &decoded_json);
+        match serde_json::from_str::<Value>(&fixed_json) {
             Ok(Value::Object(obj)) => {
                 if let Some(urls) = obj.get("urls").and_then(Value::as_array) {
                     candidate.kind = ConfigDocumentKind::SubscriptionIndex;
-                    parse_repos(source_url, urls, &mut candidate);
+                    parse_repos(base_url, urls, &mut candidate);
                     return Ok(candidate);
                 }
                 if obj.get("sites").and_then(Value::as_array).is_some()
                     || obj.get("lives").and_then(Value::as_array).is_some()
                 {
                     candidate.kind = ConfigDocumentKind::TvboxConfig;
-                    parse_tvbox_object(source_url, &obj, &mut candidate);
+                    parse_tvbox_object(base_url, &obj, &mut candidate);
                     return Ok(candidate);
                 }
                 candidate
@@ -122,6 +128,14 @@ pub fn parse_config_document(
                     "failed to parse JSON configuration: {err}"
                 )));
             }
+        }
+    }
+
+    if json_trimmed.starts_with('{') {
+        if let Err(err) = serde_json::from_str::<Value>(json_trimmed) {
+            return Err(IrisError::Parse(format!(
+                "failed to parse JSON configuration: {err}"
+            )));
         }
     }
 
@@ -180,6 +194,15 @@ fn parse_tvbox_object(
         get_non_empty_str(obj, "spider").map(|s| resolve_spider_url(source_url, &s));
     candidate.wallpaper =
         get_non_empty_str(obj, "wallpaper").map(|s| resolve_relative_url(source_url, &s));
+    if let Some(flags) = obj.get("flags").and_then(Value::as_array) {
+        candidate.flags = flags
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+    }
 
     if let Some(sites) = obj.get("sites").and_then(Value::as_array) {
         for (idx, item) in sites.iter().enumerate() {
@@ -203,6 +226,11 @@ fn parse_tvbox_object(
             let play_url = get_non_empty_str(site_obj, "playUrl")
                 .map(|p| resolve_if_path_like(source_url, &p));
             let ext = parse_ext_field(source_url, site_obj.get("ext"));
+            let jar = get_non_empty_str(site_obj, "jar")
+                .map(|j| resolve_spider_url(source_url, &j));
+            let player_type = get_i32(site_obj, "playerType");
+            let timeout_sec = get_u32(site_obj, "timeout");
+            let click = get_non_empty_str(site_obj, "click");
 
             candidate.sites.push(SiteDescriptor {
                 key,
@@ -218,6 +246,10 @@ fn parse_tvbox_object(
                 changeable: get_bool(site_obj, "changeable", true),
                 enabled: true,
                 support_reason,
+                jar,
+                player_type,
+                timeout_sec,
+                click,
             });
         }
     }
@@ -236,10 +268,13 @@ fn parse_tvbox_object(
             let url = resolve_relative_url(source_url, &raw_url);
             let name = get_non_empty_str(p_obj, "name").unwrap_or_else(|| url.clone());
             let raw_type = get_i32(p_obj, "type").unwrap_or(0);
+            let (ext_flags, ext_headers) = parse_entry_ext(p_obj.get("ext"));
             candidate.parses.push(ParseEntry {
                 name,
                 raw_type,
                 url,
+                ext_flags,
+                ext_headers,
             });
         }
     }
@@ -405,5 +440,139 @@ mod tests {
         let other = parse_config_document("https://example.invalid/readme.txt", "hello world")
             .expect("parse unsupported");
         assert_eq!(other.kind, ConfigDocumentKind::Unsupported);
+    }
+
+    #[test]
+    fn parses_site_jar_metadata_ext_paths_flags_and_parses_ext() {
+        let raw = r#"{
+            "spider": "img+./spider.jar;md5;aaa111",
+            "flags": ["qq", "iqiyi", "youku"],
+            "sites": [
+                {
+                    "key": "s1",
+                    "name": "Site One",
+                    "type": 3,
+                    "api": "csp_Demo",
+                    "jar": "img+../jars/site.jar;md5;deadbeef",
+                    "playerType": 2,
+                    "timeout": 15,
+                    "click": "document.querySelector('#play').click()",
+                    "ext": "lib/s1.json"
+                },
+                {
+                    "key": "s2",
+                    "name": "Site Two",
+                    "type": 3,
+                    "api": "js/drpy.js",
+                    "ext": "/abs/rule.js"
+                },
+                {
+                    "key": "s3",
+                    "name": "Site Three",
+                    "type": 3,
+                    "api": "py/vod.py",
+                    "ext": "py/extra.py"
+                }
+            ],
+            "parses": [
+                {
+                    "name": "P1",
+                    "type": 1,
+                    "url": "https://jx.example.invalid/?url=",
+                    "ext": {
+                        "flag": ["qq", "mgtv"],
+                        "header": {
+                            "User-Agent": "okhttp/3.15",
+                            "Referer": "https://ref.example.invalid/"
+                        }
+                    }
+                },
+                {
+                    "name": "P2",
+                    "type": 0,
+                    "url": "./web_jx.html?url=",
+                    "ext": "{\"flag\":[\"iqiyi\"],\"header\":{\"Origin\":\"https://orig.example.invalid\"}}"
+                }
+            ]
+        }"#;
+
+        let candidate = parse_config_document(
+            "https://cfg.example.invalid/sub/dir/config.json;pk;ignoreme",
+            raw,
+        )
+        .expect("parse extended tvbox config");
+
+        assert_eq!(candidate.kind, ConfigDocumentKind::TvboxConfig);
+        assert_eq!(
+            candidate.spider.as_deref(),
+            Some("img+https://cfg.example.invalid/sub/dir/spider.jar;md5;aaa111")
+        );
+        assert_eq!(candidate.flags, vec!["qq", "iqiyi", "youku"]);
+
+        assert_eq!(
+            candidate.sites[0].jar.as_deref(),
+            Some("img+https://cfg.example.invalid/sub/jars/site.jar;md5;deadbeef")
+        );
+        assert_eq!(candidate.sites[0].player_type, Some(2));
+        assert_eq!(candidate.sites[0].timeout_sec, Some(15));
+        assert_eq!(
+            candidate.sites[0].click.as_deref(),
+            Some("document.querySelector('#play').click()")
+        );
+        assert_eq!(
+            candidate.sites[0].ext.as_deref(),
+            Some("https://cfg.example.invalid/sub/dir/lib/s1.json")
+        );
+        assert_eq!(
+            candidate.sites[1].ext.as_deref(),
+            Some("https://cfg.example.invalid/abs/rule.js")
+        );
+        assert_eq!(
+            candidate.sites[2].ext.as_deref(),
+            Some("https://cfg.example.invalid/sub/dir/py/extra.py")
+        );
+
+        assert_eq!(candidate.parses.len(), 2);
+        assert_eq!(candidate.parses[0].ext_flags, vec!["qq", "mgtv"]);
+        assert_eq!(candidate.parses[0].ext_headers.len(), 2);
+        assert_eq!(candidate.parses[1].url, "https://cfg.example.invalid/sub/dir/web_jx.html?url=");
+        assert_eq!(candidate.parses[1].ext_flags, vec!["iqiyi"]);
+        assert_eq!(candidate.parses[1].ext_headers[0].name, "Origin");
+        assert_eq!(
+            candidate.parses[1].ext_headers[0].value,
+            "https://orig.example.invalid"
+        );
+    }
+
+    #[test]
+    fn parses_pk_ecb_encrypted_config_using_source_url_suffix() {
+        use aes::Aes128;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use cipher::block_padding::Pkcs7;
+        use cipher::{BlockEncryptMut, KeyInit};
+
+        let plain = br#"{"sites":[{"key":"enc","name":"Encrypted","type":1,"api":"./api.php"}]}"#;
+        let mut key = [b'0'; 16];
+        key[..6].copy_from_slice(b"mykey1");
+        let mut buf = vec![0u8; plain.len() + 16];
+        buf[..plain.len()].copy_from_slice(plain);
+        let enc = ecb::Encryptor::<Aes128>::new_from_slice(&key)
+            .unwrap()
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, plain.len())
+            .unwrap()
+            .to_vec();
+        let b64 = STANDARD.encode(enc);
+
+        let candidate = parse_config_document(
+            "https://cfg.example.invalid/root/tv.json;pk;mykey1",
+            &b64,
+        )
+        .expect("parse pk ecb");
+        assert_eq!(candidate.kind, ConfigDocumentKind::TvboxConfig);
+        assert_eq!(
+            candidate.sites[0].api,
+            "https://cfg.example.invalid/root/api.php"
+        );
     }
 }

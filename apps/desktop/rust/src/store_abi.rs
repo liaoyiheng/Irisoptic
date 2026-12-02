@@ -13,8 +13,6 @@ use crate::{
 
 const PREFERRED_PYTHON: &str =
     r"D:\Dev\Envs\Python\cpython-3.13.18-windows-x86_64-none\python.exe";
-const JAR_HOST_JAVA_REL: &str = "jar-host/build/runtime/bin/java.exe";
-const JAR_HOST_JAR_REL: &str = "jar-host/build/libs/irisoptic-jar-host-0.1.0-all.jar";
 const PY_HOST_SCRIPT_REL: &str = "py-host/iris_py_host.py";
 
 pub(crate) fn detect_plugin_hosts() -> PluginHostRuntimeConfig {
@@ -49,20 +47,35 @@ fn candidate_desktop_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
 
 fn find_jar_host(roots: &[PathBuf]) -> Option<PluginLaunchSpec> {
     for base in candidate_desktop_dirs(roots) {
-        let java_exe = base.join(JAR_HOST_JAVA_REL);
-        let jar_path = base.join(JAR_HOST_JAR_REL);
-        if java_exe.is_file() && jar_path.is_file() {
+        // Portable runtime layout: jar-host/runtime/bin/java.exe and jar-host/runtime/jar-host.jar (or irisoptic-jar-host*.jar)
+        let portable_java = base.join("jar-host").join("runtime").join("bin").join("java.exe");
+        let portable_jar = base.join("jar-host").join("runtime").join("jar-host.jar");
+        let mut resolved_java = portable_java;
+        let mut resolved_jar = portable_jar;
+
+        if !(resolved_java.is_file() && resolved_jar.is_file()) {
+            // Fallback to dev layout: jar-host/build/runtime/bin/java.exe and jar-host/build/libs/irisoptic-jar-host-0.1.0-all.jar
+            let dev_java = base.join("jar-host").join("build").join("runtime").join("bin").join("java.exe");
+            let dev_jar = base.join("jar-host").join("build").join("libs").join("irisoptic-jar-host-0.1.0-all.jar");
+            resolved_java = dev_java;
+            resolved_jar = dev_jar;
+        }
+
+        if resolved_java.is_file() && resolved_jar.is_file() {
             let mut spec = PluginLaunchSpec::new(
                 PluginHostKind::Jar,
-                java_exe,
+                resolved_java,
                 vec![
                     "-Xverify:none".to_string(),
+                    "-XX:+UnlockDiagnosticVMOptions".to_string(),
+                    "-XX:-BytecodeVerificationLocal".to_string(),
+                    "-XX:-BytecodeVerificationRemote".to_string(),
                     "-Djava.net.useSystemProxies=true".to_string(),
                     "-jar".to_string(),
-                    jar_path.to_string_lossy().into_owned(),
+                    resolved_jar.to_string_lossy().into_owned(),
                 ],
             );
-            if let Some(parent) = jar_path.parent() {
+            if let Some(parent) = resolved_jar.parent() {
                 spec = spec.with_working_dir(parent.to_path_buf());
             }
             return Some(spec);
@@ -233,6 +246,20 @@ pub extern "C" fn iris_bridge_save_watch_history_json(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn iris_desktop_clear_watch_history(handle: *mut BridgeHandle) -> *mut c_char {
+    catch_ffi_string(|| {
+        let bridge = match handle_ref(handle) {
+            Ok(b) => b,
+            Err(err) => return json_error(err),
+        };
+        match bridge.core.clear_watch_history() {
+            Ok(()) => into_c_string(json!({ "ok": true, "data": true }).to_string()),
+            Err(err) => json_error(err.to_string()),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn iris_bridge_start_lan_server_json(
     handle: *mut BridgeHandle,
     device_name: *const c_char,
@@ -339,18 +366,7 @@ mod tests {
         assert_eq!(favs["favorites"].as_array().unwrap().len(), 1);
         assert_eq!(favs["favorites"][0]["title"], "星际穿越");
 
-        let rec_json = CString::new(json!({
-            "media_key": { "config_id": "cfg-1", "site_key": "site-a", "item_id": "item-1" },
-            "title": "星际穿越",
-            "poster_url": null,
-            "line_key": "line-1",
-            "episode_key": "ep-1",
-            "episode_name": "正片",
-            "position_ms": 42000,
-            "duration_ms": 7200000,
-            "updated_at_ms": 0
-        }).to_string()).unwrap();
-        assert_eq!(take_json(iris_bridge_save_watch_history_json(handle, rec_json.as_ptr()))["ok"], true);
+        save_sample_watch_history(handle);
 
         let hist = take_json(iris_bridge_list_watch_history_json(handle, 20));
         assert_eq!(hist["ok"], true);
@@ -366,6 +382,42 @@ mod tests {
         let item = CString::new("item-1").unwrap();
         assert_eq!(take_json(iris_bridge_remove_favorite_json(handle, cfg.as_ptr(), site.as_ptr(), item.as_ptr()))["ok"], true);
         assert!(take_json(iris_bridge_list_favorites_json(handle, 20))["favorites"].as_array().unwrap().is_empty());
+
+        iris_bridge_destroy(handle);
+    }
+
+    fn save_sample_watch_history(handle: *mut BridgeHandle) {
+        let rec_json = CString::new(json!({
+            "media_key": { "config_id": "cfg-1", "site_key": "site-a", "item_id": "item-1" },
+            "title": "星际穿越",
+            "poster_url": null,
+            "line_key": "line-1",
+            "episode_key": "ep-1",
+            "episode_name": "正片",
+            "position_ms": 42000,
+            "duration_ms": 7200000,
+            "updated_at_ms": 0
+        }).to_string()).unwrap();
+        assert_eq!(take_json(iris_bridge_save_watch_history_json(handle, rec_json.as_ptr()))["ok"], true);
+    }
+
+    #[test]
+    fn clear_watch_history_leaves_list_empty() {
+        let handle = iris_bridge_create(std::ptr::null());
+        assert!(!handle.is_null());
+        save_sample_watch_history(handle);
+        assert_eq!(
+            take_json(iris_bridge_list_watch_history_json(handle, 20))["history"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+        );
+
+        let result = take_json(iris_desktop_clear_watch_history(handle));
+        assert_eq!(result, json!({ "ok": true, "data": true }));
+        let history = take_json(iris_bridge_list_watch_history_json(handle, 20));
+        assert_eq!(history, json!({ "ok": true, "history": [] }));
 
         iris_bridge_destroy(handle);
     }

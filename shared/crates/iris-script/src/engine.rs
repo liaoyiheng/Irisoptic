@@ -11,14 +11,16 @@ use serde_json::Value as JsonValue;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
+use crate::crypto::{
+    crypto_aes, crypto_hash, crypto_hmac, gbk_decode_percent, gbk_encode_percent,
+};
 use crate::host::{
-    base64_decode, base64_encode, console_log, html_extract_node, html_select, http_get_sync,
-    md5_hex, resolve_url,
+    base64_decode, base64_encode, console_log, html_extract_node, html_select,
+    html_traverse, http_request_sync, md5_hex, resolve_url,
 };
 use crate::loader::{IrisModuleLoader, IrisModuleResolver, is_es_module};
 use crate::prelude::DRPY_PRELUDE;
 
-/// Resource limits for sandboxed QuickJS spider execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsRuntimeConfig {
     pub timeout_ms: u64,
@@ -34,13 +36,12 @@ impl Default for JsRuntimeConfig {
     }
 }
 
-/// Sandboxed QuickJS-NG engine with drpy host bindings, memory limit, timeout/cancel interruption,
-/// and a thread-safe remote module/rule cache shared across invocations.
 #[derive(Clone)]
 pub struct JsSpiderEngine {
     fetcher: Arc<dyn HttpFetcher>,
     config: JsRuntimeConfig,
     module_cache: Arc<RwLock<HashMap<String, String>>>,
+    local_kv: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl JsSpiderEngine {
@@ -49,6 +50,7 @@ impl JsSpiderEngine {
             fetcher,
             config,
             module_cache: Arc::new(RwLock::new(HashMap::new())),
+            local_kv: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -56,8 +58,6 @@ impl JsSpiderEngine {
         &self.config
     }
 
-    /// Evaluates `script_source` inside a fresh sandboxed QuickJS runtime and invokes the exported
-    /// spider function `fn_name` (looked up on `globalThis.__iris_spider` first, then `globalThis`).
     pub async fn call_spider_fn(
         &self,
         script_source: &str,
@@ -69,8 +69,6 @@ impl JsSpiderEngine {
             .await
     }
 
-    /// Evaluates `script_source` (ordinary script or ES Module) with optional module `base_url`
-    /// and `init_ext` (passed to `spider.init(ext)` before the first spider call).
     pub async fn call_spider_fn_with_context(
         &self,
         script_source: &str,
@@ -89,6 +87,7 @@ impl JsSpiderEngine {
 
         let fetcher = Arc::clone(&self.fetcher);
         let module_cache = Arc::clone(&self.module_cache);
+        let local_kv = Arc::clone(&self.local_kv);
         let config = self.config.clone();
         let script = script_source.to_string();
         let base_url_owned = base_url.map(str::to_string);
@@ -100,6 +99,7 @@ impl JsSpiderEngine {
             run_js_blocking(
                 fetcher,
                 module_cache,
+                local_kv,
                 handle,
                 config,
                 cancel,
@@ -116,9 +116,6 @@ impl JsSpiderEngine {
         .map_err(|e| IrisError::Internal(format!("JS worker task failed: {e}")))?
     }
 
-    /// Invokes `home(...)` and, when `home` returns no `list` items and `homeVod` is exported,
-    /// invokes `homeVod()` in the same QuickJS context (preserving `homeHtmlCache` and avoiding
-    /// re-running `init(ext)`). Returns `(home_json, optional_home_vod_json)`.
     pub(crate) async fn call_spider_home_with_context(
         &self,
         script_source: &str,
@@ -136,6 +133,7 @@ impl JsSpiderEngine {
 
         let fetcher = Arc::clone(&self.fetcher);
         let module_cache = Arc::clone(&self.module_cache);
+        let local_kv = Arc::clone(&self.local_kv);
         let config = self.config.clone();
         let script = script_source.to_string();
         let base_url_owned = base_url.map(str::to_string);
@@ -146,6 +144,7 @@ impl JsSpiderEngine {
             run_js_blocking(
                 fetcher,
                 module_cache,
+                local_kv,
                 handle,
                 config,
                 cancel,
@@ -165,7 +164,6 @@ impl JsSpiderEngine {
         Ok((envelope.home, envelope.home_vod))
     }
 
-    /// Evaluates a raw JS snippet in the sandboxed runtime and returns its string representation.
     pub async fn eval_script(
         &self,
         script_source: &str,
@@ -177,6 +175,7 @@ impl JsSpiderEngine {
 
         let fetcher = Arc::clone(&self.fetcher);
         let module_cache = Arc::clone(&self.module_cache);
+        let local_kv = Arc::clone(&self.local_kv);
         let config = self.config.clone();
         let script = script_source.to_string();
         let handle = Handle::current();
@@ -185,6 +184,7 @@ impl JsSpiderEngine {
             run_js_blocking(
                 fetcher,
                 module_cache,
+                local_kv,
                 handle,
                 config,
                 cancel,
@@ -222,6 +222,7 @@ enum InvokeMode<'a> {
 fn run_js_blocking(
     fetcher: Arc<dyn HttpFetcher>,
     module_cache: Arc<RwLock<HashMap<String, String>>>,
+    local_kv: Arc<RwLock<HashMap<String, String>>>,
     handle: Handle,
     config: JsRuntimeConfig,
     cancel: CancellationToken,
@@ -280,6 +281,7 @@ fn run_js_blocking(
             handle,
             cancel.clone(),
             module_cache,
+            local_kv,
             cacheable_ext_url,
         )
         .map_err(|e| map_js_error(&ctx, e, &timed_out, &cancelled_flag, config.timeout_ms))?;
@@ -365,13 +367,6 @@ fn load_spider_script<'js>(
     let (evaluated, promise) = module.eval()?;
     promise.finish::<()>()?;
 
-    if let Ok(default_export) = evaluated.get::<_, JsValue>("default") {
-        if !default_export.is_undefined() && !default_export.is_null() {
-            ctx.globals().set("__iris_spider", default_export)?;
-            return Ok(());
-        }
-    }
-
     let namespace = evaluated.namespace()?;
     ctx.globals().set("__iris_spider", namespace)?;
     Ok(())
@@ -383,26 +378,56 @@ fn install_host_functions<'js>(
     handle: Handle,
     cancel: CancellationToken,
     script_cache: Arc<RwLock<HashMap<String, String>>>,
+    local_kv: Arc<RwLock<HashMap<String, String>>>,
     cacheable_ext_url: Option<String>,
 ) -> rquickjs::Result<()> {
     let globals = ctx.globals();
 
-    let http_fn = Function::new(
+    let fetcher_for_get = Arc::clone(&fetcher);
+    let handle_for_get = handle.clone();
+    let cancel_for_get = cancel.clone();
+    let script_cache_for_get = Arc::clone(&script_cache);
+    let cacheable_ext_for_get = cacheable_ext_url.clone();
+
+    let http_get_fn = Function::new(
         ctx.clone(),
         move |url: String, headers_json: String, method: String| -> String {
-            http_get_sync(
-                &fetcher,
-                &handle,
-                &cancel,
-                &script_cache,
-                cacheable_ext_url.as_deref(),
+            http_request_sync(
+                &fetcher_for_get,
+                &handle_for_get,
+                &cancel_for_get,
+                &script_cache_for_get,
+                cacheable_ext_for_get.as_deref(),
                 &url,
-                &headers_json,
-                &method,
+                &serde_json::json!({
+                    "method": method,
+                    "headers": serde_json::from_str::<serde_json::Value>(&headers_json).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default()
+                }).to_string(),
             )
         },
     )?;
-    globals.set("__iris_http_get", http_fn)?;
+    globals.set("__iris_http_get", http_get_fn)?;
+
+    let fetcher_clone = Arc::clone(&fetcher);
+    let handle_clone = handle.clone();
+    let cancel_clone = cancel.clone();
+    let script_cache_clone = Arc::clone(&script_cache);
+    let cacheable_ext_clone = cacheable_ext_url;
+    let http_req_fn = Function::new(
+        ctx.clone(),
+        move |url: String, opt_json: String| -> String {
+            http_request_sync(
+                &fetcher_clone,
+                &handle_clone,
+                &cancel_clone,
+                &script_cache_clone,
+                cacheable_ext_clone.as_deref(),
+                &url,
+                &opt_json,
+            )
+        },
+    )?;
+    globals.set("__iris_http_req", http_req_fn)?;
 
     let html_fn = Function::new(
         ctx.clone(),
@@ -420,6 +445,14 @@ fn install_host_functions<'js>(
     )?;
     globals.set("__iris_html_extract", html_extract_fn)?;
 
+    let html_traverse_fn = Function::new(
+        ctx.clone(),
+        |fragment_html: String, op: String, selector: String| -> String {
+            html_traverse(&fragment_html, &op, &selector)
+        },
+    )?;
+    globals.set("__iris_html_traverse", html_traverse_fn)?;
+
     let b64_enc_fn = Function::new(ctx.clone(), |input: String| -> String {
         base64_encode(&input)
     })?;
@@ -430,8 +463,90 @@ fn install_host_functions<'js>(
     })?;
     globals.set("__iris_base64_decode", b64_dec_fn)?;
 
+    let hex_to_b64_fn = Function::new(
+        ctx.clone(),
+        |hex_str: String| -> String {
+            if let Ok(bytes) = crate::crypto::hex_decode(hex_str.trim()) {
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes)
+            } else {
+                String::new()
+            }
+        },
+    )?;
+    globals.set("__iris_hex_to_b64", hex_to_b64_fn)?;
+
+    let b64_to_hex_fn = Function::new(
+        ctx.clone(),
+        |b64_str: String| -> String {
+            if let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64_str.trim()) {
+                crate::crypto::hex_encode(&bytes)
+            } else {
+                String::new()
+            }
+        },
+    )?;
+    globals.set("__iris_b64_to_hex", b64_to_hex_fn)?;
+
     let md5_fn = Function::new(ctx.clone(), |input: String| -> String { md5_hex(&input) })?;
     globals.set("__iris_md5", md5_fn)?;
+
+    let crypto_hash_fn = Function::new(
+        ctx.clone(),
+        |algo: String, data_hex: String| -> String { crypto_hash(&algo, &data_hex) },
+    )?;
+    globals.set("__iris_crypto_hash", crypto_hash_fn)?;
+
+    let crypto_hmac_fn = Function::new(
+        ctx.clone(),
+        |algo: String, data_hex: String, key_hex: String| -> String {
+            crypto_hmac(&algo, &data_hex, &key_hex)
+        },
+    )?;
+    globals.set("__iris_crypto_hmac", crypto_hmac_fn)?;
+
+    let crypto_aes_fn = Function::new(
+        ctx.clone(),
+        |op: String, data_hex: String, key_hex: String, iv_hex: String, mode: String, padding: String| -> String {
+            crypto_aes(&op, &data_hex, &key_hex, &iv_hex, &mode, &padding)
+        },
+    )?;
+    globals.set("__iris_crypto_aes", crypto_aes_fn)?;
+
+    let gbk_enc_fn = Function::new(ctx.clone(), |input: String| -> String {
+        gbk_encode_percent(&input)
+    })?;
+    globals.set("__iris_gbk_encode", gbk_enc_fn)?;
+
+    let gbk_dec_fn = Function::new(ctx.clone(), |input: String| -> String {
+        gbk_decode_percent(&input)
+    })?;
+    globals.set("__iris_gbk_decode", gbk_dec_fn)?;
+
+    let local_kv_get = Arc::clone(&local_kv);
+    let kv_get_fn = Function::new(ctx.clone(), move |key: String| -> String {
+        local_kv_get
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).cloned())
+            .unwrap_or_default()
+    })?;
+    globals.set("__iris_local_get", kv_get_fn)?;
+
+    let local_kv_set = Arc::clone(&local_kv);
+    let kv_set_fn = Function::new(ctx.clone(), move |key: String, val: String| {
+        if let Ok(mut g) = local_kv_set.write() {
+            g.insert(key, val);
+        }
+    })?;
+    globals.set("__iris_local_set", kv_set_fn)?;
+
+    let local_kv_del = Arc::clone(&local_kv);
+    let kv_del_fn = Function::new(ctx.clone(), move |key: String| {
+        if let Ok(mut g) = local_kv_del.write() {
+            g.remove(&key);
+        }
+    })?;
+    globals.set("__iris_local_delete", kv_del_fn)?;
 
     let resolve_fn = Function::new(
         ctx.clone(),
@@ -481,9 +596,17 @@ fn js_value_to_string<'js>(ctx: &Ctx<'js>, val: JsValue<'js>) -> String {
     if val.is_undefined() || val.is_null() {
         return String::new();
     }
-    ctx.json_stringify(val)
-        .ok()
-        .flatten()
-        .and_then(|s| s.to_string().ok())
-        .unwrap_or_default()
+    if let Ok(Some(json_val)) = ctx.json_stringify(val.clone()) {
+        if let Ok(s_str) = json_val.to_string() {
+            return s_str;
+        }
+    }
+    if let Some(obj) = val.as_object() {
+        if let Ok(Some(json_val)) = ctx.json_stringify(obj.clone()) {
+            if let Ok(s_str) = json_val.to_string() {
+                return s_str;
+            }
+        }
+    }
+    format!("{val:?}")
 }

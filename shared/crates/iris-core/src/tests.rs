@@ -323,8 +323,8 @@ async fn search_active_sites_streaming_limits_concurrency_isolates_timeout_and_s
             2_000,
             2,
             Duration::from_millis(120),
-            |site, status| {
-                streamed.push((site.key, status));
+            |site, status, elapsed_ms| {
+                streamed.push((site.key, status, elapsed_ms));
             },
         )
         .await
@@ -338,9 +338,16 @@ async fn search_active_sites_streaming_limits_concurrency_isolates_timeout_and_s
         fetcher.max_seen.load(Ordering::SeqCst)
     );
 
+    for (site, _, elapsed_ms) in &results {
+        assert!(elapsed_ms.is_some());
+        assert!(streamed.iter().any(|(key, _, streamed_ms)| {
+            key == &site.key && streamed_ms == elapsed_ms
+        }));
+    }
+
     let status_by_key: HashMap<String, SiteSearchStatus> = results
         .into_iter()
-        .map(|(site, status)| (site.key, status))
+        .map(|(site, status, _)| (site.key, status))
         .collect();
     assert!(matches!(
         status_by_key.get("ok1"),

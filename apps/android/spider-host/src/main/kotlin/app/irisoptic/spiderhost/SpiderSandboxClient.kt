@@ -70,6 +70,7 @@ class SpiderSandboxClient(
         call: SpiderCallRequest,
         expectedSha256: String? = null,
         initExtend: String = "",
+        siteKey: String = "",
     ): SpiderCallResult {
         if (closed.get()) {
             return SpiderCallResult.failure("SpiderSandboxClient is closed")
@@ -94,6 +95,7 @@ class SpiderSandboxClient(
             className = className,
             initExtend = initExtend,
             call = call,
+            siteKey = siteKey,
         )
 
         val message = Message.obtain(null, SpiderSandboxProtocol.MSG_EXECUTE).apply {

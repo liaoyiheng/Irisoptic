@@ -44,6 +44,39 @@ fn new_test_core() -> std::sync::Arc<FfiIrisCore> {
     )
 }
 
+#[test]
+fn ffi_playback_and_cast_reports_playback_health() {
+    let core = new_test_core();
+    let candidate_id = "line-1".to_owned();
+    assert_eq!(core.playback_health(candidate_id.clone()), None);
+
+    core.report_playback_verified(candidate_id.clone(), Some(120), 1_000);
+
+    assert_eq!(
+        core.playback_health(candidate_id.clone()),
+        Some(FfiPlaybackHealth {
+            candidate_id,
+            playback_ok: true,
+            latency_ms: Some(120),
+            last_checked_ms: 1_000,
+            highest_stage: Some("playback_verified".to_owned()),
+        })
+    );
+}
+
+#[tokio::test]
+async fn ffi_playback_and_cast_rejects_invalid_renderer_location() {
+    let result = new_test_core()
+        .cast_to_dlna_renderer(
+            "not-a-url".to_owned(),
+            "https://stream.example.invalid/video.mp4".to_owned(),
+            None,
+        )
+        .await;
+
+    assert!(matches!(result, Err(FfiError::InvalidInput { .. })));
+}
+
 #[tokio::test]
 async fn ffi_iris_core_demo_resolve_play_works() {
     let core = new_test_core();
@@ -403,12 +436,17 @@ function play(flag, id, flags) {
             changeable: true,
             enabled: true,
             support_reason: None,
+            jar: None,
+            player_type: None,
+            timeout_sec: None,
+            click: None,
         }],
         parses: Vec::new(),
         lives: Vec::new(),
         spider: None,
         wallpaper: None,
         warnings: Vec::new(),
+        flags: Vec::new(),
     };
     core.activate_config(
         "cfg-js".to_string(),
@@ -473,15 +511,417 @@ fn ffi_home_recommend_mode_roundtrip_and_validation() {
     let core = new_test_core();
     assert_eq!(
         core.get_home_recommend_mode().expect("default mode"),
-        "douban"
+        "tmdb"
+    );
+    core.set_home_recommend_mode("douban".to_string())
+        .expect("set legacy douban");
+    assert_eq!(
+        core.get_home_recommend_mode().expect("migrated douban mode"),
+        "tmdb"
     );
     core.set_home_recommend_mode("site".to_string())
-        .expect("set site");
-    assert_eq!(core.get_home_recommend_mode().expect("site mode"), "site");
+        .expect("set legacy site");
+    assert_eq!(
+        core.get_home_recommend_mode().expect("migrated site mode"),
+        "tmdb"
+    );
     core.set_home_recommend_mode("off".to_string())
         .expect("set off");
     assert_eq!(core.get_home_recommend_mode().expect("off mode"), "off");
+    core.set_home_recommend_mode("tmdb".to_string())
+        .expect("set tmdb");
+    assert_eq!(core.get_home_recommend_mode().expect("tmdb mode"), "tmdb");
     assert!(core
         .set_home_recommend_mode("unknown".to_string())
         .is_err());
+}
+
+#[test]
+fn ffi_tmdb_config_roundtrip() {
+    let core = new_test_core();
+    let initial = core.get_tmdb_config().expect("default tmdb config");
+    assert_eq!(
+        initial,
+        FfiTmdbConfig {
+            api_key: String::new(),
+            region: "CN".to_string(),
+            language: "zh-CN".to_string(),
+            api_base_url: String::new(),
+            image_base_url: String::new(),
+        }
+    );
+
+    core.set_tmdb_config(FfiTmdbConfig {
+        api_key: "  test-v3-key  ".to_string(),
+        region: "us".to_string(),
+        language: "en-US".to_string(),
+        api_base_url: "https://tmdb-proxy.example.invalid/3/".to_string(),
+        image_base_url: "https://img-proxy.example.invalid/t/p/".to_string(),
+    })
+    .expect("save tmdb config");
+
+    let saved = core.get_tmdb_config().expect("reload tmdb config");
+    assert_eq!(
+        saved,
+        FfiTmdbConfig {
+            api_key: "test-v3-key".to_string(),
+            region: "US".to_string(),
+            language: "en-US".to_string(),
+            api_base_url: "https://tmdb-proxy.example.invalid/3".to_string(),
+            image_base_url: "https://img-proxy.example.invalid/t/p".to_string(),
+        }
+    );
+
+    core.set_tmdb_config(FfiTmdbConfig {
+        api_key: "   ".to_string(),
+        region: "ALL".to_string(),
+        language: String::new(),
+        api_base_url: String::new(),
+        image_base_url: String::new(),
+    })
+    .expect("clear tmdb api key");
+
+    let cleared = core.get_tmdb_config().expect("reload cleared tmdb config");
+    assert!(cleared.api_key.is_empty());
+    assert!(cleared.region.is_empty());
+    assert_eq!(cleared.language, "zh-CN");
+}
+
+#[tokio::test]
+async fn ffi_tmdb_missing_key_returns_tmdb_key_missing_error() {
+    let core = new_test_core();
+
+    let saved_res = core
+        .test_tmdb_connection(None)
+        .await
+        .expect("test_tmdb_connection without key returns structured result");
+    assert!(!saved_res.ok);
+    assert!(saved_res.message.starts_with("TMDB_KEY_MISSING:"));
+
+    let override_res = core
+        .test_tmdb_connection(Some(FfiTmdbConfig {
+            api_key: "  ".to_string(),
+            region: "CN".to_string(),
+            language: "zh-CN".to_string(),
+            api_base_url: String::new(),
+            image_base_url: String::new(),
+        }))
+        .await
+        .expect("override without key returns structured result");
+    assert!(!override_res.ok);
+    assert!(override_res.message.starts_with("TMDB_KEY_MISSING:"));
+
+    let feed_err = core
+        .tmdb_home_feed_json()
+        .await
+        .expect_err("tmdb_home_feed_json without key should fail");
+    assert!(matches!(
+        feed_err,
+        FfiError::InvalidInput { ref detail } if detail.starts_with("TMDB_KEY_MISSING:")
+    ));
+
+    let detail_err = core
+        .tmdb_detail_json("movie".to_string(), 550)
+        .await
+        .expect_err("tmdb_detail_json without key should fail");
+    assert!(matches!(
+        detail_err,
+        FfiError::InvalidInput { ref detail } if detail.starts_with("TMDB_KEY_MISSING:")
+    ));
+
+    let season_err = core
+        .tmdb_season_detail_json(1396, 1)
+        .await
+        .expect_err("tmdb_season_detail_json without key should fail");
+    assert!(matches!(
+        season_err,
+        FfiError::InvalidInput { ref detail } if detail.starts_with("TMDB_KEY_MISSING:")
+    ));
+
+    let collection_err = core
+        .tmdb_collection_detail_json(10)
+        .await
+        .expect_err("tmdb_collection_detail_json without key should fail");
+    assert!(matches!(
+        collection_err,
+        FfiError::InvalidInput { ref detail } if detail.starts_with("TMDB_KEY_MISSING:")
+    ));
+}
+
+struct MockJarSpiderHost {
+    requests: std::sync::Arc<Mutex<Vec<FfiJarSpiderRequest>>>,
+    delay: std::time::Duration,
+    fail_with: Option<String>,
+}
+
+impl FfiJarSpiderHost for MockJarSpiderHost {
+    fn execute(&self, request: FfiJarSpiderRequest) -> FfiJarSpiderResponse {
+        self.requests.lock().expect("lock").push(request.clone());
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+        if let Some(ref err) = self.fail_with {
+            return FfiJarSpiderResponse {
+                ok: false,
+                payload_json: None,
+                error: Some(err.clone()),
+            };
+        }
+        let payload = match request.action.as_str() {
+            "home" => r#"{
+                "class": [{"type_id": "movie", "type_name": "电影"}],
+                "list": [{"vod_id": "jar-1", "vod_name": "沙丘", "vod_remarks": "4K"}]
+            }"#,
+            "list" => r#"{
+                "page": 2,
+                "pagecount": 5,
+                "list": [{"vod_id": "jar-2", "vod_name": "银翼杀手"}]
+            }"#,
+            "detail" => r#"{
+                "list": [{
+                    "vod_id": "jar-1",
+                    "vod_name": "沙丘",
+                    "vod_play_from": "专线A",
+                    "vod_play_url": "第1集$https://cdn.example.invalid/jar-1.m3u8"
+                }]
+            }"#,
+            "search" => r#"{
+                "page": 1,
+                "pagecount": 1,
+                "list": [{"vod_id": "jar-1", "vod_name": "沙丘 搜索结果"}]
+            }"#,
+            "play" => r#"{
+                "parse": 0,
+                "url": "https://cdn.example.invalid/jar-1.m3u8"
+            }"#,
+            other => {
+                return FfiJarSpiderResponse {
+                    ok: false,
+                    payload_json: None,
+                    error: Some(format!("unexpected action: {other}")),
+                };
+            }
+        };
+        FfiJarSpiderResponse {
+            ok: true,
+            payload_json: Some(payload.to_string()),
+            error: None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn ffi_jar_spider_host_bridge_end_to_end_and_clear_works() {
+    let core = new_test_core();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let temp_dir = std::env::temp_dir().join(format!("irisoptic_jar_ffi_{nanos}"));
+    std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+    let jar_path = temp_dir.join("mock_spider.jar");
+    std::fs::write(&jar_path, b"PK\x03\x04mock-jar").expect("write mock jar");
+
+    let escaped_jar_path = jar_path.to_string_lossy().replace('\\', "\\\\");
+    let raw_cfg = format!(
+        r#"{{
+            "spider": "{escaped_jar_path}",
+            "sites": [
+                {{
+                    "key": "mock_jar",
+                    "name": "Mock Jar",
+                    "type": 3,
+                    "api": "csp_MockJar",
+                    "ext": "jar-ext",
+                    "searchable": 1,
+                    "filterable": 1
+                }}
+            ]
+        }}"#
+    );
+    let candidate = core
+        .preview_config_text("https://cfg.example.invalid/jar.json".to_string(), raw_cfg)
+        .expect("preview jar config");
+    assert_eq!(candidate.sites[0].protocol, FfiSourceProtocol::SpiderJar);
+    core.activate_config(
+        "cfg-jar".to_string(),
+        "Jar".to_string(),
+        candidate,
+        1_700_000_000,
+    )
+    .expect("activate jar config");
+
+    // 1. Unconfigured host must return NotSupported
+    let err = core
+        .site_home("mock_jar".to_string())
+        .await
+        .expect_err("unconfigured jar host should fail");
+    assert!(matches!(err, FfiError::NotSupported { .. }));
+
+    // 2. Inject mock FfiJarSpiderHost and run all 5 VOD actions
+    let recorded = std::sync::Arc::new(Mutex::new(Vec::new()));
+    core.set_jar_spider_host(
+        Box::new(MockJarSpiderHost {
+            requests: std::sync::Arc::clone(&recorded),
+            delay: std::time::Duration::ZERO,
+            fail_with: None,
+        }),
+        temp_dir.to_string_lossy().into_owned(),
+        3_500,
+    );
+
+    let home = core
+        .site_home("mock_jar".to_string())
+        .await
+        .expect("jar site_home");
+    assert_eq!(home.categories.len(), 1);
+    assert_eq!(home.categories[0].name, "电影");
+    assert_eq!(home.recommendations[0].title, "沙丘");
+
+    let list = core
+        .site_list(
+            "mock_jar".to_string(),
+            "movie".to_string(),
+            r#"{"year":"2026"}"#.to_string(),
+            2,
+        )
+        .await
+        .expect("jar site_list");
+    assert_eq!(list.page, 2);
+    assert_eq!(list.items[0].title, "银翼杀手");
+
+    let detail = core
+        .site_detail("mock_jar".to_string(), "jar-1".to_string())
+        .await
+        .expect("jar site_detail");
+    assert_eq!(detail.title, "沙丘");
+    assert_eq!(detail.lines.len(), 1);
+
+    let search = core
+        .search_site("mock_jar".to_string(), "沙丘".to_string(), 1)
+        .await
+        .expect("jar search_site");
+    assert_eq!(search.items.len(), 1);
+    assert!(search.items[0].title.contains("沙丘"));
+
+    let ep = detail.lines[0].episodes[0].clone();
+    let outcome = core
+        .resolve_episode(
+            "mock_jar".to_string(),
+            "jar-1".to_string(),
+            detail.lines[0].key.clone(),
+            ep,
+        )
+        .await
+        .expect("jar resolve_episode");
+    assert!(matches!(
+        outcome,
+        FfiResolveOutcome::Direct { request } if request.url == "https://cdn.example.invalid/jar-1.m3u8"
+    ));
+
+    let reqs = recorded.lock().expect("lock");
+    let actions: Vec<&str> = reqs.iter().map(|r| r.action.as_str()).collect();
+    assert_eq!(actions, vec!["home", "list", "detail", "search", "play"]);
+    for req in reqs.iter() {
+        #[cfg(windows)]
+        assert!(
+            req.plugin_path.eq_ignore_ascii_case(&jar_path.to_string_lossy()),
+            "unexpected plugin_path: {}",
+            req.plugin_path
+        );
+        #[cfg(not(windows))]
+        assert_eq!(req.plugin_path, jar_path.to_string_lossy());
+        assert_eq!(req.class_name, "csp_MockJar");
+        assert_eq!(req.ext, "jar-ext");
+        assert_eq!(req.timeout_ms, 3_500);
+    }
+    drop(reqs);
+
+    // 3. Clearing host disables JAR spider again
+    core.clear_jar_spider_host();
+    let cleared_err = core
+        .site_home("mock_jar".to_string())
+        .await
+        .expect_err("cleared jar host should fail");
+    assert!(matches!(cleared_err, FfiError::NotSupported { .. }));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn ffi_jar_spider_host_maps_error_and_timeout() {
+    let core = new_test_core();
+    let candidate = FfiConfigCandidate {
+        source_url: "https://cfg.example.invalid/jar-err.json".to_string(),
+        kind: FfiConfigDocumentKind::TvboxConfig,
+        repos: Vec::new(),
+        sites: vec![FfiSiteDescriptor {
+            key: "err_jar".to_string(),
+            name: "Err Jar".to_string(),
+            raw_type: 3,
+            protocol: FfiSourceProtocol::SpiderJar,
+            api: "csp_ErrJar".to_string(),
+            play_url: None,
+            ext: None,
+            searchable: true,
+            quick_search: true,
+            filterable: true,
+            changeable: true,
+            enabled: true,
+            support_reason: None,
+            jar: None,
+            player_type: None,
+            timeout_sec: None,
+            click: None,
+        }],
+        parses: Vec::new(),
+        lives: Vec::new(),
+        spider: Some("mock.jar".to_string()),
+        wallpaper: None,
+        warnings: Vec::new(),
+        flags: Vec::new(),
+    };
+    core.activate_config(
+        "cfg-jar-err".to_string(),
+        "JarErr".to_string(),
+        candidate,
+        1_700_000_000,
+    )
+    .expect("activate config");
+
+    core.set_jar_spider_host(
+        Box::new(MockJarSpiderHost {
+            requests: std::sync::Arc::new(Mutex::new(Vec::new())),
+            delay: std::time::Duration::ZERO,
+            fail_with: Some("mock sandbox crash".to_string()),
+        }),
+        String::new(),
+        1_000,
+    );
+    let err = core
+        .site_home("err_jar".to_string())
+        .await
+        .expect_err("host error should surface");
+    assert!(matches!(
+        err,
+        FfiError::Internal { ref detail } if detail.contains("mock sandbox crash")
+    ));
+
+    core.set_jar_spider_host(
+        Box::new(MockJarSpiderHost {
+            requests: std::sync::Arc::new(Mutex::new(Vec::new())),
+            delay: std::time::Duration::from_millis(200),
+            fail_with: None,
+        }),
+        String::new(),
+        40,
+    );
+    let timeout_err = core
+        .site_home("err_jar".to_string())
+        .await
+        .expect_err("slow host should time out");
+    assert!(matches!(
+        timeout_err,
+        FfiError::Network { ref detail } if detail.contains("timed out")
+    ));
 }

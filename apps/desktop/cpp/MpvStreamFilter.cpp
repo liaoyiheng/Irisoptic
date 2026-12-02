@@ -269,14 +269,17 @@ void MpvStreamFilter::fetchManifest(
         const int removedSegments = data.value(QStringLiteral("removed_segments")).toInt(0);
         const QString cleaned = data.value(QStringLiteral("cleaned_playlist")).toString();
         if (ok && !isMaster && removedSegments > 0 && !cleaned.isEmpty() && m_store) {
-            const QString key = QStringLiteral("mem_%1").arg(generation);
+            const QString key = QStringLiteral("mem_%1.m3u8").arg(generation);
             m_store->put(key, cleaned.toUtf8());
+            const QString effective = QStringLiteral("irishls://%1").arg(key);
+            qInfo() << "[MpvStreamFilter] Ad removed. removedSegments:" << removedSegments << "url:" << finalUrl << "effective:" << effective;
             if (onReady) {
-                onReady(QStringLiteral("irishls://%1").arg(key));
+                onReady(effective);
             }
             return;
         }
 
+        qInfo() << "[MpvStreamFilter] Fallback to original url:" << originalFallbackUrl << "removedSegments:" << removedSegments;
         if (onReady) {
             onReady(originalFallbackUrl);
         }

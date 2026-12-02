@@ -13,9 +13,15 @@ import app.irisoptic.player.engine.TrackOption
 import app.irisoptic.player.engine.VideoAspectMode
 import app.irisoptic.player.exo.ExoErrorMapper
 import app.irisoptic.player.exo.PlaybackErrorCategory
+import app.irisoptic.player.mpv.IrisMpvView
+import app.irisoptic.player.mpv.MpvEndFileOutcome
+import app.irisoptic.player.mpv.resolveMpvEndFileEvent
+import app.irisoptic.player.mpv.resolveMpvHardwareDecodeActive
 import com.kuaishou.akdanmaku.data.DanmakuItemData
+import `is`.xyz.mpv.MPVNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -191,5 +197,143 @@ class PlayerCoreUnitTest {
         assertEquals(0L, negativePosition.positionMs)
         assertEquals(60_000L, negativePosition.durationMs)
         assertEquals(45, negativePosition.bufferedPercent)
+    }
+
+    @Test
+    fun `playerSnapshot exposes hardware decode and first frame defaults and resets first frame on engine switch`() {
+        val initial = PlayerSnapshot()
+        assertTrue(initial.isHardwareDecodeActive)
+        assertFalse(initial.hasRenderedFirstFrame)
+
+        val active = initial
+            .withFirstFrameRendered(true)
+            .withHardwareDecodeActive(false)
+        assertTrue(active.hasRenderedFirstFrame)
+        assertFalse(active.isHardwareDecodeActive)
+
+        val switched = active.withEngine(PlayerEngineKind.MPV)
+        assertFalse(switched.hasRenderedFirstFrame)
+        assertFalse(switched.isHardwareDecodeActive)
+    }
+
+    @Test
+    fun `irisMpvView hwdecValue maps enabled and disabled modes`() {
+        assertEquals("auto-safe", IrisMpvView.hwdecValue(enabled = true))
+        assertEquals("no", IrisMpvView.hwdecValue(enabled = false))
+    }
+
+    @Test
+    fun `resolveMpvEndFileEvent distinguishes normal eof from load errors and external stops`() {
+        val normalEof = resolveMpvEndFileEvent(
+            data = MPVNode.MapNode(mapOf("reason" to MPVNode.StringNode("eof"))),
+            hasLoadedFile = true,
+            hasRenderedFirstFrame = true,
+            eofReached = true,
+        )
+        assertEquals(MpvEndFileOutcome.ENDED, normalEof.outcome)
+        assertNull(normalEof.errorMessage)
+
+        val prematureEof = resolveMpvEndFileEvent(
+            data = MPVNode.MapNode(mapOf("reason" to MPVNode.StringNode("eof"))),
+            hasLoadedFile = false,
+            hasRenderedFirstFrame = false,
+            eofReached = false,
+        )
+        assertEquals(MpvEndFileOutcome.ERROR, prematureEof.outcome)
+        assertNotNull(prematureEof.errorMessage)
+
+        val streamError = resolveMpvEndFileEvent(
+            data = MPVNode.MapNode(
+                mapOf(
+                    "reason" to MPVNode.StringNode("error"),
+                    "file_error" to MPVNode.StringNode("loading failed"),
+                ),
+            ),
+            hasLoadedFile = false,
+            hasRenderedFirstFrame = false,
+            eofReached = false,
+        )
+        assertEquals(MpvEndFileOutcome.ERROR, streamError.outcome)
+        assertTrue(streamError.errorMessage!!.contains("loading failed"))
+
+        val numericError = resolveMpvEndFileEvent(
+            data = MPVNode.MapNode(mapOf("reason" to MPVNode.IntNode(4L))),
+            hasLoadedFile = true,
+            hasRenderedFirstFrame = true,
+            eofReached = false,
+        )
+        assertEquals(MpvEndFileOutcome.ERROR, numericError.outcome)
+        assertNotNull(numericError.errorMessage)
+
+        val stopEvent = resolveMpvEndFileEvent(
+            data = MPVNode.MapNode(mapOf("reason" to MPVNode.StringNode("stop"))),
+            hasLoadedFile = true,
+            hasRenderedFirstFrame = true,
+            eofReached = false,
+        )
+        assertEquals(MpvEndFileOutcome.IGNORE, stopEvent.outcome)
+
+        val redirectEvent = resolveMpvEndFileEvent(
+            data = MPVNode.MapNode(mapOf("reason" to MPVNode.StringNode("redirect"))),
+            hasLoadedFile = false,
+            hasRenderedFirstFrame = false,
+            eofReached = false,
+        )
+        assertEquals(MpvEndFileOutcome.IGNORE, redirectEvent.outcome)
+
+        val noneBeforeLoad = resolveMpvEndFileEvent(
+            data = MPVNode.None,
+            hasLoadedFile = false,
+            hasRenderedFirstFrame = false,
+            eofReached = null,
+        )
+        assertEquals(MpvEndFileOutcome.ERROR, noneBeforeLoad.outcome)
+
+        val noneAfterEof = resolveMpvEndFileEvent(
+            data = MPVNode.None,
+            hasLoadedFile = true,
+            hasRenderedFirstFrame = true,
+            eofReached = true,
+        )
+        assertEquals(MpvEndFileOutcome.ENDED, noneAfterEof.outcome)
+    }
+
+    @Test
+    fun `resolveMpvHardwareDecodeActive respects software preference and runtime hwdec fallback`() {
+        assertFalse(
+            resolveMpvHardwareDecodeActive(
+                preferSoftware = true,
+                hwdecCurrent = "mediacodec-copy",
+                hasLoadedVideo = true,
+            ),
+        )
+        assertTrue(
+            resolveMpvHardwareDecodeActive(
+                preferSoftware = false,
+                hwdecCurrent = "mediacodec-copy",
+                hasLoadedVideo = true,
+            ),
+        )
+        assertFalse(
+            resolveMpvHardwareDecodeActive(
+                preferSoftware = false,
+                hwdecCurrent = "no",
+                hasLoadedVideo = true,
+            ),
+        )
+        assertTrue(
+            resolveMpvHardwareDecodeActive(
+                preferSoftware = false,
+                hwdecCurrent = "no",
+                hasLoadedVideo = false,
+            ),
+        )
+        assertTrue(
+            resolveMpvHardwareDecodeActive(
+                preferSoftware = false,
+                hwdecCurrent = null,
+                hasLoadedVideo = true,
+            ),
+        )
     }
 }

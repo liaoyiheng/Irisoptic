@@ -1,0 +1,646 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", "Manrope", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-brand: "Plus Jakarta Sans", "Manrope", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /* IRISOPTIC OPTICAL PRISM — LIGHT: Luminous Porcelain White & Spectral Refraction */
+    --canvas-bg: #eaeef5;
+    --app-bg: #f7f8fb;
+    --surface-subtle: #eef1f7;
+    --surface-elevated: #ffffff;
+    --surface-well: #e6eaf2;
+
+    --ink-1: #11131a;
+    --ink-2: rgba(17, 19, 26, 0.72);
+    --ink-3: rgba(17, 19, 26, 0.48);
+    --ink-inverse: #f7f8fb;
+
+    --hairline: rgba(17, 19, 26, 0.08);
+    --hairline-strong: rgba(17, 19, 26, 0.16);
+    --soft-fill: rgba(17, 19, 26, 0.045);
+    --soft-fill-hover: rgba(17, 19, 26, 0.08);
+    --active-fill: rgba(91, 108, 245, 0.11);
+
+    /* Optical Frosted Glass Panels (Continue Watching, Popovers, Floating Bars) */
+    --glass-bg: rgba(255, 255, 255, 0.76);
+    --glass-bg-strong: rgba(255, 255, 255, 0.88);
+    --glass-border: rgba(255, 255, 255, 0.82);
+    --glass-outline: rgba(17, 19, 26, 0.08);
+    --glass-shadow:
+      0 20px 50px -16px rgba(17, 24, 39, 0.16),
+      0 2px 10px -2px rgba(17, 24, 39, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+    /* Modal / Drawer Sheet */
+    --sheet-bg: rgba(252, 253, 255, 0.94);
+    --sheet-border: rgba(17, 19, 26, 0.10);
+    --sheet-shadow:
+      0 30px 72px -18px rgba(15, 23, 42, 0.24),
+      0 4px 14px -4px rgba(15, 23, 42, 0.08);
+
+    /* Active Block Surface */
+    --thumb-bg: #11131a;
+    --thumb-ink: #ffffff;
+
+    /* Full-Bleed Cinema Hero Seamless Transitions (Light Mode melts into #f7f8fb) */
+    --veil-workspace: linear-gradient(180deg, rgba(247, 248, 251, 0.88) 0%, rgba(247, 248, 251, 0.98) 100%);
+    --veil-hero-desktop:
+      linear-gradient(180deg, rgba(8, 10, 16, 0.56) 0%, rgba(8, 10, 16, 0.10) 26%, rgba(8, 10, 16, 0.42) 68%, rgba(247, 248, 251, 0.72) 91%, #f7f8fb 100%),
+      linear-gradient(90deg, rgba(8, 10, 16, 0.78) 0%, rgba(8, 10, 16, 0.36) 44%, rgba(8, 10, 16, 0.04) 100%);
+    --veil-hero-phone:
+      linear-gradient(180deg, rgba(8, 10, 16, 0.60) 0%, rgba(8, 10, 16, 0.14) 30%, rgba(8, 10, 16, 0.54) 70%, rgba(247, 248, 251, 0.78) 92%, #f7f8fb 100%);
+    --veil-cinema-tv:
+      linear-gradient(180deg, rgba(8, 9, 14, 0.64) 0%, rgba(8, 9, 14, 0.10) 24%, rgba(8, 9, 14, 0.20) 56%, rgba(8, 9, 14, 0.94) 90%, #08090c 100%),
+      linear-gradient(90deg, rgba(8, 9, 14, 0.82) 0%, rgba(8, 9, 14, 0.36) 46%, rgba(8, 9, 14, 0.04) 100%);
+
+    /* Irisoptic Signature Optical Prism Spectrum & Accent */
+    --prism-gradient: linear-gradient(90deg, #9b7bff 0%, #f5b36d 50%, #5ee0ea 100%);
+    --prism-gradient-soft: linear-gradient(120deg, rgba(155, 123, 255, 0.28) 0%, rgba(245, 179, 109, 0.22) 50%, rgba(94, 224, 234, 0.32) 100%);
+    --accent: #4f5ef0;
+    --accent-hover: #3e4ce0;
+    --accent-soft: rgba(79, 94, 240, 0.11);
+    --cinema-accent: #7ae2ec;
+    --progress-fill: var(--prism-gradient);
+    --ok: #169c5d;
+    --warn: #d4830a;
+    --danger: #dc2626;
+    --ease-precision: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .dark {
+    /* IRISOPTIC OPTICAL PRISM — DARK: Deep Obsidian Cinema & Luminous Crystal Caustics */
+    --canvas-bg: #040508;
+    --app-bg: #090a0e;
+    --surface-subtle: #11131b;
+    --surface-elevated: #171a24;
+    --surface-well: #131620;
+
+    --ink-1: #f5f7fc;
+    --ink-2: rgba(245, 247, 252, 0.74);
+    --ink-3: rgba(245, 247, 252, 0.48);
+    --ink-inverse: #090a0e;
+
+    --hairline: rgba(245, 247, 252, 0.09);
+    --hairline-strong: rgba(245, 247, 252, 0.18);
+    --soft-fill: rgba(245, 247, 252, 0.06);
+    --soft-fill-hover: rgba(245, 247, 252, 0.11);
+    --active-fill: rgba(139, 124, 255, 0.18);
+
+    /* Smoked Optical Glass Panels */
+    --glass-bg: rgba(18, 20, 29, 0.68);
+    --glass-bg-strong: rgba(18, 20, 29, 0.86);
+    --glass-border: rgba(255, 255, 255, 0.14);
+    --glass-outline: rgba(255, 255, 255, 0.08);
+    --glass-shadow:
+      0 26px 64px -16px rgba(0, 0, 0, 0.85),
+      0 2px 12px -2px rgba(0, 0, 0, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+
+    /* Obsidian Modal Sheet */
+    --sheet-bg: rgba(16, 18, 26, 0.94);
+    --sheet-border: rgba(245, 247, 252, 0.12);
+    --sheet-shadow:
+      0 36px 90px -18px rgba(0, 0, 0, 0.92),
+      0 4px 18px -4px rgba(0, 0, 0, 0.72);
+
+    /* Pure Luminous White Active Block in Dark Mode */
+    --thumb-bg: #f5f7fc;
+    --thumb-ink: #090a0e;
+
+    --veil-workspace: linear-gradient(180deg, rgba(9, 10, 14, 0.86) 0%, rgba(9, 10, 14, 0.98) 100%);
+    --veil-hero-desktop:
+      linear-gradient(180deg, rgba(9, 10, 14, 0.62) 0%, rgba(9, 10, 14, 0.08) 26%, rgba(9, 10, 14, 0.24) 56%, rgba(9, 10, 14, 0.88) 86%, #090a0e 100%),
+      linear-gradient(90deg, rgba(9, 10, 14, 0.80) 0%, rgba(9, 10, 14, 0.30) 45%, rgba(9, 10, 14, 0.04) 100%);
+    --veil-hero-phone:
+      linear-gradient(180deg, rgba(9, 10, 14, 0.68) 0%, rgba(9, 10, 14, 0.12) 30%, rgba(9, 10, 14, 0.40) 64%, rgba(9, 10, 14, 0.92) 90%, #090a0e 100%);
+    --veil-cinema-tv:
+      linear-gradient(180deg, rgba(8, 9, 14, 0.64) 0%, rgba(8, 9, 14, 0.08) 24%, rgba(8, 9, 14, 0.22) 56%, rgba(8, 9, 14, 0.94) 88%, #090a0e 100%),
+      linear-gradient(90deg, rgba(8, 9, 14, 0.82) 0%, rgba(8, 9, 14, 0.36) 46%, rgba(8, 9, 14, 0.04) 100%);
+
+    --accent: #8c82ff;
+    --accent-hover: #a299ff;
+    --accent-soft: rgba(140, 130, 255, 0.16);
+    --cinema-accent: #7ae2ec;
+    --progress-fill: var(--prism-gradient);
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --danger: #f87171;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    background: var(--canvas-bg);
+    color: var(--ink-1);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body {
+    letter-spacing: 0.006em;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  [role="slider"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================================
+   IRISOPTIC OPTICAL PRISM — FULL-BLEED CINEMA & LIQUID GLASS SYSTEM
+   Harmonizes real Irisoptic crystal play-triangle icon & caustic prism rings
+   with full-bleed edge-to-edge cinema heroes, macOS native traffic-light chrome,
+   TV 10ft iridescent focus rings, and iOS-class floating liquid-glass mobile dock.
+   ============================================================================ */
+@layer components {
+  .font-brand {
+    font-family: var(--font-brand);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+  }
+
+  .font-editorial-num {
+    font-family: var(--font-sans);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-tech {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+
+  .font-cinema-title {
+    font-family: var(--font-sans);
+    text-wrap: balance;
+  }
+
+  /* Signature Irisoptic Prism Underline & Progress Line */
+  .prism-underline {
+    background: var(--prism-gradient);
+    border-radius: 9999px;
+    box-shadow: 0 2px 10px rgba(155, 123, 255, 0.35);
+  }
+
+  .prism-progress {
+    background: var(--prism-gradient);
+    border-radius: 9999px;
+  }
+
+  /* Optical Frosted Glass Surface (Hero Continue-Watching Panel, Floating Nav) */
+  .surface-glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+  }
+
+  /* Dark Smoked Glass Panel over Full-Bleed Cinema Art */
+  .surface-cinema-glass {
+    background: rgba(16, 18, 28, 0.56);
+    backdrop-filter: blur(24px) saturate(160%);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow:
+      0 22px 48px -14px rgba(0, 0, 0, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  }
+
+  /* Modal / Drawer Optical Sheet */
+  .surface-sheet {
+    background: var(--sheet-bg);
+    backdrop-filter: blur(28px) saturate(160%);
+    -webkit-backdrop-filter: blur(28px) saturate(160%);
+    border: 1px solid var(--sheet-border);
+    box-shadow: var(--sheet-shadow);
+  }
+
+  /* Reference Monitor Cinema Player HUD & Live EPG */
+  .surface-player-dock {
+    background: rgba(12, 14, 21, 0.86);
+    backdrop-filter: blur(24px) saturate(155%);
+    -webkit-backdrop-filter: blur(24px) saturate(155%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow:
+      0 26px 60px -14px rgba(0, 0, 0, 0.85),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  /* Phone Signature Floating Liquid-Glass Bottom Dock */
+  .phone-liquid-dock {
+    background: rgba(255, 255, 255, 0.62);
+    backdrop-filter: blur(28px) saturate(195%);
+    -webkit-backdrop-filter: blur(28px) saturate(195%);
+    border: 1px solid rgba(255, 255, 255, 0.86);
+    box-shadow:
+      0 18px 42px -10px rgba(15, 23, 42, 0.22),
+      0 2px 10px -2px rgba(15, 23, 42, 0.08),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+      inset 0 -1px 0 rgba(155, 123, 255, 0.16);
+  }
+
+  .dark .phone-liquid-dock {
+    background: rgba(20, 23, 34, 0.66);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow:
+      0 22px 48px -10px rgba(0, 0, 0, 0.82),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      inset 0 -1px 0 rgba(94, 224, 234, 0.14);
+  }
+
+  .phone-dock-active-pill {
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(238, 244, 255, 0.86) 55%, rgba(232, 252, 255, 0.88) 100%);
+    box-shadow:
+      0 4px 14px -4px rgba(91, 108, 245, 0.28),
+      0 0 0 1px rgba(255, 255, 255, 0.95),
+      inset 0 1px 0 rgba(255, 255, 255, 1);
+  }
+
+  .dark .phone-dock-active-pill {
+    background: linear-gradient(135deg, rgba(155, 123, 255, 0.28) 0%, rgba(255, 255, 255, 0.14) 55%, rgba(94, 224, 234, 0.26) 100%);
+    box-shadow:
+      0 6px 18px -4px rgba(0, 0, 0, 0.55),
+      0 0 0 1px rgba(255, 255, 255, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  }
+
+  /* Segmented Control Wells */
+  .metal-well {
+    background: var(--surface-well);
+    border: 1px solid var(--hairline);
+  }
+
+  .metal-thumb {
+    background: var(--thumb-bg);
+    color: var(--thumb-ink);
+  }
+
+  .metal-well-cinema {
+    background: rgba(14, 16, 24, 0.78);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+
+  .metal-thumb-cinema {
+    background: #ffffff;
+    color: #090a0e;
+  }
+
+  /* Primary Hero Cinema Play Button (Pure Crisp White + Subtle Irisoptic Prism Rim Halo) */
+  .btn-primary-cinema {
+    background: #ffffff;
+    color: #0b0d14;
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    box-shadow:
+      0 12px 30px -8px rgba(0, 0, 0, 0.55),
+      0 0 0 1.5px rgba(155, 123, 255, 0.36),
+      0 4px 18px -4px rgba(94, 224, 234, 0.34);
+    transition:
+      background-color 150ms var(--ease-precision),
+      transform 150ms var(--ease-precision),
+      box-shadow 180ms var(--ease-precision);
+  }
+
+  .btn-primary-cinema:hover {
+    background: #ffffff;
+    transform: translateY(-1px);
+    box-shadow:
+      0 16px 36px -8px rgba(0, 0, 0, 0.62),
+      0 0 0 2px rgba(155, 123, 255, 0.62),
+      0 6px 24px -4px rgba(94, 224, 234, 0.48);
+  }
+
+  .btn-primary-cinema:active {
+    transform: translateY(0) scale(0.98);
+  }
+
+  /* TV 10ft Iridescent Focus Ring (Buttons & Focused Cards) */
+  .prism-focus-cta {
+    background: #ffffff;
+    color: #090a0e;
+    box-shadow:
+      0 0 0 2.5px rgba(155, 123, 255, 0.85),
+      0 0 0 5px rgba(94, 224, 234, 0.25),
+      0 14px 36px -8px rgba(155, 123, 255, 0.48);
+    transition: transform 160ms var(--ease-precision), box-shadow 180ms var(--ease-precision);
+  }
+
+  .prism-focus-cta:hover {
+    transform: translateY(-1.5px) scale(1.015);
+    box-shadow:
+      0 0 0 2.5px rgba(155, 123, 255, 0.95),
+      0 0 0 6px rgba(94, 224, 234, 0.36),
+      0 18px 42px -8px rgba(94, 224, 234, 0.48);
+  }
+
+  .prism-focus-card {
+    box-shadow:
+      0 22px 46px -12px rgba(0, 0, 0, 0.85),
+      0 0 0 2px rgba(155, 123, 255, 0.90),
+      0 0 22px -2px rgba(94, 224, 234, 0.46);
+  }
+
+  /* Secondary Frosted Cinema Button */
+  .btn-cinema-frosted {
+    background: rgba(18, 20, 30, 0.56);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    color: #f5f7fc;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    transition:
+      background-color 150ms var(--ease-precision),
+      border-color 150ms var(--ease-precision),
+      transform 150ms var(--ease-precision);
+  }
+
+  .btn-cinema-frosted:hover {
+    background: rgba(28, 31, 46, 0.78);
+    border-color: rgba(255, 255, 255, 0.42);
+    transform: translateY(-1px);
+  }
+
+  .btn-cinema-frosted:active {
+    transform: translateY(0) scale(0.98);
+  }
+
+  /* Adaptive Primary Action on UI Surfaces */
+  .btn-primary-ui {
+    background: var(--thumb-bg);
+    color: var(--thumb-ink);
+    border: 1px solid transparent;
+    box-shadow: 0 6px 18px -6px rgba(17, 19, 26, 0.28);
+    transition:
+      opacity 140ms var(--ease-precision),
+      transform 140ms var(--ease-precision),
+      box-shadow 160ms var(--ease-precision);
+  }
+
+  .btn-primary-ui:hover {
+    opacity: 0.92;
+    box-shadow:
+      0 8px 22px -6px rgba(79, 94, 240, 0.34),
+      0 0 0 1.5px rgba(155, 123, 255, 0.45);
+  }
+
+  .btn-primary-ui:active {
+    transform: scale(0.98);
+  }
+
+  /* Subtle Secondary Button on UI Surfaces */
+  .btn-ui-subtle {
+    background: var(--surface-elevated);
+    color: var(--ink-1);
+    border: 1px solid var(--hairline-strong);
+    transition:
+      background-color 140ms var(--ease-precision),
+      border-color 140ms var(--ease-precision),
+      color 140ms var(--ease-precision),
+      transform 140ms var(--ease-precision);
+  }
+
+  .btn-ui-subtle:hover {
+    background: var(--surface-subtle);
+    border-color: var(--ink-3);
+  }
+
+  .btn-ui-subtle:active {
+    transform: scale(0.98);
+  }
+
+  /* Keycap Engraving (⌘K, ESC) */
+  .metal-kbd {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    background: var(--surface-subtle);
+    color: var(--ink-2);
+    border: 1px solid var(--hairline-strong);
+  }
+
+  .metal-kbd-cinema {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+  }
+
+  /* Studio Subtle Ambient Drafting Dot Grid (Stage Exterior) */
+  .studio-drafting-grid {
+    background-image: radial-gradient(var(--hairline-strong) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision Cinema Volume Fader */
+.cinema-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(245, 247, 252, 0.28);
+  outline: none;
+}
+
+.cinema-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(155, 123, 255, 0.45);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-precision);
+}
+
+.cinema-range::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}
+
+/* Scrollbar utilities */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.thin-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.thin-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--hairline-strong);
+  border-radius: 9999px;
+}
+
+.slow-motion,
+.slow-motion * {
+  transition-duration: 950ms !important;
+  animation-duration: 3.6s !important;
+}
+
+/* Zero-flicker backdrop cross-dissolve & sheet entrance animations */
+@keyframes backdropReveal {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes sheetPopIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-backdrop-reveal {
+  animation: backdropReveal 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-overlay-in {
+  animation: backdropReveal 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sheet-in {
+  animation: sheetPopIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Cinema Ken Burns & Danmaku */
+@keyframes cinemaKenBurns {
+  0% {
+    transform: scale(1.02) translate3d(0%, 0%, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-1.1%, -0.6%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(0%, 0%, 0);
+  }
+}
+
+@keyframes danmakuFlow {
+  0% {
+    transform: translate3d(105%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-130%, 0, 0);
+  }
+}
+
+@keyframes pipelinePulse {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(320%);
+    opacity: 0;
+  }
+}
+
+.animate-ken-burns {
+  animation: cinemaKenBurns 28s ease-in-out infinite;
+}
+
+.animate-ken-burns-paused {
+  animation: cinemaKenBurns 28s ease-in-out infinite;
+  animation-play-state: paused;
+}
+
+.animate-danmaku {
+  animation: danmakuFlow linear infinite;
+}
+
+.animate-pipeline-flow {
+  animation: pipelinePulse 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes opticalSpinCw {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes opticalSpinCcw {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes bufferShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.animate-optical-spin {
+  animation: opticalSpinCw 0.9s cubic-bezier(0.45, 0.15, 0.55, 0.85) infinite;
+}
+
+.animate-optical-spin-slow {
+  animation: opticalSpinCcw 2.6s linear infinite;
+}
+
+.animate-buffer-shimmer {
+  animation: bufferShimmer 1.3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

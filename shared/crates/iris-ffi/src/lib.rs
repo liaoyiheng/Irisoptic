@@ -1,15 +1,21 @@
 mod config_types;
 mod live_types;
 mod playback_types;
+mod source_pack_types;
+mod tmdb_types;
 mod types;
+mod update_types;
 mod vod_types;
 
 #[cfg(test)]
+mod source_pack_types_tests;
+#[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use iris_core::IrisCore;
+use iris_core::{AppUpdatePackage, IrisCore};
 use iris_model::{EpisodeItem, PlayLine, PlayerErrorKind, SkipIntroOutro};
 
 pub use config_types::{
@@ -24,16 +30,28 @@ pub use playback_types::{
     FfiDanmakuItem, FfiDanmakuMode, FfiEpisodeItem, FfiFavoriteRecord, FfiPlayLine,
     FfiPlaybackRecoveryAction, FfiPlayerErrorKind, FfiSkipIntroOutro, FfiWatchHistoryRecord,
 };
+pub use source_pack_types::{
+    FfiImportUrlOutcome, FfiPanAccountSummary, FfiPanCapability, FfiPanCleanupResult,
+    FfiPanFieldSchema, FfiPanNotice, FfiPanQrPollResult, FfiPanQrSession, FfiPanVerifyResult,
+    FfiQualityOption, FfiSourcePackBenchmarkReport, FfiSourcePackDetailOutcome,
+    FfiSourcePackPlayOutcome, FfiSourcePackSiteTiming, FfiSourcePackStatus,
+};
+pub use tmdb_types::{FfiTmdbConfig, FfiTmdbTestResult};
 pub use types::{
-    FfiError, FfiHeaderEntry, FfiLineProbeStatus, FfiMediaKey, FfiPlayRequest, FfiPlatformInfo,
-    FfiSecureStore, FfiSourceProtocol, FfiSubtitleTrack,
+    FfiDlnaDevice, FfiError, FfiHeaderEntry, FfiJarSpiderHost, FfiJarSpiderRequest,
+    FfiJarSpiderResponse, FfiLineProbeStatus, FfiMediaKey, FfiPlayRequest, FfiPlatformInfo,
+    FfiPlaybackHealth, FfiSecureStore, FfiSourceProtocol, FfiSubtitleTrack,
+};
+pub use update_types::{
+    FfiAppUpdateCheckResult, FfiAppUpdateConfig, FfiAppUpdateDownloadStatus, FfiAppUpdatePackage,
 };
 pub use vod_types::{
     FfiCategoryItem, FfiFilterGroup, FfiFilterOption, FfiMediaCard, FfiMediaDetail, FfiMediaPage,
     FfiResolveOutcome, FfiSiteHomeData,
 };
 
-use types::{PlatformInfoAdapter, SecureStoreAdapter};
+use source_pack_types::parse_pan_creds_json;
+use types::{FfiJarPluginInvoker, PlatformInfoAdapter, SecureStoreAdapter};
 
 uniffi::setup_scaffolding!();
 
@@ -81,6 +99,30 @@ impl FfiIrisCore {
 
     pub fn classify_source_hint(&self, raw_type: i32, api: String) -> FfiSourceProtocol {
         IrisCore::classify_source_hint(raw_type, &api).into()
+    }
+
+    pub fn set_jar_spider_host(
+        &self,
+        host: Box<dyn FfiJarSpiderHost>,
+        cache_dir: String,
+        timeout_ms: u64,
+    ) {
+        let invoker = Arc::new(FfiJarPluginInvoker {
+            host: Arc::from(host),
+        });
+        self.inner.set_custom_jar_invoker(Some(invoker));
+        let trimmed_cache = cache_dir.trim();
+        if !trimmed_cache.is_empty() {
+            self.inner
+                .set_plugin_cache_dir(Some(PathBuf::from(trimmed_cache)));
+        }
+        if timeout_ms > 0 {
+            self.inner.set_spider_timeout_ms(timeout_ms);
+        }
+    }
+
+    pub fn clear_jar_spider_host(&self) {
+        self.inner.set_custom_jar_invoker(None);
     }
 
     pub async fn demo_resolve_play(
@@ -258,6 +300,20 @@ impl FfiIrisCore {
             .collect()
     }
 
+    pub fn report_playback_verified(
+        &self,
+        candidate_id: String,
+        startup_latency_ms: Option<u32>,
+        checked_at_ms: i64,
+    ) {
+        self.inner
+            .report_playback_verified(&candidate_id, startup_latency_ms, checked_at_ms);
+    }
+
+    pub fn playback_health(&self, candidate_id: String) -> Option<FfiPlaybackHealth> {
+        self.inner.playback_health(&candidate_id).map(Into::into)
+    }
+
     pub async fn fetch_danmaku_by_title(
         &self,
         title: String,
@@ -339,19 +395,66 @@ impl FfiIrisCore {
             .map_err(Into::into)
     }
 
-    // ---- VOD Browsing, Search & Resolution ----
+    // ---- TMDB Metadata & Configuration ----
 
-    pub async fn douban_recommendations(
-        &self,
-        category: String,
-        page: u32,
-    ) -> Result<FfiMediaPage, FfiError> {
+    pub fn get_tmdb_config(&self) -> Result<FfiTmdbConfig, FfiError> {
         self.inner
-            .douban_recommendations(&category, page)
+            .get_tmdb_config()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn set_tmdb_config(&self, config: FfiTmdbConfig) -> Result<(), FfiError> {
+        self.inner
+            .set_tmdb_config(config.into())
+            .map_err(Into::into)
+    }
+
+    pub async fn test_tmdb_connection(
+        &self,
+        config: Option<FfiTmdbConfig>,
+    ) -> Result<FfiTmdbTestResult, FfiError> {
+        self.inner
+            .test_tmdb_connection(config.map(Into::into))
             .await
             .map(Into::into)
             .map_err(Into::into)
     }
+
+    pub async fn tmdb_home_feed_json(&self) -> Result<String, FfiError> {
+        self.inner.tmdb_home_feed_json().await.map_err(Into::into)
+    }
+
+    pub async fn tmdb_detail_json(
+        &self,
+        media_type: String,
+        tmdb_id: u64,
+    ) -> Result<String, FfiError> {
+        self.inner
+            .tmdb_detail_json(&media_type, tmdb_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn tmdb_season_detail_json(
+        &self,
+        series_id: u64,
+        season_number: u32,
+    ) -> Result<String, FfiError> {
+        self.inner
+            .tmdb_season_detail_json(series_id, season_number)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn tmdb_collection_detail_json(&self, collection_id: u64) -> Result<String, FfiError> {
+        self.inner
+            .tmdb_collection_detail_json(collection_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    // ---- VOD Browsing, Search & Resolution ----
 
     pub async fn site_home(&self, site_key: String) -> Result<FfiSiteHomeData, FfiError> {
         self.inner
@@ -416,6 +519,29 @@ impl FfiIrisCore {
             .map_err(Into::into)
     }
 
+    // ---- DLNA Casting ----
+
+    pub async fn discover_dlna_renderers(&self, timeout_ms: u64) -> Vec<FfiDlnaDevice> {
+        self.inner
+            .discover_dlna_renderers(timeout_ms)
+            .await
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    pub async fn cast_to_dlna_renderer(
+        &self,
+        location: String,
+        uri: String,
+        metadata: Option<String>,
+    ) -> Result<(), FfiError> {
+        self.inner
+            .cast_to_dlna_renderer(&location, &uri, metadata.as_deref())
+            .await
+            .map_err(Into::into)
+    }
+
     // ---- Local Backup & Live/EPG Parsing ----
 
     pub fn export_local_backup_json(&self, now_ms: i64) -> Result<String, FfiError> {
@@ -447,5 +573,252 @@ impl FfiIrisCore {
             .parse_xmltv_guide(&raw_xml)
             .map(Into::into)
             .map_err(Into::into)
+    }
+
+    // ---- Source Pack v2 & Pan Credentials ----
+
+    pub async fn install_or_update_source_pack(
+        &self,
+        manifest_url: String,
+    ) -> Result<FfiSourcePackStatus, FfiError> {
+        self.inner
+            .install_or_update_source_pack(&manifest_url)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn check_source_pack_update(&self) -> Result<FfiSourcePackStatus, FfiError> {
+        self.inner
+            .check_source_pack_update()
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn restore_cached_source_pack(&self) -> Result<FfiSourcePackStatus, FfiError> {
+        self.inner
+            .restore_cached_source_pack()
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn source_pack_status(&self) -> FfiSourcePackStatus {
+        self.inner.source_pack_status().into()
+    }
+
+    pub fn uninstall_source_pack(&self) -> Result<(), FfiError> {
+        self.inner.uninstall_source_pack().map_err(Into::into)
+    }
+
+    pub async fn get_pan_capabilities(&self) -> Result<Vec<FfiPanCapability>, FfiError> {
+        self.inner
+            .get_pan_capabilities()
+            .await
+            .map(|caps| caps.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn save_pan_creds_json(
+        &self,
+        pan_id: String,
+        creds_json: String,
+    ) -> Result<FfiPanAccountSummary, FfiError> {
+        let creds = parse_pan_creds_json(&creds_json)?;
+        self.inner
+            .save_pan_creds(&pan_id, &creds)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn delete_pan_creds(&self, pan_id: String) -> Result<(), FfiError> {
+        self.inner.delete_pan_creds(&pan_id).map_err(Into::into)
+    }
+
+    pub fn list_pan_account_summaries(&self) -> Result<Vec<FfiPanAccountSummary>, FfiError> {
+        self.inner
+            .list_pan_account_summaries()
+            .map(|items| items.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub async fn verify_pan_creds(&self, pan_id: String) -> Result<FfiPanVerifyResult, FfiError> {
+        self.inner
+            .verify_pan_creds(&pan_id)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn cleanup_pan_temp(&self, pan_id: String) -> Result<FfiPanCleanupResult, FfiError> {
+        self.inner
+            .cleanup_pan_temp(&pan_id)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn site_detail_rich(
+        &self,
+        site_key: String,
+        item_id: String,
+    ) -> Result<FfiSourcePackDetailOutcome, FfiError> {
+        self.inner
+            .site_detail_rich(&site_key, &item_id)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn resolve_episode_rich(
+        &self,
+        site_key: String,
+        item_id: String,
+        line_key: String,
+        episode: FfiEpisodeItem,
+    ) -> Result<FfiSourcePackPlayOutcome, FfiError> {
+        let model_episode: EpisodeItem = episode.into();
+        self.inner
+            .resolve_episode_rich(&site_key, &item_id, &line_key, &model_episode)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn benchmark_source_pack_search(
+        &self,
+        keyword: String,
+        max_concurrency: u32,
+        cancel_after_ms: Option<u64>,
+    ) -> Result<FfiSourcePackBenchmarkReport, FfiError> {
+        let concurrency = usize::try_from(max_concurrency).unwrap_or(usize::MAX);
+        self.inner
+            .benchmark_source_pack_search(&keyword, concurrency, cancel_after_ms)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn import_config_or_source_pack_url(
+        &self,
+        id: String,
+        name: String,
+        source_url: String,
+        now_ms: i64,
+    ) -> Result<FfiImportUrlOutcome, FfiError> {
+        self.inner
+            .import_config_or_source_pack_url(id, name, &source_url, now_ms)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn supported_pan_qr_ids(&self) -> Vec<String> {
+        self.inner.supported_pan_qr_ids()
+    }
+
+    pub async fn start_pan_qr_login(&self, pan_id: String) -> Result<FfiPanQrSession, FfiError> {
+        self.inner
+            .start_pan_qr_login(&pan_id)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn poll_pan_qr_login(
+        &self,
+        session_id: String,
+    ) -> Result<FfiPanQrPollResult, FfiError> {
+        self.inner
+            .poll_pan_qr_login(&session_id)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn cancel_pan_qr_login(&self, session_id: String) -> bool {
+        self.inner.cancel_pan_qr_login(&session_id)
+    }
+
+    pub fn get_app_update_config(&self) -> Result<FfiAppUpdateConfig, FfiError> {
+        self.inner
+            .get_app_update_config()
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn save_app_update_config(
+        &self,
+        manifest_url: String,
+        mirror_urls: Vec<String>,
+    ) -> Result<FfiAppUpdateConfig, FfiError> {
+        self.inner
+            .save_app_update_config(&manifest_url, &mirror_urls)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn set_ignored_update_version(&self, version: String) -> Result<(), FfiError> {
+        self.inner
+            .set_ignored_update_version(&version)
+            .map_err(Into::into)
+    }
+
+    pub async fn check_app_update(
+        &self,
+        current_version: String,
+        current_version_code: u64,
+        platform: String,
+        arch: String,
+        include_ignored: bool,
+    ) -> Result<FfiAppUpdateCheckResult, FfiError> {
+        self.inner
+            .check_app_update(
+                &current_version,
+                current_version_code,
+                &platform,
+                &arch,
+                include_ignored,
+            )
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub async fn download_app_update(
+        &self,
+        version: String,
+        package: FfiAppUpdatePackage,
+        cache_dir: String,
+    ) -> Result<FfiAppUpdateDownloadStatus, FfiError> {
+        let trimmed_cache = cache_dir.trim();
+        if trimmed_cache.is_empty() {
+            return Err(FfiError::InvalidInput {
+                detail: "cache_dir cannot be empty".to_string(),
+            });
+        }
+        let model_package: AppUpdatePackage = package.into();
+        self.inner
+            .download_app_update(
+                &version,
+                &model_package,
+                std::path::Path::new(trimmed_cache),
+            )
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn get_app_update_download_status(&self) -> FfiAppUpdateDownloadStatus {
+        self.inner.get_app_update_download_status().into()
+    }
+
+    pub fn cancel_app_update_download(&self) -> bool {
+        self.inner.cancel_app_update_download()
+    }
+
+    pub fn reset_app_update_download_status(&self) {
+        self.inner.reset_app_update_download_status()
     }
 }

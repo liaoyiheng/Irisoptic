@@ -12,6 +12,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class SpiderExecutorTest {
 
@@ -151,6 +155,105 @@ class SpiderExecutorTest {
             mismatchThrown = e.message?.contains("SHA-256 mismatch") == true
         }
         assertTrue("Expected SHA-256 mismatch to fail", mismatchThrown)
+    }
+
+    @Test
+    fun resolvesCandidateClassNamesForCatVodConventions() {
+        assertEquals(
+            listOf(
+                "com.github.catvod.spider.Douban",
+                "csp_Douban",
+                "com.github.catvod.spider.csp_Douban",
+            ),
+            JarSpiderLoader.resolveCandidateClassNames("csp_Douban"),
+        )
+        assertEquals(
+            listOf("com.github.catvod.spider.Douban"),
+            JarSpiderLoader.resolveCandidateClassNames("com.github.catvod.spider.Douban"),
+        )
+        assertEquals(
+            listOf("com.github.catvod.spider.Douban", "Douban"),
+            JarSpiderLoader.resolveCandidateClassNames("Douban"),
+        )
+    }
+
+    @Test
+    fun loadsCspPrefixedSpiderAndReusesClassLoaderBySha256() {
+        val jarFile = File(tempFolder.root, "tvbox-plugin.jar").apply {
+            writeText("fake-tvbox-jar-content")
+        }
+        val otherJarFile = File(tempFolder.root, "tvbox-plugin-v2.jar").apply {
+            writeText("different-tvbox-jar-content")
+        }
+        val factoryCalls = AtomicInteger(0)
+        val demoClassLoader = object : ClassLoader(DemoCatVodSpider::class.java.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                if (name == "com.github.catvod.spider.DemoCatVod") {
+                    return DemoCatVodSpider::class.java
+                }
+                return super.loadClass(name, resolve)
+            }
+        }
+        val loader = JarSpiderLoader(
+            cacheRootDir = File(tempFolder.root, "cl-cache"),
+            parentClassLoader = demoClassLoader,
+            classLoaderFactory = { _, _, _ ->
+                factoryCalls.incrementAndGet()
+                demoClassLoader
+            },
+        )
+
+        val first = loader.loadSpider(jarFile, "csp_DemoCatVod", extend = "first")
+        val second = loader.loadSpider(jarFile, "DemoCatVod", extend = "second")
+        assertEquals(1, factoryCalls.get())
+
+        val firstHome = executor.executeAction(first, "home")
+        val secondHome = executor.executeAction(second, "home")
+        assertTrue(firstHome.ok && firstHome.payloadJson!!.contains("first"))
+        assertTrue(secondHome.ok && secondHome.payloadJson!!.contains("second"))
+
+        loader.loadSpider(otherJarFile, "csp_DemoCatVod")
+        assertEquals(2, factoryCalls.get())
+    }
+
+    @Test
+    fun reportsMissingClassesDexForPureJvmJarOnDefaultFactory() {
+        val pureJvmJar = File(tempFolder.root, "pure-jvm-spider.jar")
+        ZipOutputStream(FileOutputStream(pureJvmJar)).use { zip ->
+            zip.putNextEntry(ZipEntry("com/github/catvod/spider/Douban.class"))
+            zip.write(byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()))
+            zip.closeEntry()
+        }
+        val loader = JarSpiderLoader(cacheRootDir = File(tempFolder.root, "dex-check-cache"))
+
+        var failure: Throwable? = null
+        try {
+            loader.loadSpider(pureJvmJar, "csp_Douban")
+        } catch (t: Throwable) {
+            failure = t
+        }
+        assertNotNull(failure)
+        assertEquals(
+            "Spider JAR 'pure-jvm-spider.jar' does not contain classes.dex (pure JVM .class JAR cannot be loaded by Android DexClassLoader)",
+            failure?.message,
+        )
+    }
+
+    @Test
+    fun missingSpiderClassReportsTriedCandidates() {
+        val loader = JarSpiderLoader(
+            cacheRootDir = File(tempFolder.root, "missing-class-cache"),
+            injectedClassLoader = DemoCatVodSpider::class.java.classLoader!!,
+        )
+        var thrown: ClassNotFoundException? = null
+        try {
+            loader.loadSpiderFromClassLoader("csp_MissingSpider")
+        } catch (e: ClassNotFoundException) {
+            thrown = e
+        }
+        assertNotNull(thrown)
+        assertTrue(thrown!!.message!!.contains("com.github.catvod.spider.MissingSpider"))
+        assertTrue(thrown.message!!.contains("csp_MissingSpider"))
     }
 
     class DemoCatVodSpider : Spider() {

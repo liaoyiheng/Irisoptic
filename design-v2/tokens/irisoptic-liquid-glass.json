@@ -1,0 +1,181 @@
+{
+  "meta": {
+    "system": "Irisoptic Liquid Glass",
+    "heritage": "iOS 27 / macOS 27 Golden Gate x 10-foot Cinema",
+    "version": "2.0.0"
+  },
+  "color": {
+    "themes": {
+      "dark": {
+        "bg": "#000000",
+        "bgWin": "#1c1c1e",
+        "bgElev": "#141416",
+        "bgCard": "#1c1c1f",
+        "fg1": "#f5f5f7",
+        "fg2": "rgba(245, 245, 247, 0.72)",
+        "fg3": "rgba(245, 245, 247, 0.50)",
+        "hairline": "rgba(255, 255, 255, 0.10)",
+        "subtle": "rgba(255, 255, 255, 0.065)",
+        "hover": "rgba(255, 255, 255, 0.10)",
+        "selPill": "rgba(255, 255, 255, 0.14)"
+      },
+      "light": {
+        "bg": "#f5f5f7",
+        "bgWin": "#ffffff",
+        "bgElev": "#ffffff",
+        "bgCard": "#ffffff",
+        "fg1": "#1d1d1f",
+        "fg2": "#515154",
+        "fg3": "#6e6e73",
+        "hairline": "rgba(0, 0, 0, 0.08)",
+        "subtle": "rgba(0, 0, 0, 0.045)",
+        "hover": "rgba(0, 0, 0, 0.065)",
+        "selPill": "rgba(0, 0, 0, 0.08)"
+      },
+      "darkForced": {
+        "scope": "Full-bleed Detail & Fullscreen Player inside Light Theme",
+        "inherits": "dark"
+      }
+    },
+    "accents": {
+      "crimson": {
+        "accent": "#fa233b",
+        "hover": "#e31930",
+        "soft": "rgba(250, 35, 59, 0.16)"
+      },
+      "prism": {
+        "accent": "#0a84ff",
+        "hover": "#0071e3",
+        "soft": "rgba(10, 132, 255, 0.16)"
+      },
+      "aurora": {
+        "accent": "#00b8a9",
+        "hover": "#009c90",
+        "soft": "rgba(0, 184, 169, 0.16)"
+      }
+    },
+    "semantic": {
+      "dark": {
+        "ok": "#30d158",
+        "okSoft": "rgba(48, 209, 88, 0.16)",
+        "warn": "#ff9f0a",
+        "warnSoft": "rgba(255, 159, 10, 0.16)",
+        "err": "#ff453a",
+        "errSoft": "rgba(255, 69, 58, 0.16)",
+        "info": "#0a84ff",
+        "infoSoft": "rgba(10, 132, 255, 0.16)"
+      },
+      "light": {
+        "ok": "#157a32",
+        "okSoft": "rgba(21, 122, 50, 0.12)",
+        "warn": "#a34e00",
+        "warnSoft": "rgba(163, 78, 0, 0.12)",
+        "err": "#d70015",
+        "errSoft": "rgba(215, 0, 21, 0.12)",
+        "info": "#0066cc",
+        "infoSoft": "rgba(0, 102, 204, 0.12)"
+      }
+    }
+  },
+  "liquidGlass": {
+    "clearDark": {
+      "glassBg": "rgba(34, 34, 40, 0.62)",
+      "sidebarBg": "rgba(34, 34, 38, 0.88)",
+      "capsuleBg": "rgba(38, 38, 44, 0.80)",
+      "popoverBg": "rgba(34, 34, 40, 0.92)",
+      "glassRim": "rgba(255, 255, 255, 0.20)",
+      "glassInset": "rgba(255, 255, 255, 0.16)",
+      "blur": "28px",
+      "saturation": "180%"
+    },
+    "clearLight": {
+      "glassBg": "rgba(255, 255, 255, 0.74)",
+      "sidebarBg": "rgba(246, 246, 249, 0.88)",
+      "capsuleBg": "rgba(250, 250, 252, 0.86)",
+      "popoverBg": "rgba(252, 252, 254, 0.92)",
+      "glassRim": "rgba(255, 255, 255, 0.82)",
+      "glassInset": "rgba(255, 255, 255, 0.85)",
+      "blur": "28px",
+      "saturation": "180%"
+    },
+    "tintedDark": {
+      "glassBg": "rgba(24, 24, 30, 0.84)",
+      "sidebarBg": "rgba(26, 26, 32, 0.92)",
+      "capsuleBg": "rgba(28, 28, 34, 0.90)",
+      "popoverBg": "rgba(24, 24, 30, 0.95)",
+      "blur": "36px",
+      "saturation": "210%"
+    },
+    "tintedLight": {
+      "glassBg": "rgba(244, 244, 248, 0.94)",
+      "sidebarBg": "rgba(242, 242, 247, 0.96)",
+      "capsuleBg": "rgba(246, 246, 250, 0.94)",
+      "popoverBg": "rgba(248, 248, 252, 0.97)",
+      "blur": "36px",
+      "saturation": "210%"
+    },
+    "tvPerf": {
+      "glassBg": "rgba(24, 24, 30, 0.86)",
+      "capsuleBg": "rgba(26, 26, 32, 0.88)",
+      "sidebarBg": "rgba(22, 22, 28, 0.92)",
+      "popoverBg": "rgba(24, 24, 30, 0.94)",
+      "glassRim": "rgba(255, 255, 255, 0.28)",
+      "glassInset": "rgba(255, 255, 255, 0.22)",
+      "blur": "16px",
+      "saturation": "160%"
+    },
+    "crystalline": {
+      "darkBg": "rgba(255, 255, 255, 0.16)",
+      "darkRim": "rgba(255, 255, 255, 0.36)",
+      "lightBg": "rgba(255, 255, 255, 0.52)",
+      "lightRim": "rgba(255, 255, 255, 0.88)",
+      "blur": "28px",
+      "saturation": "180%"
+    }
+  },
+  "typography": {
+    "fontSans": "-apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"SF Pro Text\", \"PingFang SC\", \"Inter\", sans-serif",
+    "scaleDefault": {
+      "heading": "1.25rem",
+      "body": "0.9375rem",
+      "sm": "0.8125rem"
+    },
+    "scaleTv": {
+      "heading": "1.75rem",
+      "body": "1.25rem",
+      "sm": "1.0625rem"
+    },
+    "tabularNums": "font-variant-numeric: tabular-nums",
+    "noMonospace": true
+  },
+  "motion": {
+    "curves": {
+      "spring": "cubic-bezier(0.22, 1, 0.36, 1)",
+      "springBouncy": "cubic-bezier(0.34, 1.56, 0.64, 1)"
+    },
+    "scale": {
+      "default": 1,
+      "slowMotion": 4,
+      "reducedMotion": 0.0001
+    },
+    "durationsMs": {
+      "instant": 120,
+      "fast": 180,
+      "base": 240,
+      "slow": 380,
+      "stage": 480
+    },
+    "reducedMotionMs": 0.01
+  },
+  "radii": {
+    "window": "18px",
+    "card": "14px",
+    "control": "10px",
+    "pill": "9999px"
+  },
+  "focus": {
+    "tvScale": 1.055,
+    "ringWidth": "2px",
+    "ringColor": "rgba(255, 255, 255, 0.94)"
+  }
+}

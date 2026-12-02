@@ -1,218 +1,119 @@
 package app.irisoptic.uitv
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.irisoptic.designsystem.IrisCinemaButton
+import app.irisoptic.designsystem.IrisCinemaButtonVariant
+import app.irisoptic.designsystem.IrisDarkPalette
+import app.irisoptic.designsystem.IrisHairlineRow
+import app.irisoptic.designsystem.IrisTypography
+import app.irisoptic.designsystem.tabularNums
 import app.irisoptic.featurestate.IrisAppViewModel
 import app.irisoptic.featurestate.IrisUiState
 import uniffi.iris_ffi.FfiLineProbeStatus
 import uniffi.iris_ffi.FfiPlayLine
 
-private val TvLinePanelBg = Color(0xEB111115)
-private val TvLineHairline = Color(0x28FFFFFF)
-private val TvLineAccent = Color(0xFF0A84FF)
-private val TvLineStatusOk = Color(0xFF30D158)
-private val TvLineStatusSlow = Color(0xFFFFD60A)
-private val TvLineStatusFailed = Color(0xFFFF453A)
-private val TvLineFocusRing = Color(0xFFFFFFFF)
-private val TvLineTextPrimary = Color(0xFFF5F5F7)
-private val TvLineTextSecondary = Color(0xFFA1A1AA)
-private val TvLineTextMuted = Color(0xFF71717A)
+private const val TV_EPISODE_GRID_COLUMNS = 6
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TvPlayerLineEpisodeDrawer(
+internal fun TvPlayerLineEpisodePanel(
+    panel: TvPlayerPanel,
     lines: List<FfiPlayLine>,
     currentLineIndex: Int,
     currentEpisodeName: String,
-    initialFocus: FocusRequester,
+    entryFocus: FocusRequester,
+    closeFocus: FocusRequester,
     onSelectLineEpisode: (lineIndex: Int, episodeIndex: Int) -> Unit,
+    onReprobeLines: () -> Unit,
     onClose: () -> Unit,
-    lineProbeMap: Map<String, FfiLineProbeStatus> = emptyMap(),
+    lineProbeMap: Map<String, FfiLineProbeStatus>,
 ) {
-    val safeLineIndex = currentLineIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-    val activeLine = lines.getOrNull(safeLineIndex)
-    val activeEpisodeIndex = activeLine?.let { line ->
-        IrisAppViewModel.matchEpisodeIndexForLine(line, currentEpisodeName, 0).coerceAtLeast(0)
-    } ?: 0
+    val currentLine = lines.getOrNull(currentLineIndex)
+    val episodeIndex = currentLine?.let { IrisAppViewModel.matchEpisodeIndexForLine(it, currentEpisodeName, 0) } ?: 0
+    val episodes = panel == TvPlayerPanel.Episodes
+    val subtitle = listOfNotNull(
+        currentLine?.name?.takeIf(String::isNotBlank),
+        currentEpisodeName.takeIf(String::isNotBlank),
+    ).joinToString(" · ")
 
-    Surface(
-        modifier = Modifier
-            .width(400.dp)
-            .fillMaxHeight()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            ),
-        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
-        color = TvLinePanelBg,
-        border = BorderStroke(1.dp, TvLineHairline),
+    Column(
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "线路与选集",
-                        color = TvLineTextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    if (activeLine != null) {
-                        val epSuffix = currentEpisodeName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                        Text(
-                            text = "当前：${activeLine.name.ifBlank { "线路${safeLineIndex + 1}" }}$epSuffix",
-                            color = TvLineTextSecondary,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+        TvPlayerPanelHeading(
+            title = if (episodes) "分集选择 · 共 ${currentLine?.episodes?.size ?: 0} 集" else "线路切换",
+            closeFocus = closeFocus,
+            onClose = onClose,
+            subtitle = subtitle,
+            trailingActions = if (!episodes && lines.isNotEmpty()) {
+                {
+                    IrisCinemaButton(
+                        onClick = onReprobeLines,
+                        variant = IrisCinemaButtonVariant.CinemaGlass,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp))
+                        Text("智能测速择优", style = IrisTypography.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium))
                     }
                 }
-                TvDrawerCloseButton(
-                    onClick = onClose,
-                    modifier = Modifier.focusRequester(initialFocus),
+            } else null,
+        )
+        key(panel) {
+            if (episodes && currentLine != null) {
+                TvPlayerEpisodeGrid(
+                    line = currentLine,
+                    currentEpisode = episodeIndex,
+                    entryFocus = entryFocus,
+                    onSelect = { onSelectLineEpisode(currentLineIndex, it) },
                 )
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text = "切换线路（${lines.size}）",
-                    color = TvLineTextSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+            } else if (!episodes) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 264.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    lines.forEachIndexed { idx, line ->
-                        val selected = idx == safeLineIndex
-                        val label = line.name.ifBlank { "线路${idx + 1}" }
-                        val countLabel = if (line.episodes.isNotEmpty()) " (${line.episodes.size})" else ""
-                        val probe = lineProbeMap[line.key] ?: lineProbeMap[line.name]
-                        val dotColor = when (probe?.status) {
-                            IrisUiState.LINE_PROBE_STATUS_OK -> TvLineStatusOk
-                            IrisUiState.LINE_PROBE_STATUS_SLOW -> TvLineStatusSlow
-                            IrisUiState.LINE_PROBE_STATUS_FAILED -> TvLineStatusFailed
-                            else -> null
-                        }
-                        val statusBadge = when (probe?.status) {
-                            IrisUiState.LINE_PROBE_STATUS_OK -> probe.latencyMs?.let { "${it}ms" } ?: "可用"
-                            IrisUiState.LINE_PROBE_STATUS_SLOW -> probe.latencyMs?.let { "慢 ${it}ms" } ?: "慢速"
-                            IrisUiState.LINE_PROBE_STATUS_FAILED -> "不可用"
-                            else -> null
-                        }
-                        TvLineOptionPill(
-                            label = "$label$countLabel",
-                            selected = selected,
-                            statusDotColor = dotColor,
-                            statusBadge = statusBadge,
-                            onClick = {
-                                if (line.episodes.isNotEmpty()) {
-                                    val targetEpIdx = IrisAppViewModel.matchEpisodeIndexForLine(
-                                        line = line,
-                                        targetEpisodeName = currentEpisodeName,
-                                        fallbackIndex = activeEpisodeIndex,
-                                    ).coerceAtLeast(0)
-                                    onSelectLineEpisode(idx, targetEpIdx)
-                                }
-                            },
-                        )
-                    }
-                }
-
-                if (activeLine != null) {
-                    Text(
-                        text = "选集 · ${activeLine.name.ifBlank { "线路${safeLineIndex + 1}" }}（${activeLine.episodes.size}）",
-                        color = TvLineTextSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
+                    TvPlayerLinesGrid(
+                        lines = lines,
+                        currentLineIndex = currentLineIndex,
+                        currentEpisodeName = currentEpisodeName,
+                        episodeIndex = episodeIndex,
+                        entryFocus = entryFocus,
+                        lineProbeMap = lineProbeMap,
+                        onSelectLineEpisode = onSelectLineEpisode,
                     )
-                    if (activeLine.episodes.isEmpty()) {
-                        Text(
-                            text = "该线路暂无可选剧集",
-                            color = TvLineTextMuted,
-                            fontSize = 12.sp,
-                        )
-                    } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            activeLine.episodes.forEachIndexed { epIdx, episode ->
-                                val isCurrentEp = if (currentEpisodeName.isNotBlank()) {
-                                    episode.name == currentEpisodeName || epIdx == activeEpisodeIndex
-                                } else {
-                                    epIdx == activeEpisodeIndex
-                                }
-                                TvLineOptionPill(
-                                    label = episode.name.ifBlank { "第${epIdx + 1}集" },
-                                    selected = isCurrentEp,
-                                    onClick = { onSelectLineEpisode(safeLineIndex, epIdx) },
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -220,99 +121,131 @@ internal fun TvPlayerLineEpisodeDrawer(
 }
 
 @Composable
-private fun TvDrawerCloseButton(
+private fun TvPlayerLinesGrid(
+    lines: List<FfiPlayLine>,
+    currentLineIndex: Int,
+    currentEpisodeName: String,
+    episodeIndex: Int,
+    entryFocus: FocusRequester,
+    lineProbeMap: Map<String, FfiLineProbeStatus>,
+    onSelectLineEpisode: (lineIndex: Int, episodeIndex: Int) -> Unit,
+) {
+    val focusIndex = if (currentLineIndex in lines.indices) currentLineIndex else 0
+    val rows = lines.withIndex().chunked(2)
+    rows.forEach { pair ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            pair.forEach { (index, line) ->
+                TvPlayerLineRow(
+                    label = line.name.ifBlank { "线路${index + 1}" },
+                    episodeCount = line.episodes.size,
+                    selected = index == currentLineIndex,
+                    probe = lineProbeMap[line.key] ?: lineProbeMap[line.name],
+                    onClick = {
+                        val target = IrisAppViewModel.matchEpisodeIndexForLine(line, currentEpisodeName, episodeIndex)
+                        onSelectLineEpisode(index, target.coerceAtLeast(0))
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(if (index == focusIndex) Modifier.focusRequester(entryFocus) else Modifier),
+                )
+            }
+            if (pair.size == 1) {
+                Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvPlayerLineRow(
+    label: String,
+    episodeCount: Int,
+    selected: Boolean,
+    probe: FfiLineProbeStatus?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(140),
-        label = "tvLineCloseScale",
-    )
-    Surface(
-        modifier = modifier
-            .size(40.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .clickable(onClick = onClick),
-        shape = CircleShape,
-        color = Color(0xD91A1A20),
-        border = BorderStroke(
-            width = if (focused) 3.dp else 1.dp,
-            color = if (focused) TvLineFocusRing else TvLineHairline,
-        ),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "关闭线路与选集面板",
-                tint = TvLineTextPrimary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
+    val (status, color) = when (probe?.status) {
+        IrisUiState.LINE_PROBE_STATUS_OK -> (probe.latencyMs?.let { "$it ms" } ?: "可用") to IrisDarkPalette.ok
+        IrisUiState.LINE_PROBE_STATUS_SLOW -> (probe.latencyMs?.let { "慢 · $it ms" } ?: "慢速") to IrisDarkPalette.warn
+        IrisUiState.LINE_PROBE_STATUS_FAILED -> "不可用" to IrisDarkPalette.err
+        else -> "未测" to IrisDarkPalette.tx3
     }
+    IrisHairlineRow(
+        title = label,
+        subtitle = "$episodeCount 集",
+        modifier = modifier,
+        cinemaStyle = true,
+        tvFocusRing = true,
+        enabled = episodeCount > 0,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+        onClick = onClick,
+        leading = {
+            if (selected) {
+                Icon(Icons.Rounded.Check, contentDescription = "当前线路", tint = IrisDarkPalette.ok, modifier = Modifier.size(18.dp))
+            } else {
+                Box(Modifier.size(8.dp).background(color, CircleShape))
+            }
+        },
+        trailing = {
+            Text(
+                text = status,
+                color = color,
+                style = IrisTypography.label.tabularNums().copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+            )
+        },
+        titleStyle = IrisTypography.label.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+        subtitleStyle = IrisTypography.caption.copy(fontSize = 15.sp),
+    )
 }
 
 @Composable
-private fun TvLineOptionPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    statusDotColor: Color? = null,
-    statusBadge: String? = null,
+private fun TvPlayerEpisodeGrid(
+    line: FfiPlayLine,
+    currentEpisode: Int,
+    entryFocus: FocusRequester,
+    onSelect: (Int) -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(140),
-        label = "tvLinePillScale",
-    )
-    Surface(
+    val shape = RoundedCornerShape(12.dp)
+    val focusIndex = if (currentEpisode in line.episodes.indices) currentEpisode else 0
+    val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = focusIndex)
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(TV_EPISODE_GRID_COLUMNS),
+        state = gridState,
         modifier = Modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(999.dp),
-        color = if (selected) TvLineAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f),
-        border = BorderStroke(
-            width = if (focused) 3.dp else 1.dp,
-            color = when {
-                focused -> TvLineFocusRing
-                selected -> TvLineAccent
-                else -> TvLineHairline
-            },
-        ),
+            .fillMaxWidth()
+            .heightIn(max = 264.dp),
+        contentPadding = PaddingValues(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (statusDotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(statusDotColor),
-                )
-            }
-            Text(
-                text = label,
-                color = if (selected || focused) TvLineTextPrimary else TvLineTextSecondary,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (statusBadge != null) {
+        itemsIndexed(
+            items = line.episodes,
+            key = { index, ep -> "$index:${ep.key}:${ep.name}" },
+            contentType = { _, _ -> "tv_player_episode" },
+        ) { index, episode ->
+            val selected = index == currentEpisode
+            IrisCinemaButton(
+                onClick = { onSelect(index) },
+                variant = if (selected) IrisCinemaButtonVariant.PrimaryWhite else IrisCinemaButtonVariant.CinemaGlass,
+                shape = shape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (index == focusIndex) Modifier.focusRequester(entryFocus) else Modifier),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
+            ) {
                 Text(
-                    text = statusBadge,
-                    color = statusDotColor ?: TvLineTextMuted,
-                    fontSize = 11.sp,
+                    text = episode.name.ifBlank { "第 ${index + 1} 集" },
+                    style = IrisTypography.label.tabularNums().copy(
+                        fontSize = 15.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

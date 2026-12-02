@@ -9,6 +9,7 @@ data class SpiderSandboxRequest(
     val className: String,
     val initExtend: String = "",
     val call: SpiderCallRequest,
+    val siteKey: String = "",
 )
 
 internal object SpiderSandboxProtocol {
@@ -21,6 +22,7 @@ internal object SpiderSandboxProtocol {
     const val KEY_EXPECTED_SHA256 = "expected_sha256"
     const val KEY_CLASS_NAME = "class_name"
     const val KEY_INIT_EXTEND = "init_extend"
+    const val KEY_SITE_KEY = "site_key"
     const val KEY_ACTION = "action"
     const val KEY_FILTER = "filter"
     const val KEY_TYPE_ID = "type_id"
@@ -47,6 +49,7 @@ internal object SpiderSandboxProtocol {
             putString(KEY_EXPECTED_SHA256, request.expectedSha256)
             putString(KEY_CLASS_NAME, request.className)
             putString(KEY_INIT_EXTEND, request.initExtend)
+            putString(KEY_SITE_KEY, request.siteKey)
             putString(KEY_ACTION, request.call.action.wireName)
             putBoolean(KEY_FILTER, request.call.filter)
             putString(KEY_TYPE_ID, request.call.typeId)
@@ -81,6 +84,7 @@ internal object SpiderSandboxProtocol {
             expectedSha256 = bundle.getString(KEY_EXPECTED_SHA256),
             className = bundle.getString(KEY_CLASS_NAME).orEmpty(),
             initExtend = bundle.getString(KEY_INIT_EXTEND).orEmpty(),
+            siteKey = bundle.getString(KEY_SITE_KEY).orEmpty(),
             call = SpiderCallRequest(
                 action = action,
                 filter = bundle.getBoolean(KEY_FILTER, false),

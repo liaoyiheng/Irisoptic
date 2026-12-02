@@ -4,9 +4,16 @@
 
 # Build outputs
 /dist/
+**/dist/
+node_modules/
 .gradle/
 **/.kotlin/
 **/build/
+
+# Local env files
+.env
+.env.*
+!.env.example
 
 # Native desktop & Android prebuilt artifacts
 apps/desktop/third_party/libmpv/*.dll

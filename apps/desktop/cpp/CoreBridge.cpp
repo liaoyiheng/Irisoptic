@@ -1,21 +1,11 @@
-#include "CoreBridge.h"
+#include "CoreBridgeInternal.h"
 #include "HeadlessSniffer.h"
 
-#include <QCoreApplication>
-#include <QDateTime>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QMetaObject>
 #include <QThread>
 #include <QThreadPool>
 #include <QUrl>
 #include <QWindow>
-
-#include <cstdint>
 
 extern "C" {
 BridgeHandle *iris_bridge_create(const char *db_path_utf8);
@@ -42,12 +32,18 @@ char *iris_bridge_upsert_favorite_json(BridgeHandle *handle, const char *fav_jso
 char *iris_bridge_remove_favorite_json(BridgeHandle *handle, const char *config_id, const char *site_key, const char *item_id);
 char *iris_bridge_list_watch_history_json(BridgeHandle *handle, uint32_t limit);
 char *iris_bridge_save_watch_history_json(BridgeHandle *handle, const char *rec_json);
+char *iris_desktop_clear_watch_history(BridgeHandle *handle);
 char *iris_bridge_start_lan_server_json(BridgeHandle *handle, const char *device_name);
 char *iris_bridge_export_backup_json(BridgeHandle *handle);
 
 using IrisSiteSearchCallback = void (*)(void *user_data, const char *item_json);
-void iris_desktop_free_string(char *ptr);
-char *iris_desktop_douban_recommendations(BridgeHandle *handle, const char *category_utf8, uint32_t page);
+char *iris_desktop_get_tmdb_config(BridgeHandle *handle);
+char *iris_desktop_set_tmdb_config(BridgeHandle *handle, const char *config_json_utf8);
+char *iris_desktop_test_tmdb_connection(BridgeHandle *handle, const char *config_json_utf8);
+char *iris_desktop_tmdb_home_feed(BridgeHandle *handle);
+char *iris_desktop_tmdb_detail(BridgeHandle *handle, const char *media_type_utf8, uint64_t tmdb_id);
+char *iris_desktop_tmdb_season_detail(BridgeHandle *handle, uint64_t series_id, uint32_t season_number);
+char *iris_desktop_tmdb_collection_detail(BridgeHandle *handle, uint64_t collection_id);
 char *iris_desktop_get_home_recommend_mode(BridgeHandle *handle);
 char *iris_desktop_set_home_recommend_mode(BridgeHandle *handle, const char *mode_utf8);
 char *iris_desktop_list_search_history(BridgeHandle *handle, uint32_t limit);
@@ -66,6 +62,26 @@ char *iris_desktop_fetch_danmaku(
     const char *episode_name_utf8,
     const char *year_utf8,
     const char *direct_url_utf8
+);
+char *iris_desktop_install_or_update_source_pack(BridgeHandle *handle, const char *manifest_url_utf8);
+char *iris_desktop_check_source_pack_update(BridgeHandle *handle);
+char *iris_desktop_restore_cached_source_pack(BridgeHandle *handle);
+char *iris_desktop_get_source_pack_status(BridgeHandle *handle);
+char *iris_desktop_uninstall_source_pack(BridgeHandle *handle);
+char *iris_desktop_get_pan_capabilities(BridgeHandle *handle);
+char *iris_desktop_list_pan_accounts(BridgeHandle *handle);
+char *iris_desktop_save_pan_creds(BridgeHandle *handle, const char *pan_id_utf8, const char *creds_json_utf8);
+char *iris_desktop_delete_pan_creds(BridgeHandle *handle, const char *pan_id_utf8);
+char *iris_desktop_verify_pan_creds(BridgeHandle *handle, const char *pan_id_utf8);
+char *iris_desktop_supported_pan_qr_ids(BridgeHandle *handle);
+char *iris_desktop_start_pan_qr_login(BridgeHandle *handle, const char *pan_id_utf8);
+char *iris_desktop_poll_pan_qr_login(BridgeHandle *handle, const char *session_id_utf8);
+char *iris_desktop_cancel_pan_qr_login(BridgeHandle *handle, const char *session_id_utf8);
+char *iris_desktop_benchmark_source_pack_search(
+    BridgeHandle *handle,
+    const char *keyword_utf8,
+    uint32_t max_concurrency,
+    int64_t cancel_after_ms
 );
 }
 
@@ -116,34 +132,51 @@ CoreBridge::CoreBridge(const QString &dbPath, QObject *parent)
 {
     m_smtcPollTimer.setInterval(150);
     connect(&m_smtcPollTimer, &QTimer::timeout, this, &CoreBridge::onPollSmtcTimer);
+    m_appUpdatePollTimer.setInterval(250);
+    connect(&m_appUpdatePollTimer, &QTimer::timeout, this, &CoreBridge::onPollAppUpdateTimer);
 
     m_sniffer = new HeadlessSniffer(this);
-    connect(m_sniffer, &HeadlessSniffer::sniffCompleted, this, &CoreBridge::mediaSniffed);
+    connect(m_sniffer, &HeadlessSniffer::sniffCompleted, this, [this](bool ok, const QString &mediaUrl, const QVariantList &headers, const QString &formatHint, const QString &error) {
+        QString truncUrl = mediaUrl;
+        if (truncUrl.size() > 100) {
+            truncUrl = truncUrl.left(97) + QStringLiteral("...");
+        }
+        qInfo() << "[CoreBridge] sniffCompleted ok:" << ok << "mediaUrl:" << truncUrl << "formatHint:" << formatHint << "error:" << error;
+        emit mediaSniffed(ok, mediaUrl, headers, formatHint, error);
+    });
 
     const QByteArray dbPathUtf8 = dbPath.trimmed().toUtf8();
-    m_handle = iris_bridge_create(dbPathUtf8.isEmpty() ? nullptr : dbPathUtf8.constData());
+    m_handleOwner = std::shared_ptr<BridgeHandle>(
+        iris_bridge_create(dbPathUtf8.isEmpty() ? nullptr : dbPathUtf8.constData()), iris_bridge_destroy);
+    m_handle = m_handleOwner.get();
     if (!m_handle) {
         setLastError(QStringLiteral("Failed to initialize Rust iris-core bridge"));
         return;
     }
     m_coreVersion = takeRustString(iris_bridge_core_version(m_handle));
     m_homeRecommendMode = getHomeRecommendMode();
+    refreshTmdbConfig();
     refreshActiveSites();
     refreshFavoritesCache();
+    refreshConfigMetadata();
+    refreshSourcePackStatus();
+    restoreCachedSourcePackAsync();
 }
 
 CoreBridge::~CoreBridge()
 {
     m_searchGen.fetch_add(1, std::memory_order_relaxed);
     m_smtcPollTimer.stop();
+    if (m_appUpdatePollTimer.isActive()) {
+        m_appUpdatePollTimer.stop();
+        cancelAppUpdateDownload();
+    }
     if (m_sniffer) m_sniffer->cancel();
     for (int waitedMs = 0; m_inFlightTasks && m_inFlightTasks->load(std::memory_order_acquire) > 0 && waitedMs < 5000; waitedMs += 10) {
         QThread::msleep(10);
     }
-    if (m_handle) {
-        iris_bridge_destroy(m_handle);
-        m_handle = nullptr;
-    }
+    m_handle = nullptr;
+    m_handleOwner.reset();
 }
 
 QString CoreBridge::takeRustString(char *ptr)
@@ -274,8 +307,10 @@ bool CoreBridge::importConfigText(const QString &sourceUrl, const QString &rawTe
     const QByteArray nameUtf8 = (info.fileName().isEmpty() ? QStringLiteral("Desktop Local Config") : info.fileName()).toUtf8();
     const QByteArray urlUtf8 = normalizedUrl.toUtf8();
     const QByteArray rawUtf8 = rawText.toUtf8();
-    return applySitesResponse(takeRustString(iris_bridge_import_and_activate_json(
+    const bool ok = applySitesResponse(takeRustString(iris_bridge_import_and_activate_json(
         m_handle, idUtf8.constData(), nameUtf8.constData(), urlUtf8.constData(), rawUtf8.constData())));
+    if (ok) refreshConfigMetadata();
+    return ok;
 }
 
 void CoreBridge::setSiteEnabled(const QString &siteKey, bool enabled)
@@ -334,7 +369,23 @@ void CoreBridge::importConfigUrlAsync(const QString &url)
             return takeRustString(iris_bridge_import_config_url_json(h, idUtf8.constData(), nameUtf8.constData(), urlUtf8.constData()));
         },
         [this](const QString &jsonText) {
+            QJsonObject obj;
+            QString err;
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                setLastError(err);
+                emit configImportFinished(false, 0, err);
+                return;
+            }
+            if (obj.value(QStringLiteral("is_source_pack")).toBool()) {
+                applySourcePackStatus(obj.value(QStringLiteral("source_pack_status")).toObject().toVariantMap());
+                setLastError(QString());
+                refreshActiveSites();
+                emit configImportFinished(true, m_activeSites.size(), QString());
+                emit sourcePackOperationFinished(true, m_sourcePackStatus, QString());
+                return;
+            }
             const bool ok = applySitesResponse(jsonText);
+            if (ok) refreshConfigMetadata();
             emit configImportFinished(ok, ok ? m_activeSites.size() : 0, ok ? QString() : m_lastError);
         });
 }
@@ -398,7 +449,7 @@ QString CoreBridge::getHomeRecommendMode() const
         return m_homeRecommendMode;
     }
     const QString mode = obj.value(QStringLiteral("data")).toString();
-    return mode.isEmpty() ? QStringLiteral("douban") : mode;
+    return mode.isEmpty() ? QStringLiteral("tmdb") : mode;
 }
 
 bool CoreBridge::setHomeRecommendMode(const QString &mode)
@@ -423,24 +474,153 @@ bool CoreBridge::setHomeRecommendMode(const QString &mode)
     return true;
 }
 
-void CoreBridge::loadDoubanRecommendationsAsync(const QString &category, int page)
+void CoreBridge::refreshTmdbConfig()
 {
-    const QByteArray catUtf8 = category.trimmed().isEmpty() ? QByteArrayLiteral("all") : category.trimmed().toUtf8();
-    const uint32_t pageNum = static_cast<uint32_t>(page > 0 ? page : 1);
+    if (!m_handle) return;
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_get_tmdb_config(m_handle)), obj, err)) {
+        return;
+    }
+    const QVariantMap updated = obj.value(QStringLiteral("data")).toObject().toVariantMap();
+    if (m_tmdbConfig != updated) {
+        m_tmdbConfig = updated;
+        emit tmdbConfigChanged();
+    }
+}
+
+void CoreBridge::runTmdbObjectTask(
+    std::function<QString(BridgeHandle *)> worker,
+    std::function<void(bool, const QVariantMap &, const QString &)> emitSignal)
+{
     runAsyncJson(
-        [catUtf8, pageNum](BridgeHandle *h) {
-            return takeDesktopRustString(iris_desktop_douban_recommendations(h, catUtf8.constData(), pageNum));
+        std::move(worker),
+        [this, emitSignal = std::move(emitSignal)](const QString &jsonText) {
+            QJsonObject obj;
+            QString err;
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                setLastError(err);
+                emitSignal(false, {}, err);
+                return;
+            }
+            setLastError(QString());
+            emitSignal(true, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+        });
+}
+
+QVariantMap CoreBridge::getTmdbConfig() const
+{
+    if (!m_handle) return m_tmdbConfig;
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_get_tmdb_config(m_handle)), obj, err)) {
+        return m_tmdbConfig;
+    }
+    return obj.value(QStringLiteral("data")).toObject().toVariantMap();
+}
+
+bool CoreBridge::setTmdbConfig(const QVariantMap &config)
+{
+    if (!m_handle) {
+        setLastError(QStringLiteral("Rust bridge is not initialized"));
+        return false;
+    }
+    const QByteArray configJson = QJsonDocument(QJsonObject::fromVariantMap(config)).toJson(QJsonDocument::Compact);
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_set_tmdb_config(m_handle, configJson.constData())), obj, err)) {
+        setLastError(err);
+        return false;
+    }
+    const QVariantMap prev = m_tmdbConfig;
+    refreshTmdbConfig();
+    if (m_tmdbConfig == prev) {
+        emit tmdbConfigChanged();
+    }
+    setLastError(QString());
+    return true;
+}
+
+void CoreBridge::testTmdbConnectionAsync(const QVariantMap &overrideConfig)
+{
+    const bool hasOverride = !overrideConfig.isEmpty();
+    const QByteArray configJson = hasOverride
+        ? QJsonDocument(QJsonObject::fromVariantMap(overrideConfig)).toJson(QJsonDocument::Compact)
+        : QByteArray();
+    runAsyncJson(
+        [hasOverride, configJson](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_test_tmdb_connection(
+                h,
+                hasOverride ? configJson.constData() : nullptr));
         },
         [this](const QString &jsonText) {
             QJsonObject obj;
             QString err;
             if (!parseBridgeJson(jsonText, obj, err)) {
                 setLastError(err);
-                emit doubanRecommendationsLoaded(false, {}, err);
+                emit tmdbConnectionTested(false, {}, err);
                 return;
             }
-            setLastError(QString());
-            emit doubanRecommendationsLoaded(true, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+            const QVariantMap result = obj.value(QStringLiteral("data")).toObject().toVariantMap();
+            const bool connOk = result.value(QStringLiteral("ok"), false).toBool();
+            const QString connErr = connOk ? QString() : result.value(QStringLiteral("message")).toString();
+            setLastError(connErr);
+            emit tmdbConnectionTested(connOk, result, connErr);
+        });
+}
+
+void CoreBridge::loadTmdbHomeFeedAsync()
+{
+    runTmdbObjectTask(
+        [](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_tmdb_home_feed(h));
+        },
+        [this](bool ok, const QVariantMap &data, const QString &err) {
+            emit tmdbHomeFeedLoaded(ok, data, err);
+        });
+}
+
+void CoreBridge::loadTmdbDetailAsync(const QString &mediaType, qulonglong tmdbId)
+{
+    const QByteArray typeUtf8 = mediaType.trimmed().toUtf8();
+    const uint64_t idVal = static_cast<uint64_t>(tmdbId);
+    runTmdbObjectTask(
+        [typeUtf8, idVal](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_tmdb_detail(h, typeUtf8.constData(), idVal));
+        },
+        [this](bool ok, const QVariantMap &data, const QString &err) {
+            emit tmdbDetailLoaded(ok, data, err);
+        });
+}
+
+void CoreBridge::loadTmdbSeasonDetailAsync(qulonglong seriesId, int seasonNumber)
+{
+    if (seasonNumber < 0) {
+        const QString err = QStringLiteral("Invalid TMDB seasonNumber: must be >= 0");
+        setLastError(err);
+        emit tmdbSeasonDetailLoaded(false, {}, err);
+        return;
+    }
+    const uint64_t idVal = static_cast<uint64_t>(seriesId);
+    const uint32_t seasonVal = static_cast<uint32_t>(seasonNumber);
+    runTmdbObjectTask(
+        [idVal, seasonVal](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_tmdb_season_detail(h, idVal, seasonVal));
+        },
+        [this](bool ok, const QVariantMap &data, const QString &err) {
+            emit tmdbSeasonDetailLoaded(ok, data, err);
+        });
+}
+
+void CoreBridge::loadTmdbCollectionDetailAsync(qulonglong collectionId)
+{
+    const uint64_t idVal = static_cast<uint64_t>(collectionId);
+    runTmdbObjectTask(
+        [idVal](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_tmdb_collection_detail(h, idVal));
+        },
+        [this](bool ok, const QVariantMap &data, const QString &err) {
+            emit tmdbCollectionDetailLoaded(ok, data, err);
         });
 }
 
@@ -517,17 +697,37 @@ void CoreBridge::resolveEpisodeAsync(
 {
     const QByteArray sUtf8 = siteKey.trimmed().toUtf8(), iUtf8 = itemId.trimmed().toUtf8();
     const QByteArray lUtf8 = lineKey.toUtf8(), kUtf8 = epKey.toUtf8(), nUtf8 = epName.toUtf8(), tUtf8 = epToken.toUtf8();
+    qInfo() << "[CoreBridge] resolveEpisodeAsync siteKey:" << siteKey << "itemId:" << itemId << "lineKey:" << lineKey << "epKey:" << epKey;
     runAsyncJson(
         [sUtf8, iUtf8, lUtf8, kUtf8, nUtf8, tUtf8](BridgeHandle *h) {
             return takeRustString(iris_bridge_resolve_episode_json(
                 h, sUtf8.constData(), iUtf8.constData(), lUtf8.constData(), kUtf8.constData(), nUtf8.constData(), tUtf8.constData()));
         },
-        [this](const QString &jsonText) {
+        [this, siteKey, lineKey](const QString &jsonText) {
             QJsonObject obj;
             QString err;
-            if (!parseBridgeJson(jsonText, obj, err)) { setLastError(err); emit episodeResolved(false, {}, err); return; }
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                qWarning() << "[CoreBridge] resolveEpisodeAsync FAILED siteKey:" << siteKey << "lineKey:" << lineKey << "err:" << err;
+                setLastError(err);
+                emit episodeResolved(false, {}, err);
+                return;
+            }
             setLastError(QString());
-            emit episodeResolved(true, obj.value(QStringLiteral("outcome")).toObject().toVariantMap(), QString());
+            const QJsonObject outcome = obj.value(QStringLiteral("outcome")).toObject();
+            const QString kind = outcome.value(QStringLiteral("kind")).toString();
+            const QString reason = outcome.value(QStringLiteral("reason")).toString();
+            const QString pan = outcome.value(QStringLiteral("pan")).toString();
+            const int streamsCount = outcome.value(QStringLiteral("quality_options")).toArray().size();
+            const QString targetUrl = outcome.value(QStringLiteral("url")).toString(
+                outcome.value(QStringLiteral("target_url")).toString());
+            QString truncUrl = targetUrl;
+            if (truncUrl.size() > 100) {
+                truncUrl = truncUrl.left(97) + QStringLiteral("...");
+            }
+            qInfo() << "[CoreBridge] resolveEpisodeAsync SUCCESS siteKey:" << siteKey << "lineKey:" << lineKey
+                    << "kind:" << kind << "pan:" << pan << "streams:" << streamsCount
+                    << "reason:" << reason << "url:" << truncUrl;
+            emit episodeResolved(true, outcome.toVariantMap(), QString());
         });
 }
 
@@ -607,15 +807,8 @@ QString CoreBridge::favoriteLookupKey(const QString &siteKey, const QString &ite
 void CoreBridge::refreshFavoritesCache()
 {
     m_favoriteKeys.clear();
-    const QVariantList favs = listFavorites(500);
-    for (const QVariant &entryVar : favs) {
-        const QVariantMap mk = entryVar.toMap().value(QStringLiteral("media_key")).toMap();
-        const QString sKey = mk.value(QStringLiteral("site_key")).toString();
-        const QString iId = mk.value(QStringLiteral("item_id")).toString();
-        if (!sKey.isEmpty() && !iId.isEmpty()) {
-            m_favoriteKeys.insert(favoriteLookupKey(sKey, iId));
-        }
-    }
+    m_favoritesInitialized = false;
+    listFavorites(500);
 }
 
 bool CoreBridge::isItemFavorited(const QString &siteKey, const QString &itemId) const
@@ -646,6 +839,7 @@ QVariantList CoreBridge::listFavorites(int limit)
                 m_favoriteKeys.insert(favoriteLookupKey(sKey, iId));
             }
         }
+        m_favoritesInitialized = true;
     }
     return list;
 }
@@ -657,16 +851,21 @@ bool CoreBridge::toggleFavorite(const QVariantMap &item)
     extractMediaKey(item, configId, siteKey, itemId);
     if (itemId.isEmpty()) return false;
 
-    for (const QVariant &entryVar : listFavorites(500)) {
-        const QVariantMap emk = entryVar.toMap().value(QStringLiteral("media_key")).toMap();
-        if (emk.value(QStringLiteral("config_id")).toString() == configId
-            && emk.value(QStringLiteral("site_key")).toString() == siteKey
-            && emk.value(QStringLiteral("item_id")).toString() == itemId) {
-            const QByteArray c = configId.toUtf8(), s = siteKey.toUtf8(), i = itemId.toUtf8();
-            takeRustString(iris_bridge_remove_favorite_json(m_handle, c.constData(), s.constData(), i.constData()));
-            m_favoriteKeys.remove(favoriteLookupKey(siteKey, itemId));
-            return false;
+    if (!m_favoritesInitialized) {
+        refreshFavoritesCache();
+    }
+
+    const QString lookupKey = favoriteLookupKey(siteKey, itemId);
+    if (m_favoriteKeys.contains(lookupKey)) {
+        const QByteArray c = configId.toUtf8(), s = siteKey.toUtf8(), i = itemId.toUtf8();
+        QJsonObject obj;
+        QString err;
+        if (!parseBridgeJson(takeRustString(iris_bridge_remove_favorite_json(m_handle, c.constData(), s.constData(), i.constData())), obj, err)) {
+            setLastError(err);
+            return true;
         }
+        m_favoriteKeys.remove(lookupKey);
+        return false;
     }
 
     const QString poster = item.value(QStringLiteral("posterUrl"), item.value(QStringLiteral("poster_url"))).toString();
@@ -681,7 +880,7 @@ bool CoreBridge::toggleFavorite(const QVariantMap &item)
     const QByteArray raw = QJsonDocument(payload).toJson(QJsonDocument::Compact);
     QJsonObject obj; QString err;
     if (!parseBridgeJson(takeRustString(iris_bridge_upsert_favorite_json(m_handle, raw.constData())), obj, err)) { setLastError(err); return false; }
-    m_favoriteKeys.insert(favoriteLookupKey(siteKey, itemId));
+    m_favoriteKeys.insert(lookupKey);
     return true;
 }
 
@@ -715,6 +914,20 @@ bool CoreBridge::saveWatchHistory(const QVariantMap &rec)
     QJsonObject obj; QString err;
     if (!parseBridgeJson(takeRustString(iris_bridge_save_watch_history_json(m_handle, raw.constData())), obj, err)) { setLastError(err); return false; }
     return true;
+}
+
+bool CoreBridge::clearWatchHistory()
+{
+    if (!m_handle) {
+        setLastError(QStringLiteral("Rust bridge is not initialized"));
+        return false;
+    }
+    QJsonObject obj;
+    QString err;
+    const auto response = takeDesktopRustString(iris_desktop_clear_watch_history(m_handle));
+    const bool ok = parseBridgeJson(response, obj, err);
+    setLastError(err);
+    return ok;
 }
 
 QString CoreBridge::startLanServer(const QString &deviceName)
@@ -774,4 +987,338 @@ void CoreBridge::onPollSmtcTimer()
     for (int action = pollSmtcAction(); action != SmtcNone; action = pollSmtcAction()) {
         emit smtcActionReceived(action);
     }
+}
+
+void CoreBridge::applySourcePackStatus(const QVariantMap &status)
+{
+    if (m_sourcePackStatus == status) {
+        return;
+    }
+    m_sourcePackStatus = status;
+    emit sourcePackStatusChanged();
+}
+
+void CoreBridge::runSourcePackOperation(std::function<QString(BridgeHandle *)> worker)
+{
+    runAsyncJson(
+        std::move(worker),
+        [this](const QString &jsonText) {
+            QJsonObject obj;
+            QString err;
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                setLastError(err);
+                refreshSourcePackStatus();
+                emit sourcePackOperationFinished(false, m_sourcePackStatus, err);
+                return;
+            }
+            applySourcePackStatus(obj.value(QStringLiteral("data")).toObject().toVariantMap());
+            setLastError(QString());
+            refreshActiveSites();
+            emit sourcePackOperationFinished(true, m_sourcePackStatus, QString());
+        });
+}
+
+void CoreBridge::refreshSourcePackStatus()
+{
+    if (!m_handle) {
+        return;
+    }
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_get_source_pack_status(m_handle)), obj, err)) {
+        return;
+    }
+    applySourcePackStatus(obj.value(QStringLiteral("data")).toObject().toVariantMap());
+}
+
+void CoreBridge::restoreCachedSourcePackAsync()
+{
+    runSourcePackOperation([](BridgeHandle *h) {
+        return takeDesktopRustString(iris_desktop_restore_cached_source_pack(h));
+    });
+}
+
+void CoreBridge::installOrUpdateSourcePackAsync(const QString &manifestUrl)
+{
+    const QString trimmed = manifestUrl.trimmed();
+    if (trimmed.isEmpty()) {
+        const QString err = QStringLiteral("Manifest URL is empty");
+        setLastError(err);
+        emit sourcePackOperationFinished(false, m_sourcePackStatus, err);
+        return;
+    }
+    const QByteArray urlUtf8 = trimmed.toUtf8();
+    runSourcePackOperation([urlUtf8](BridgeHandle *h) {
+        return takeDesktopRustString(iris_desktop_install_or_update_source_pack(h, urlUtf8.constData()));
+    });
+}
+
+void CoreBridge::checkSourcePackUpdateAsync()
+{
+    runSourcePackOperation([](BridgeHandle *h) {
+        return takeDesktopRustString(iris_desktop_check_source_pack_update(h));
+    });
+}
+
+bool CoreBridge::uninstallSourcePack()
+{
+    if (!m_handle) {
+        setLastError(QStringLiteral("Rust bridge is not initialized"));
+        return false;
+    }
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_uninstall_source_pack(m_handle)), obj, err)) {
+        setLastError(err);
+        return false;
+    }
+    applySourcePackStatus(obj.value(QStringLiteral("data")).toObject().toVariantMap());
+    setLastError(QString());
+    refreshActiveSites();
+    return true;
+}
+
+void CoreBridge::loadPanCapabilitiesAsync()
+{
+    runAsyncJson(
+        [](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_get_pan_capabilities(h));
+        },
+        [this](const QString &jsonText) {
+            QJsonObject obj;
+            QString err;
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                setLastError(err);
+                emit panCapabilitiesLoaded(false, {}, err);
+                return;
+            }
+            setLastError(QString());
+            emit panCapabilitiesLoaded(true, obj.value(QStringLiteral("data")).toArray().toVariantList(), QString());
+        });
+}
+
+QVariantList CoreBridge::listPanAccounts() const
+{
+    if (!m_handle) {
+        return {};
+    }
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_list_pan_accounts(m_handle)), obj, err)) {
+        return {};
+    }
+    return obj.value(QStringLiteral("data")).toArray().toVariantList();
+}
+
+QVariantMap CoreBridge::savePanCreds(const QString &panId, const QVariantMap &creds)
+{
+    if (!m_handle) {
+        const QString err = QStringLiteral("Rust bridge is not initialized");
+        setLastError(err);
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}};
+    }
+    const QString trimmedId = panId.trimmed();
+    if (trimmedId.isEmpty()) {
+        const QString err = QStringLiteral("Pan ID is empty");
+        setLastError(err);
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}};
+    }
+    QJsonObject credsObj;
+    for (auto it = creds.cbegin(); it != creds.cend(); ++it) {
+        credsObj.insert(it.key(), it.value().toString());
+    }
+    const QByteArray idUtf8 = trimmedId.toUtf8();
+    const QByteArray credsUtf8 = QJsonDocument(credsObj).toJson(QJsonDocument::Compact);
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(
+            takeDesktopRustString(iris_desktop_save_pan_creds(m_handle, idUtf8.constData(), credsUtf8.constData())),
+            obj,
+            err)) {
+        setLastError(err);
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}};
+    }
+    setLastError(QString());
+    QVariantMap result = obj.value(QStringLiteral("data")).toObject().toVariantMap();
+    result.insert(QStringLiteral("ok"), true);
+    return result;
+}
+
+bool CoreBridge::deletePanCreds(const QString &panId)
+{
+    if (!m_handle) {
+        setLastError(QStringLiteral("Rust bridge is not initialized"));
+        return false;
+    }
+    const QString trimmedId = panId.trimmed();
+    if (trimmedId.isEmpty()) {
+        setLastError(QStringLiteral("Pan ID is empty"));
+        return false;
+    }
+    const QByteArray idUtf8 = trimmedId.toUtf8();
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_delete_pan_creds(m_handle, idUtf8.constData())), obj, err)) {
+        setLastError(err);
+        return false;
+    }
+    setLastError(QString());
+    return true;
+}
+
+void CoreBridge::verifyPanCredsAsync(const QString &panId)
+{
+    const QString trimmedId = panId.trimmed();
+    if (trimmedId.isEmpty()) {
+        const QString err = QStringLiteral("Pan ID is empty");
+        setLastError(err);
+        emit panCredsVerified(false, trimmedId, {}, err);
+        return;
+    }
+    const QByteArray idUtf8 = trimmedId.toUtf8();
+    runAsyncJson(
+        [idUtf8](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_verify_pan_creds(h, idUtf8.constData()));
+        },
+        [this, trimmedId](const QString &jsonText) {
+            QJsonObject obj;
+            QString err;
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                setLastError(err);
+                emit panCredsVerified(false, trimmedId, {}, err);
+                return;
+            }
+            setLastError(QString());
+            emit panCredsVerified(true, trimmedId, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+        });
+}
+
+void CoreBridge::benchmarkSourcePackSearchAsync(const QString &keyword, int maxConcurrency, int cancelAfterMs)
+{
+    const QString trimmedKeyword = keyword.trimmed();
+    if (trimmedKeyword.isEmpty()) {
+        const QString err = QStringLiteral("Benchmark keyword is empty");
+        setLastError(err);
+        emit sourcePackBenchmarked(false, {}, err);
+        return;
+    }
+    const QByteArray kwUtf8 = trimmedKeyword.toUtf8();
+    const uint32_t concurrency = static_cast<uint32_t>(maxConcurrency > 0 ? maxConcurrency : 10);
+    const int64_t cancelMs = static_cast<int64_t>(cancelAfterMs);
+    runAsyncJson(
+        [kwUtf8, concurrency, cancelMs](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_benchmark_source_pack_search(h, kwUtf8.constData(), concurrency, cancelMs));
+        },
+        [this](const QString &jsonText) {
+            QJsonObject obj;
+            QString err;
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                setLastError(err);
+                emit sourcePackBenchmarked(false, {}, err);
+                return;
+            }
+            setLastError(QString());
+            emit sourcePackBenchmarked(true, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+        });
+}
+
+QStringList CoreBridge::supportedPanQrIds() const
+{
+    if (!m_handle) {
+        return {};
+    }
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_supported_pan_qr_ids(m_handle)), obj, err)) {
+        return {};
+    }
+    QStringList ids;
+    const QJsonArray arr = obj.value(QStringLiteral("data")).toArray();
+    ids.reserve(arr.size());
+    for (const QJsonValue &val : arr) {
+        const QString id = val.toString().trimmed();
+        if (!id.isEmpty()) {
+            ids.append(id);
+        }
+    }
+    return ids;
+}
+
+void CoreBridge::startPanQrLoginAsync(const QString &panId)
+{
+    const QString trimmedId = panId.trimmed();
+    if (trimmedId.isEmpty()) {
+        const QString err = QStringLiteral("Pan ID is empty");
+        setLastError(err);
+        emit panQrLoginStarted(false, trimmedId, {}, err);
+        return;
+    }
+    const QByteArray idUtf8 = trimmedId.toUtf8();
+    runAsyncJson(
+        [idUtf8](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_start_pan_qr_login(h, idUtf8.constData()));
+        },
+        [this, trimmedId](const QString &jsonText) {
+            QJsonObject obj;
+            QString err;
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                setLastError(err);
+                emit panQrLoginStarted(false, trimmedId, {}, err);
+                return;
+            }
+            setLastError(QString());
+            emit panQrLoginStarted(true, trimmedId, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+        });
+}
+
+void CoreBridge::pollPanQrLoginAsync(const QString &sessionId)
+{
+    const QString trimmedSessionId = sessionId.trimmed();
+    if (trimmedSessionId.isEmpty()) {
+        const QString err = QStringLiteral("Session ID is empty");
+        setLastError(err);
+        emit panQrLoginPolled(false, trimmedSessionId, {}, err);
+        return;
+    }
+    const QByteArray sessionUtf8 = trimmedSessionId.toUtf8();
+    runAsyncJson(
+        [sessionUtf8](BridgeHandle *h) {
+            return takeDesktopRustString(iris_desktop_poll_pan_qr_login(h, sessionUtf8.constData()));
+        },
+        [this, trimmedSessionId](const QString &jsonText) {
+            QJsonObject obj;
+            QString err;
+            if (!parseBridgeJson(jsonText, obj, err)) {
+                setLastError(err);
+                emit panQrLoginPolled(false, trimmedSessionId, {}, err);
+                return;
+            }
+            setLastError(QString());
+            emit panQrLoginPolled(true, trimmedSessionId, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+        });
+}
+
+bool CoreBridge::cancelPanQrLogin(const QString &sessionId)
+{
+    if (!m_handle) {
+        setLastError(QStringLiteral("Rust bridge is not initialized"));
+        return false;
+    }
+    const QString trimmedSessionId = sessionId.trimmed();
+    if (trimmedSessionId.isEmpty()) {
+        setLastError(QStringLiteral("Session ID is empty"));
+        return false;
+    }
+    const QByteArray sessionUtf8 = trimmedSessionId.toUtf8();
+    QJsonObject obj;
+    QString err;
+    if (!parseBridgeJson(takeDesktopRustString(iris_desktop_cancel_pan_qr_login(m_handle, sessionUtf8.constData())), obj, err)) {
+        setLastError(err);
+        return false;
+    }
+    setLastError(QString());
+    const QJsonValue dataVal = obj.value(QStringLiteral("data"));
+    return dataVal.isObject()
+        ? dataVal.toObject().value(QStringLiteral("cancelled")).toBool()
+        : dataVal.toBool();
 }

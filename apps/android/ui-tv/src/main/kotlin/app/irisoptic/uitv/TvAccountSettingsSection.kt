@@ -1,365 +1,348 @@
 package app.irisoptic.uitv
 
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.irisoptic.designsystem.IrisStatusCard
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import app.irisoptic.designsystem.IrisGlassVariant
 import app.irisoptic.designsystem.IrisTheme
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
-enum class TvAccountStatus(val label: String) {
-    LoggedOut("未登录"),
-    Valid("有效"),
-    Checking("检查中"),
-    Unverified("待确认"),
-    Expired("已失效"),
-}
-
-data class TvAccountEntry(
-    val platformId: String,
-    val platformName: String,
-    val category: String,
-    val accountName: String,
-    val status: TvAccountStatus,
-    val lastChecked: String,
-)
-
-private fun defaultTvAccounts(): List<TvAccountEntry> = listOf(
-    TvAccountEntry(
-        platformId = "aliyun_drive",
-        platformName = "阿里云盘",
-        category = "网盘",
-        accountName = "iris_tv_01",
-        status = TvAccountStatus.Valid,
-        lastChecked = "刚刚",
-    ),
-    TvAccountEntry(
-        platformId = "quark_drive",
-        platformName = "夸克网盘",
-        category = "网盘",
-        accountName = "quark_livingroom",
-        status = TvAccountStatus.Unverified,
-        lastChecked = "10 分钟前",
-    ),
-    TvAccountEntry(
-        platformId = "bilibili_vod",
-        platformName = "哔哩哔哩影视",
-        category = "影视平台",
-        accountName = "bili_tv_user",
-        status = TvAccountStatus.Expired,
-        lastChecked = "2 小时前",
-    ),
-    TvAccountEntry(
-        platformId = "drive_115",
-        platformName = "115 网盘",
-        category = "网盘",
-        accountName = "未绑定",
-        status = TvAccountStatus.LoggedOut,
-        lastChecked = "未检查",
-    ),
-)
+import app.irisoptic.designsystem.IrisTracking
+import app.irisoptic.designsystem.irisGlass
+import app.irisoptic.designsystem.overlayFade
+import app.irisoptic.designsystem.rememberReducedMotion
+import app.irisoptic.designsystem.sheetEnter
+import app.irisoptic.designsystem.sheetExit
+import app.irisoptic.featurestate.IrisMountEntry
 
 @Composable
-private fun TvAccountStatus.badgeColor(): Color {
+internal fun TvAccountSettingsSection(
+    mounts: List<IrisMountEntry>,
+    onAddMount: (IrisMountEntry) -> Unit,
+    onRemoveMount: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val palette = IrisTheme.palette
-    return when (this) {
-        TvAccountStatus.Valid -> palette.ok
-        TvAccountStatus.Checking -> palette.info
-        TvAccountStatus.Unverified -> palette.warn
-        TvAccountStatus.Expired -> palette.err
-        TvAccountStatus.LoggedOut -> palette.tx3
-    }
-}
+    var showAddDialog by remember { mutableStateOf(false) }
+    var validationMap by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
 
-private fun TvAccountStatus.guidanceText(): String = when (this) {
-    TvAccountStatus.Valid ->
-        "凭据已安全保存至本机加密存储，可直接使用遥控器播放对应内容。"
-    TvAccountStatus.Checking ->
-        "正在联网校验当前会话状态，请稍候…"
-    TvAccountStatus.Unverified ->
-        "因断网、超时或接口限流暂无法确认，本地凭据已保留，无需重新扫码，可按「立即检查」重试。"
-    TvAccountStatus.Expired ->
-        "授权令牌已失效，请使用遥控器选择「重新登录」并手机扫码重新授权。"
-    TvAccountStatus.LoggedOut ->
-        "尚未绑定账号，按需选择「扫码登录」通过手机扫码授权。"
-}
-
-@Composable
-fun TvAccountSettingsSection(modifier: Modifier = Modifier) {
-    val scope = rememberCoroutineScope()
-    var accounts by remember { mutableStateOf(defaultTvAccounts()) }
-    var qrTarget by remember { mutableStateOf<TvAccountEntry?>(null) }
-
-    IrisStatusCard(
-        title = "账号与授权",
-        modifier = modifier,
-    ) {
-        Text(
-            text = "管理大屏网盘与影视平台会话；断网或限流状态显示为「待确认」，无需重新扫码。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
+    TvSettingsGroupCard(title = "挂载与服务凭据", modifier = modifier) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TvAccountStatus.entries.forEach { status ->
-                Text(
-                    text = "● ${status.label}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = status.badgeColor(),
+            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("已配置 ${mounts.size} 个 AList / WebDAV 服务", style = MaterialTheme.typography.bodyMedium, color = palette.tx)
+                Text("凭据仅保存在本地核心配置中，支持启停、地址校验与移除。", style = MaterialTheme.typography.bodySmall, color = palette.tx3)
+            }
+            TvFocusButton("添加挂载", { showAddDialog = true }, icon = Icons.Rounded.Add, primary = true)
+        }
+
+        if (mounts.isEmpty()) {
+            TvNoticeBox("暂无已配置的 AList 或 WebDAV 挂载，点击「添加挂载」绑定个人网盘或 NAS。")
+        } else {
+            mounts.forEach { mount ->
+                HorizontalDivider(color = palette.line)
+                TvMountCredentialRow(
+                    mount = mount,
+                    validation = validationMap[mount.id],
+                    onToggleEnabled = { onAddMount(mount.copy(enabled = !mount.enabled)) },
+                    onValidate = {
+                        validationMap = validationMap + (mount.id to validateMountEntry(mount))
+                    },
+                    onRemove = { onRemoveMount(mount.id) },
                 )
             }
         }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        accounts.forEach { entry ->
-            TvAccountRowCard(
-                entry = entry,
-                onCheckNow = {
-                    if (entry.status == TvAccountStatus.LoggedOut ||
-                        entry.status == TvAccountStatus.Checking
-                    ) {
-                        return@TvAccountRowCard
-                    }
-                    val previousStatus = entry.status
-                    accounts = accounts.map { item ->
-                        if (item.platformId == entry.platformId) {
-                            item.copy(status = TvAccountStatus.Checking)
-                        } else {
-                            item
-                        }
-                    }
-                    scope.launch {
-                        delay(500L)
-                        val resolved = if (previousStatus == TvAccountStatus.Expired) {
-                            TvAccountStatus.Expired
-                        } else {
-                            TvAccountStatus.Valid
-                        }
-                        accounts = accounts.map { item ->
-                            if (item.platformId == entry.platformId) {
-                                item.copy(status = resolved, lastChecked = "刚刚")
-                            } else {
-                                item
-                            }
-                        }
-                    }
-                },
-                onRelogin = { qrTarget = entry },
-                onSignOut = {
-                    accounts = accounts.map { item ->
-                        if (item.platformId == entry.platformId) {
-                            item.copy(
-                                accountName = "未绑定",
-                                status = TvAccountStatus.LoggedOut,
-                                lastChecked = "未检查",
-                            )
-                        } else {
-                            item
-                        }
-                    }
-                },
-            )
-        }
     }
 
-    qrTarget?.let { target ->
-        TvQrLoginDialog(
-            platformName = target.platformName,
-            onDismiss = { qrTarget = null },
-            onCompleteMockScan = {
-                accounts = accounts.map { item ->
-                    if (item.platformId == target.platformId) {
-                        val resolvedName = if (item.accountName == "未绑定") {
-                            "iris_tv_user"
-                        } else {
-                            item.accountName
-                        }
-                        item.copy(
-                            accountName = resolvedName,
-                            status = TvAccountStatus.Valid,
-                            lastChecked = "刚刚",
-                        )
-                    } else {
-                        item
-                    }
-                }
-                qrTarget = null
+    if (showAddDialog) {
+        TvAddMountModal(
+            onDismiss = { showAddDialog = false },
+            onConfirm = { entry ->
+                onAddMount(entry)
+                showAddDialog = false
             },
         )
     }
 }
 
 @Composable
-private fun TvAccountRowCard(
-    entry: TvAccountEntry,
-    onCheckNow: () -> Unit,
-    onRelogin: () -> Unit,
-    onSignOut: () -> Unit,
+private fun TvMountCredentialRow(
+    mount: IrisMountEntry,
+    validation: Pair<Boolean, String>?,
+    onToggleEnabled: () -> Unit,
+    onValidate: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val palette = IrisTheme.palette
-    val badgeColor = entry.status.badgeColor()
-    val borderColor = if (entry.status == TvAccountStatus.Expired) palette.err else palette.line2
+    val statusColor = when {
+        validation != null && !validation.first -> palette.err
+        !mount.enabled -> palette.tx3
+        else -> palette.ok
+    }
+    val statusLabel = when {
+        validation != null && !validation.first -> "配置异常"
+        !mount.enabled -> "已停用"
+        else -> "已启用"
+    }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = palette.bgElev2,
-        border = BorderStroke(1.dp, borderColor),
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "${mount.name.ifBlank { mount.url }} · ${mount.protocol.uppercase()}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.tx,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val authInfo = if (mount.username.isNotBlank()) "账号：${mount.username}" else "匿名 / 令牌访问"
+                Text(
+                    text = "${mount.url} · $authInfo",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.tx3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = statusColor.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.32f)),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${entry.platformName} · ${entry.category}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.tx,
-                    )
-                    Text(
-                        text = "账号：${entry.accountName}  |  上次检查：${entry.lastChecked}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.tx2,
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeColor.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, badgeColor),
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = entry.status.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = badgeColor,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                    Box(Modifier.size(6.dp).background(statusColor, CircleShape))
+                    Text(statusLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = statusColor)
                 }
             }
+        }
 
+        validation?.let { (valid, message) ->
             Text(
-                text = entry.status.guidanceText(),
-                style = MaterialTheme.typography.bodyMedium,
-                color = when (entry.status) {
-                    TvAccountStatus.Unverified -> palette.warn
-                    TvAccountStatus.Expired -> palette.err
-                    else -> palette.tx2
-                },
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (valid) palette.ok else palette.err,
             )
+        }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(
-                    onClick = onCheckNow,
-                    enabled = entry.status != TvAccountStatus.LoggedOut &&
-                        entry.status != TvAccountStatus.Checking,
-                ) {
-                    Text(if (entry.status == TvAccountStatus.Checking) "检查中…" else "立即检查")
-                }
-                Button(onClick = onRelogin) {
-                    Text(if (entry.status == TvAccountStatus.LoggedOut) "扫码登录" else "重新登录")
-                }
-                TextButton(
-                    onClick = onSignOut,
-                    enabled = entry.status != TvAccountStatus.LoggedOut,
-                ) {
-                    Text("退出")
-                }
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TvFocusButton(if (mount.enabled) "停用" else "启用", onToggleEnabled)
+            TvFocusButton("校验配置", onValidate)
+            TvFocusButton("移除", onRemove, icon = Icons.Rounded.DeleteOutline)
         }
     }
 }
 
+private fun validateMountEntry(mount: IrisMountEntry): Pair<Boolean, String> {
+    val uri = runCatching { Uri.parse(mount.url.trim()) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase().orEmpty()
+    val host = uri?.host.orEmpty()
+    val validScheme = scheme in setOf("http", "https", "webdav", "dav", "smb")
+    return if (validScheme && host.isNotBlank()) {
+        true to "地址格式有效（$scheme://$host）"
+    } else {
+        false to "地址无效，请确认包含 http://、https:// 或 webdav:// 及主机名"
+    }
+}
+
 @Composable
-private fun TvQrLoginDialog(
-    platformName: String,
+internal fun TvAddMountModal(
     onDismiss: () -> Unit,
-    onCompleteMockScan: () -> Unit,
+    onConfirm: (IrisMountEntry) -> Unit,
 ) {
     val palette = IrisTheme.palette
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("$platformName · TV 扫码授权") },
-        text = {
-            Column(
+    var name by remember { mutableStateOf("") }
+    var protocol by remember { mutableStateOf("webdav") }
+    var url by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+
+    TvAnimatedModal(sheetEnter(), sheetExit(), onClosed = onDismiss) { close ->
+        val cancelFocus = remember { FocusRequester() }
+        Column(
+            Modifier.fillMaxWidth(.52f).irisGlass(IrisGlassVariant.Sheet, RoundedCornerShape(28.dp)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "添加 NAS / 网盘挂载",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = IrisTracking.heading,
+                color = palette.tx,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvFocusChip("WebDAV", protocol == "webdav", onClick = { protocol = "webdav" })
+                TvFocusChip("AList", protocol == "alist", onClick = { protocol = "alist" })
+            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("名称") },
+                placeholder = { Text("例如：客厅 NAS") },
+                singleLine = true,
+                colors = tvOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Text(
-                    text = "请使用手机打开「$platformName」扫描大屏二维码完成按需授权，凭据仅写入本机加密存储。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.tx2,
+            )
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("服务器地址") },
+                placeholder = { Text("https://nas.local:5244/dav") },
+                singleLine = true,
+                colors = tvOutlinedTextFieldColors(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("用户名（可选）") },
+                    singleLine = true,
+                    colors = tvOutlinedTextFieldColors(),
+                    modifier = Modifier.weight(1f),
                 )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("密码或令牌（可选）") },
+                    singleLine = true,
+                    colors = tvOutlinedTextFieldColors(),
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TvFocusButton("取消", close, Modifier.focusRequester(cancelFocus))
+                Spacer(Modifier.size(12.dp))
+                TvFocusButton(
+                    text = "保存挂载",
+                    primary = true,
+                    enabled = url.isNotBlank(),
+                    onClick = {
+                        onConfirm(
+                            IrisMountEntry(
+                                id = "",
+                                name = name.trim().ifEmpty { url.trim() },
+                                protocol = protocol,
+                                url = url.trim(),
+                                username = username.trim(),
+                                password = password,
+                                enabled = true,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+        LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+    }
+}
+
+@OptIn(ExperimentalAnimationApi::class)
+@Composable
+internal fun TvAnimatedModal(
+    enter: EnterTransition,
+    exit: ExitTransition,
+    onClosed: () -> Unit,
+    alignment: Alignment = Alignment.Center,
+    content: @Composable BoxScope.(close: () -> Unit) -> Unit,
+) {
+    val reduced = rememberReducedMotion()
+    val visibility = remember { MutableTransitionState(reduced).apply { targetState = true } }
+    val close: () -> Unit = { visibility.targetState = false }
+    val (fadeIn, fadeOut) = overlayFade()
+    LaunchedEffect(visibility.isIdle, visibility.targetState) {
+        if (visibility.isIdle && !visibility.targetState) onClosed()
+    }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.setDimAmount(0f) }
+        AnimatedVisibility(visibility, enter = EnterTransition.None, exit = ExitTransition.None) {
+            Box(Modifier.fillMaxSize()) {
+                val scrimInteractions = remember { MutableInteractionSource() }
                 Box(
-                    modifier = Modifier
-                        .size(200.dp)
-                        .background(palette.bgElev2, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "QR",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = palette.accent,
-                        )
-                        Text(
-                            text = "TV 扫码弹窗骨架",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.tx2,
-                        )
-                    }
-                }
+                    Modifier
+                        .fillMaxSize()
+                        .animateEnterExit(fadeIn, fadeOut)
+                        .background(Color.Black.copy(alpha = .45f))
+                        .focusProperties { canFocus = false }
+                        .clickable(interactionSource = scrimInteractions, indication = null, onClick = close),
+                )
+                // Consume taps on blank panel space so they do not dismiss the overlay.
+                val panelInteractions = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .align(alignment)
+                        .animateEnterExit(enter, exit)
+                        .focusProperties { canFocus = false }
+                        .clickable(interactionSource = panelInteractions, indication = null, onClick = {})
+                        .focusGroup(),
+                ) { content(close) }
             }
-        },
-        confirmButton = {
-            Button(onClick = onCompleteMockScan) {
-                Text("完成扫码（骨架）")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        },
-    )
+        }
+    }
 }

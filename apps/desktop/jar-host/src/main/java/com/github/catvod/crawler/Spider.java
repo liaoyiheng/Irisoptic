@@ -13,6 +13,7 @@ import okhttp3.OkHttpClient;
  */
 public abstract class Spider {
     public String siteKey = "";
+    public SpiderApi api;
 
     public static Dns safeDns() {
         return Dns.SYSTEM;
@@ -21,6 +22,11 @@ public abstract class Spider {
     public static OkHttpClient client() {
         return OkHttp.client();
     }
+
+    public void initApi(SpiderApi api) {
+        this.api = api;
+    }
+
     public void init(Context context) throws Exception {
     }
 
@@ -67,6 +73,10 @@ public abstract class Spider {
 
     public boolean isVideoFormat(String url) throws Exception {
         return false;
+    }
+
+    public Object[] proxyLocal(Map<String, String> params) throws Exception {
+        return null;
     }
 
     public Object[] proxy(Map<String, String> params) throws Exception {

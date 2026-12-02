@@ -270,10 +270,10 @@ async fn search_active_sites_runs_in_parallel_isolates_failures_and_records_hist
         by_key.get("demo_cms_json"),
         Some(SiteSearchStatus::Results(page)) if page.items.len() == 2
     ));
-    assert_eq!(
+    assert!(matches!(
         by_key.get("demo_spider_jar"),
-        Some(&&SiteSearchStatus::Failed("unsupported protocol".to_string()))
-    );
+        Some(SiteSearchStatus::Failed(msg)) if msg.contains("plugin host not configured")
+    ));
     assert!(matches!(
         by_key.get("demo_type4_http"),
         Some(SiteSearchStatus::Results(page)) if page.items.len() == 2

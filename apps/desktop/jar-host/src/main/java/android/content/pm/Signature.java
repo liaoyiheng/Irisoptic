@@ -20,6 +20,10 @@ public class Signature {
         return signature.clone();
     }
 
+    public char[] toChars() {
+        return toCharsString().toCharArray();
+    }
+
     public String toCharsString() {
         StringBuilder sb = new StringBuilder(signature.length * 2);
         for (byte b : signature) {

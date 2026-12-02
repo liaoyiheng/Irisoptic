@@ -1,10 +1,95 @@
 #include "NativeHdrPlayer.h"
 #include "MpvTrackHelper.h"
 
+#include <QList>
 #include <QMetaObject>
+#include <QSet>
+#include <QVariantMap>
 
 #include <clocale>
+#include <cmath>
 #include <cstdint>
+#include <vector>
+
+namespace {
+
+QString sanitizeHeaderToken(const QString &raw)
+{
+    QString out = raw.trimmed();
+    out.remove(QLatin1Char('\r'));
+    out.remove(QLatin1Char('\n'));
+    return out;
+}
+
+void setHttpHeaderFieldsArray(mpv_handle *mpv, const QList<QByteArray> &fields)
+{
+    std::vector<mpv_node> nodes;
+    nodes.reserve(static_cast<size_t>(fields.size()));
+    for (const QByteArray &field : fields) {
+        mpv_node item{};
+        item.format = MPV_FORMAT_STRING;
+        item.u.string = const_cast<char *>(field.constData());
+        nodes.push_back(item);
+    }
+
+    mpv_node_list list{};
+    list.num = static_cast<int>(nodes.size());
+    list.values = nodes.empty() ? nullptr : nodes.data();
+    list.keys = nullptr;
+
+    mpv_node arrayNode{};
+    arrayNode.format = MPV_FORMAT_NODE_ARRAY;
+    arrayNode.u.list = &list;
+
+    mpv_set_property(mpv, "http-header-fields", MPV_FORMAT_NODE, &arrayNode);
+}
+
+void parseRequestHeaders(
+    const QVariantList &headers,
+    QString &outUserAgent,
+    QList<QByteArray> &outHeaderFields)
+{
+    QSet<QString> seenNames;
+    auto appendHeader = [&](const QString &rawName, const QString &rawValue) {
+        const QString name = sanitizeHeaderToken(rawName);
+        const QString value = sanitizeHeaderToken(rawValue);
+        if (name.isEmpty() || value.isEmpty()) {
+            return;
+        }
+        const QString lower = name.toLower();
+        if (seenNames.contains(lower)) {
+            return;
+        }
+        seenNames.insert(lower);
+        if (lower == QStringLiteral("user-agent")) {
+            outUserAgent = value;
+        } else {
+            outHeaderFields.append(QStringLiteral("%1: %2").arg(name, value).toUtf8());
+        }
+    };
+
+    for (const QVariant &entry : headers) {
+        if (entry.typeId() == QMetaType::QString) {
+            const QString line = entry.toString();
+            const qsizetype colon = line.indexOf(QLatin1Char(':'));
+            if (colon > 0) {
+                appendHeader(line.left(colon), line.mid(colon + 1));
+            }
+            continue;
+        }
+        const QVariantMap map = entry.toMap();
+        if (map.isEmpty()) {
+            continue;
+        }
+        QString name = map.value(QStringLiteral("name")).toString();
+        if (name.isEmpty()) {
+            name = map.value(QStringLiteral("key")).toString();
+        }
+        appendHeader(name, map.value(QStringLiteral("value")).toString());
+    }
+}
+
+} // namespace
 
 NativeHdrPlayer::NativeHdrPlayer(QObject *parent)
     : QObject(parent)
@@ -17,7 +102,7 @@ NativeHdrPlayer::NativeHdrPlayer(QObject *parent)
 NativeHdrPlayer::~NativeHdrPlayer()
 {
     m_alive->store(false, std::memory_order_release);
-    closeNativeHdr();
+    closeNativeHdrInternal(false);
 }
 
 bool NativeHdrPlayer::probeHdrSupport(QString *detailOut) const
@@ -85,6 +170,29 @@ bool NativeHdrPlayer::verifySmokeInit(QString *detailOut) const
 
 bool NativeHdrPlayer::openNativeHdr(const QString &url, const QString &userAgent, const QString &referer)
 {
+    QVariantList headers;
+    const QString trimmedUa = userAgent.trimmed();
+    if (!trimmedUa.isEmpty()) {
+        headers.append(QVariantMap{
+            {QStringLiteral("name"), QStringLiteral("User-Agent")},
+            {QStringLiteral("value"), trimmedUa}
+        });
+    }
+    const QString trimmedReferer = referer.trimmed();
+    if (!trimmedReferer.isEmpty()) {
+        headers.append(QVariantMap{
+            {QStringLiteral("name"), QStringLiteral("Referer")},
+            {QStringLiteral("value"), trimmedReferer}
+        });
+    }
+    return openNativeHdrEx(url, headers, 0.0);
+}
+
+bool NativeHdrPlayer::openNativeHdrEx(
+    const QString &url,
+    const QVariantList &headers,
+    double startPositionSeconds)
+{
     if (!m_hdrSupported) {
         const QString msg = QStringLiteral("Native HDR (vo=gpu-next + d3d11) is not supported by this libmpv build");
         setStatusText(msg);
@@ -101,7 +209,8 @@ bool NativeHdrPlayer::openNativeHdr(const QString &url, const QString &userAgent
         return false;
     }
 
-    closeNativeHdr();
+    closeNativeHdrInternal(false);
+    setLastPosition((std::isfinite(startPositionSeconds) && startPositionSeconds > 0.0) ? startPositionSeconds : 0.0);
 
     m_window = std::make_unique<QWindow>();
     m_window->setTitle(QStringLiteral("Irisoptic Native HDR (D3D11 gpu-next)"));
@@ -123,7 +232,7 @@ bool NativeHdrPlayer::openNativeHdr(const QString &url, const QString &userAgent
 
     mpv_handle *raw = mpv_create();
     if (!raw) {
-        closeNativeHdr();
+        closeNativeHdrInternal(false);
         const QString msg = QStringLiteral("mpv_create failed for Native HDR");
         setStatusText(msg);
         emit hdrError(msg);
@@ -138,12 +247,18 @@ bool NativeHdrPlayer::openNativeHdr(const QString &url, const QString &userAgent
     mpv_set_option_string(raw, "hwdec", "auto-safe");
     mpv_set_option_string(raw, "keep-open", "yes");
     mpv_set_option_string(raw, "ytdl", "no");
+    mpv_set_option_string(raw, "tls-verify", "no");
+    mpv_set_option_string(raw, "network-timeout", "20");
     mpv_set_option(raw, "wid", MPV_FORMAT_INT64, &wid);
+    if (std::isfinite(startPositionSeconds) && startPositionSeconds > 1.0) {
+        const QByteArray startValue = QByteArray::number(startPositionSeconds, 'f', 3);
+        mpv_set_option_string(raw, "start", startValue.constData());
+    }
 
     const int initErr = mpv_initialize(raw);
     if (initErr < 0) {
         mpv_destroy(raw);
-        closeNativeHdr();
+        closeNativeHdrInternal(false);
         const QString msg = QStringLiteral("Native HDR mpv_initialize failed: %1")
                                 .arg(QString::fromUtf8(mpv_error_string(initErr)));
         setStatusText(msg);
@@ -153,16 +268,20 @@ bool NativeHdrPlayer::openNativeHdr(const QString &url, const QString &userAgent
 
     m_mpv = raw;
     mpv_observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_set_wakeup_callback(m_mpv, wakeupCallback, this);
 
     if (isHttp) {
-        const QByteArray uaBytes = userAgent.trimmed().toUtf8();
+        QString userAgent;
+        QList<QByteArray> headerFields;
+        parseRequestHeaders(headers, userAgent, headerFields);
+        const QByteArray uaBytes = (userAgent.isEmpty()
+            ? QStringLiteral("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            : userAgent).toUtf8();
         mpv_set_property_string(m_mpv, "user-agent", uaBytes.constData());
-        const QString trimmedReferer = referer.trimmed();
-        if (!trimmedReferer.isEmpty()) {
-            const QByteArray headerValue = QStringLiteral("Referer: %1").arg(trimmedReferer).toUtf8();
-            mpv_set_property_string(m_mpv, "http-header-fields", headerValue.constData());
-        }
+        setHttpHeaderFieldsArray(m_mpv, headerFields);
+    } else {
+        setHttpHeaderFieldsArray(m_mpv, {});
     }
 
     const QByteArray targetBytes = target.toUtf8();
@@ -170,7 +289,7 @@ bool NativeHdrPlayer::openNativeHdr(const QString &url, const QString &userAgent
     const int cmdErr = mpv_command_async(m_mpv, 0, cmd);
     if (cmdErr < 0) {
         const QString msg = QString::fromUtf8(mpv_error_string(cmdErr));
-        closeNativeHdr();
+        closeNativeHdrInternal(false);
         setStatusText(QStringLiteral("HDR Error: %1").arg(msg));
         emit hdrError(msg);
         return false;
@@ -185,7 +304,18 @@ bool NativeHdrPlayer::openNativeHdr(const QString &url, const QString &userAgent
 
 void NativeHdrPlayer::closeNativeHdr()
 {
+    closeNativeHdrInternal(true);
+}
+
+void NativeHdrPlayer::closeNativeHdrInternal(bool emitClosed)
+{
+    const bool wasActive = m_hdrActive || m_mpv != nullptr || m_window != nullptr;
     if (m_mpv) {
+        double currentPos = 0.0;
+        if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &currentPos) >= 0
+            && std::isfinite(currentPos) && currentPos >= 0.0) {
+            setLastPosition(currentPos);
+        }
         mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
@@ -199,6 +329,9 @@ void NativeHdrPlayer::closeNativeHdr()
     setPlaying(false);
     setHdrActive(false);
     setStatusText(QStringLiteral("Idle"));
+    if (emitClosed && wasActive && m_alive->load(std::memory_order_acquire)) {
+        emit nativeHdrClosed(m_lastPosition);
+    }
 }
 
 void NativeHdrPlayer::togglePause()
@@ -231,12 +364,19 @@ void NativeHdrPlayer::onMpvEvents()
         }
         if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
             auto *prop = static_cast<mpv_event_property *>(event->data);
-            if (prop && prop->name && QByteArray(prop->name) == "pause"
-                && prop->format == MPV_FORMAT_FLAG && prop->data) {
-                m_paused = (*static_cast<int *>(prop->data) != 0);
-                setPlaying(!m_paused);
-                setStatusText(m_paused ? QStringLiteral("Native HDR Paused")
-                                       : QStringLiteral("Native HDR Active (D3D11 gpu-next)"));
+            if (prop && prop->name) {
+                const QByteArray name(prop->name);
+                if (name == "pause" && prop->format == MPV_FORMAT_FLAG && prop->data) {
+                    m_paused = (*static_cast<int *>(prop->data) != 0);
+                    setPlaying(!m_paused);
+                    setStatusText(m_paused ? QStringLiteral("Native HDR Paused")
+                                           : QStringLiteral("Native HDR Active (D3D11 gpu-next)"));
+                } else if (name == "time-pos" && prop->format == MPV_FORMAT_DOUBLE && prop->data) {
+                    const double pos = *static_cast<double *>(prop->data);
+                    if (std::isfinite(pos) && pos >= 0.0) {
+                        setLastPosition(pos);
+                    }
+                }
             }
         } else if (event->event_id == MPV_EVENT_END_FILE) {
             auto *ef = static_cast<mpv_event_end_file *>(event->data);
@@ -287,4 +427,14 @@ void NativeHdrPlayer::setStatusText(const QString &text)
     }
     m_statusText = text;
     emit statusTextChanged();
+}
+
+void NativeHdrPlayer::setLastPosition(double pos)
+{
+    const double sanitized = (std::isfinite(pos) && pos >= 0.0) ? pos : 0.0;
+    if (qFuzzyCompare(m_lastPosition + 1.0, sanitized + 1.0)) {
+        return;
+    }
+    m_lastPosition = sanitized;
+    emit lastPositionChanged();
 }

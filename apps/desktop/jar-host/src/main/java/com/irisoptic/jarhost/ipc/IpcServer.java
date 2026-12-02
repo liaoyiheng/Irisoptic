@@ -163,7 +163,7 @@ public final class IpcServer {
             case "home" -> {
                 Path jarPath = requireJarPath(req);
                 boolean filter = params.optBoolean("filter", true);
-                yield host.home(jarPath, req.className(), req.ext(), filter);
+                yield host.home(jarPath, req.className(), req.ext(), resolveSiteKey(req), filter);
             }
             case "list" -> {
                 Path jarPath = requireJarPath(req);
@@ -171,29 +171,40 @@ public final class IpcServer {
                 String pg = params.optString("pg", "1");
                 boolean filter = params.optBoolean("filter", true);
                 HashMap<String, String> extend = toStringMap(params.optJSONObject("extend"));
-                yield host.list(jarPath, req.className(), req.ext(), tid, pg, filter, extend);
+                yield host.list(jarPath, req.className(), req.ext(), resolveSiteKey(req), tid, pg, filter, extend);
             }
             case "search" -> {
                 Path jarPath = requireJarPath(req);
                 String key = params.optString("key", "");
                 boolean quick = params.optBoolean("quick", false);
                 String pg = params.isNull("pg") ? null : params.optString("pg", null);
-                yield host.search(jarPath, req.className(), req.ext(), key, quick, pg);
+                yield host.search(jarPath, req.className(), req.ext(), resolveSiteKey(req), key, quick, pg);
             }
             case "detail" -> {
                 Path jarPath = requireJarPath(req);
                 List<String> ids = extractIds(params);
-                yield host.detail(jarPath, req.className(), req.ext(), ids);
+                yield host.detail(jarPath, req.className(), req.ext(), resolveSiteKey(req), ids);
             }
             case "play" -> {
                 Path jarPath = requireJarPath(req);
                 String flag = params.optString("flag", "");
                 String id = params.optString("id", "");
-                List<String> vipFlags = toStringList(params.optJSONArray("vip_flags"));
-                yield host.play(jarPath, req.className(), req.ext(), flag, id, vipFlags);
+                JSONArray vipArr = params.optJSONArray("vipFlags");
+                if (vipArr == null) {
+                    vipArr = params.optJSONArray("vip_flags");
+                }
+                List<String> vipFlags = toStringList(vipArr);
+                yield host.play(jarPath, req.className(), req.ext(), resolveSiteKey(req), flag, id, vipFlags);
             }
             default -> throw new SpiderLoadException("UNKNOWN_OP", "Unsupported operation: " + req.op());
         };
+    }
+
+    private static String resolveSiteKey(IpcRequest req) {
+        if (req.siteKey() != null && !req.siteKey().isBlank()) {
+            return req.siteKey();
+        }
+        return JarSpiderHost.deriveSiteKey(req.className());
     }
 
     private static Path requireJarPath(IpcRequest req) {

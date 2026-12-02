@@ -1,0 +1,6 @@
+{
+  "name": "Irisoptic · 极简三端视听原型",
+  "description": "基于 TVBox 重新设计的三端影院原型，采用 Apple 极简毛玻璃视觉语言、无嵌套卡片布局、丝滑弹簧动效与前卫沉浸式播放器。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

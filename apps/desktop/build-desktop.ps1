@@ -1,6 +1,8 @@
 param(
     [string]$QtPrefix = "",
-    [string]$BuildType = "Release"
+    [string]$BuildType = "Release",
+    [switch]$SkipRust,
+    [switch]$ForceConfigure
 )
 
 $ErrorActionPreference = "Stop"
@@ -132,19 +134,23 @@ foreach ($line in $envLines) {
     }
 }
 
-Write-Host "[2/5] Building Rust crate iris-desktop-bridge ($CargoProfile)..."
-Push-Location $RepoRoot
-try {
-    if ($CargoProfile -eq "release") {
-        & cargo build -p iris-desktop-bridge --lib --release
-    } else {
-        & cargo build -p iris-desktop-bridge --lib
+if ($SkipRust) {
+    Write-Host "[2/5] Skipping Rust build (-SkipRust)."
+} else {
+    Write-Host "[2/5] Building Rust crate iris-desktop-bridge ($CargoProfile)..."
+    Push-Location $RepoRoot
+    try {
+        if ($CargoProfile -eq "release") {
+            & cargo build -p iris-desktop-bridge --lib --release
+        } else {
+            & cargo build -p iris-desktop-bridge --lib
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build -p iris-desktop-bridge failed"
+        }
+    } finally {
+        Pop-Location
     }
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build -p iris-desktop-bridge failed"
-    }
-} finally {
-    Pop-Location
 }
 
 if (-not (Test-Path $BridgeDll)) {
@@ -156,49 +162,122 @@ if (-not (Test-Path $BridgeLib)) {
 
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
-Write-Host "[3/5] Generating MSVC import library mpv.lib from libmpv-2.dll..."
-$dumpOut = & dumpbin.exe /nologo /exports $MpvDll
-if ($LASTEXITCODE -ne 0) {
-    throw "dumpbin /exports failed for $MpvDll"
-}
-
-$symbols = New-Object System.Collections.Generic.List[string]
-foreach ($line in $dumpOut) {
-    if ($line -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+([A-Za-z0-9_@?$]+)') {
-        $symbols.Add($Matches[1])
+Write-Host "[1.5/5] Ensuring jar-host runtime is built and synchronized..."
+$JarHostDir = Join-Path $RepoRoot "apps\desktop\jar-host"
+$JarHostJavaExe = Join-Path $JarHostDir "build\runtime\bin\java.exe"
+$JarHostJarFile = Join-Path $JarHostDir "build\libs\irisoptic-jar-host-0.1.0-all.jar"
+if (-not (Test-Path -LiteralPath $JarHostJavaExe -PathType Leaf) -or -not (Test-Path -LiteralPath $JarHostJarFile -PathType Leaf)) {
+    $BuilderScript = Join-Path $JarHostDir "build-jar-host.ps1"
+    if (Test-Path -LiteralPath $BuilderScript -PathType Leaf) {
+        Write-Host "jar-host runtime missing. Running build-jar-host.ps1..."
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $BuilderScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "build-jar-host.ps1 exited with code $LASTEXITCODE. jar-host spiders might fail if JDK is not configured."
+        }
+    } else {
+        Write-Warning "build-jar-host.ps1 not found at $BuilderScript."
     }
 }
-if ($symbols.Count -eq 0) {
-    throw "No exported symbols parsed from $MpvDll"
+
+$DestJarHostRuntime = Join-Path $BuildDir "jar-host\runtime"
+$SourceJarHostRuntime = Join-Path $JarHostDir "build\runtime"
+$SourceJarHostJar = Join-Path $SourceJarHostRuntime "jar-host.jar"
+$DestJarHostJava = Join-Path $DestJarHostRuntime "bin\java.exe"
+$DestJarHostJar = Join-Path $DestJarHostRuntime "jar-host.jar"
+if (Test-Path -LiteralPath $SourceJarHostRuntime) {
+    $needCopyJarHost = $true
+    if ((Test-Path -LiteralPath $DestJarHostJava -PathType Leaf) -and (Test-Path -LiteralPath $DestJarHostJar -PathType Leaf)) {
+        $srcJarTime = if (Test-Path -LiteralPath $SourceJarHostJar -PathType Leaf) {
+            (Get-Item -LiteralPath $SourceJarHostJar).LastWriteTimeUtc
+        } else {
+            (Get-Item -LiteralPath $SourceJarHostRuntime).LastWriteTimeUtc
+        }
+        $dstJarTime = (Get-Item -LiteralPath $DestJarHostJar).LastWriteTimeUtc
+        $srcJavaTime = (Get-Item -LiteralPath $JarHostJavaExe).LastWriteTimeUtc
+        $dstJavaTime = (Get-Item -LiteralPath $DestJarHostJava).LastWriteTimeUtc
+        if (($dstJarTime -ge $srcJarTime) -and ($dstJavaTime -ge $srcJavaTime)) {
+            $needCopyJarHost = $false
+        }
+    }
+    if ($needCopyJarHost) {
+        New-Item -ItemType Directory -Force -Path $DestJarHostRuntime | Out-Null
+        Copy-Item -Path "$SourceJarHostRuntime\*" -Destination $DestJarHostRuntime -Recurse -Force
+        Write-Host "Copied jar-host runtime to $DestJarHostRuntime"
+    } else {
+        Write-Host "jar-host runtime up to date, skipping copy."
+    }
 }
 
-$defLines = New-Object System.Collections.Generic.List[string]
-$defLines.Add("LIBRARY libmpv-2.dll")
-$defLines.Add("EXPORTS")
-foreach ($sym in $symbols) {
-    $defLines.Add("    $sym")
+$needMpvLib = $true
+if ((Test-Path -LiteralPath $MpvLib -PathType Leaf) -and ((Get-Item -LiteralPath $MpvLib).LastWriteTimeUtc -ge (Get-Item -LiteralPath $MpvDll).LastWriteTimeUtc)) {
+    $needMpvLib = $false
 }
-[System.IO.File]::WriteAllLines($MpvDef, $defLines, (New-Object System.Text.UTF8Encoding($false)))
+if ($needMpvLib) {
+    Write-Host "[3/5] Generating MSVC import library mpv.lib from libmpv-2.dll..."
+    $dumpOut = & dumpbin.exe /nologo /exports $MpvDll
+    if ($LASTEXITCODE -ne 0) {
+        throw "dumpbin /exports failed for $MpvDll"
+    }
 
-& lib.exe /nologo /def:$MpvDef /out:$MpvLib /machine:x64
-if ($LASTEXITCODE -ne 0) {
-    throw "lib.exe failed to generate $MpvLib"
+    $symbols = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $dumpOut) {
+        if ($line -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+([A-Za-z0-9_@?$]+)') {
+            $symbols.Add($Matches[1])
+        }
+    }
+    if ($symbols.Count -eq 0) {
+        throw "No exported symbols parsed from $MpvDll"
+    }
+
+    $defLines = New-Object System.Collections.Generic.List[string]
+    $defLines.Add("LIBRARY libmpv-2.dll")
+    $defLines.Add("EXPORTS")
+    foreach ($sym in $symbols) {
+        $defLines.Add("    $sym")
+    }
+    [System.IO.File]::WriteAllLines($MpvDef, $defLines, (New-Object System.Text.UTF8Encoding($false)))
+
+    & lib.exe /nologo /def:$MpvDef /out:$MpvLib /machine:x64
+    if ($LASTEXITCODE -ne 0) {
+        throw "lib.exe failed to generate $MpvLib"
+    }
+    Write-Host "Generated $MpvLib ($($symbols.Count) exports)."
+} else {
+    Write-Host "[3/5] mpv.lib is up to date, skipping import library generation."
 }
-Write-Host "Generated $MpvLib ($($symbols.Count) exports)."
 
-Write-Host "[4/5] Configuring CMake (Ninja)..."
-& $CmakeExe `
-    -S $ScriptDir `
-    -B $BuildDir `
-    -G Ninja `
-    "-DCMAKE_MAKE_PROGRAM=$NinjaExe" `
-    "-DCMAKE_BUILD_TYPE=$BuildType" `
-    "-DCMAKE_PREFIX_PATH=$QtPrefix" `
-    "-DMPV_IMPORT_LIB=$MpvLib" `
-    "-DIRIS_BRIDGE_IMPORT_LIB=$BridgeLib" `
-    "-DIRIS_BRIDGE_DLL=$BridgeDll"
-if ($LASTEXITCODE -ne 0) {
-    throw "CMake configure failed"
+$BuildNinja = Join-Path $BuildDir "build.ninja"
+$CMakeLists = Join-Path $ScriptDir "CMakeLists.txt"
+$CMakeCache = Join-Path $BuildDir "CMakeCache.txt"
+$needConfigure = $true
+if (-not $ForceConfigure -and (Test-Path -LiteralPath $BuildNinja -PathType Leaf) -and (Test-Path -LiteralPath $CMakeCache -PathType Leaf)) {
+    $ninjaTime = (Get-Item -LiteralPath $BuildNinja).LastWriteTimeUtc
+    $cmakeListsTime = (Get-Item -LiteralPath $CMakeLists).LastWriteTimeUtc
+    if ($ninjaTime -gt $cmakeListsTime) {
+        $cacheLine = Get-Content -LiteralPath $CMakeCache -ErrorAction SilentlyContinue | Where-Object { $_ -match '^CMAKE_BUILD_TYPE:STRING=(.*)$' } | Select-Object -First 1
+        if ($cacheLine -and ($cacheLine -replace '^CMAKE_BUILD_TYPE:STRING=', '') -eq $BuildType) {
+            $needConfigure = $false
+        }
+    }
+}
+
+if ($needConfigure) {
+    Write-Host "[4/5] Configuring CMake (Ninja)..."
+    & $CmakeExe `
+        -S $ScriptDir `
+        -B $BuildDir `
+        -G Ninja `
+        "-DCMAKE_MAKE_PROGRAM=$NinjaExe" `
+        "-DCMAKE_BUILD_TYPE=$BuildType" `
+        "-DCMAKE_PREFIX_PATH=$QtPrefix" `
+        "-DMPV_IMPORT_LIB=$MpvLib" `
+        "-DIRIS_BRIDGE_IMPORT_LIB=$BridgeLib" `
+        "-DIRIS_BRIDGE_DLL=$BridgeDll"
+    if ($LASTEXITCODE -ne 0) {
+        throw "CMake configure failed"
+    }
+} else {
+    Write-Host "[4/5] build.ninja is up to date, skipping CMake configure."
 }
 
 Write-Host "[5/5] Building irisoptic_desktop..."
@@ -207,6 +286,10 @@ if ($LASTEXITCODE -ne 0) {
     throw "CMake build failed"
 }
 
-Copy-Item -Force $MpvDll (Join-Path $BuildDir "libmpv-2.dll")
-Copy-Item -Force $BridgeDll (Join-Path $BuildDir "iris_desktop_bridge.dll")
+foreach ($dllPath in @($MpvDll, $BridgeDll)) {
+    $destDll = Join-Path $BuildDir (Split-Path -Leaf $dllPath)
+    if (-not (Test-Path -LiteralPath $destDll -PathType Leaf) -or ((Get-Item -LiteralPath $dllPath).LastWriteTimeUtc -gt (Get-Item -LiteralPath $destDll).LastWriteTimeUtc)) {
+        Copy-Item -Force $dllPath $destDll
+    }
+}
 Write-Host "Build succeeded: $(Join-Path $BuildDir 'irisoptic_desktop.exe')"

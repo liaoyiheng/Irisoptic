@@ -134,6 +134,7 @@ impl IrisNativeAdapter {
         let detail = MediaDetail {
             media_key, title: raw.title, poster_url: raw.poster_url, remarks: raw.remarks, year: raw.year,
             area: raw.area, actors: raw.actors, director: raw.director, description: raw.description, lines: raw.lines,
+            backdrop_url: None,
         };
         Ok(IrisNativeDetail { detail, skip_intro_outro })
     }
@@ -176,6 +177,7 @@ impl IrisNativeAdapter {
             outcome: ResolveOutcome::Direct(PlayRequest {
                 media_key, episode_key: episode.key.clone(), line_key: line_key.to_string(), url: resolved_url,
                 headers, subtitles: raw.subtitles, start_position_ms: 0, format_hint, request_generation: generation,
+                danmaku_url: None, format_hint_override: None,
             }),
             danmaku_url,
         })
@@ -267,6 +269,7 @@ impl NativeCard {
         MediaCard {
             media_key: MediaKey { config_id: config_id.to_string(), site_key: site_key.to_string(), item_id: self.id },
             title: self.title, poster_url: self.poster_url, remarks: self.remarks, year: self.year, is_folder: self.is_folder,
+            backdrop_url: None, synopsis: None,
         }
     }
 }
@@ -393,6 +396,10 @@ mod tests {
             changeable: true,
             enabled: true,
             support_reason: None,
+            jar: None,
+            player_type: None,
+            timeout_sec: None,
+            click: None,
         }
     }
 

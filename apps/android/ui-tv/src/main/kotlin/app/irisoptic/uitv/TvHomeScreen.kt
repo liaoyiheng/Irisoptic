@@ -1,34 +1,31 @@
 package app.irisoptic.uitv
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,548 +37,589 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.irisoptic.designsystem.IrisCinemaButton
+import app.irisoptic.designsystem.IrisCinemaButtonVariant
+import app.irisoptic.designsystem.IrisGlassVariant
 import app.irisoptic.designsystem.IrisMotionTokens
-import app.irisoptic.designsystem.IrisPosterImage
 import app.irisoptic.designsystem.IrisTheme
+import app.irisoptic.designsystem.IrisTypography
+import app.irisoptic.designsystem.irisGlass
+import app.irisoptic.designsystem.tabularNums
 import app.irisoptic.featurestate.IrisUiState
 import uniffi.iris_ffi.FfiMediaCard
+import uniffi.iris_ffi.FfiWatchHistoryRecord
 
-@OptIn(ExperimentalLayoutApi::class)
+private data class TmdbShelfSpec(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val items: List<FfiMediaCard>,
+)
+
 @Composable
-fun TvHomeScreen(
+internal fun TvHomeScreen(
     state: IrisUiState,
-    onSelectDoubanCategory: (String) -> Unit,
-    onRefreshDouban: () -> Unit,
-    onClickDoubanCard: (String) -> Unit,
-    onSelectSite: (String) -> Unit,
-    onSelectCategory: (String) -> Unit,
-    onUpdateFilter: (groupKey: String, value: String) -> Unit,
-    onClearFilters: () -> Unit,
-    onLoadMoreCatalog: () -> Unit,
-    onOpenDetail: (siteKey: String, itemId: String) -> Unit,
+    onRefreshTmdbHome: () -> Unit,
+    onOpenTmdbDetail: (FfiMediaCard) -> Unit,
+    onSearchFromTmdb: (String) -> Unit,
+    onOpenTmdbSettings: () -> Unit,
     onOpenSourceDrawer: () -> Unit,
-    onFocusAccentChange: ((Color?) -> Unit)? = null,
-    modifier: Modifier = Modifier,
+    onOpenCatalog: () -> Unit,
+    showSourceDrawer: Boolean,
+    onArtworkChange: (Pair<String?, String>?) -> Unit,
+    onResumeHistory: (FfiWatchHistoryRecord) -> Unit,
+) {
+    val feed = state.tmdbHomeFeed
+    val heroCandidates = remember(feed) {
+        when {
+            feed.hero.isNotEmpty() -> feed.hero
+            feed.trending.isNotEmpty() -> feed.trending.take(5)
+            feed.nowPlaying.isNotEmpty() -> feed.nowPlaying.take(5)
+            else -> emptyList()
+        }
+    }
+    var selectedHeroIndex by rememberSaveable { mutableIntStateOf(0) }
+    val heroCard = heroCandidates.getOrNull(selectedHeroIndex.coerceIn(0, (heroCandidates.size - 1).coerceAtLeast(0)))
+        ?: heroCandidates.firstOrNull()
+
+    var focusedArtwork by remember { mutableStateOf<Pair<String?, String>?>(null) }
+    val defaultHeroArtwork = heroCard?.let {
+        (it.backdropUrl?.takeIf(String::isNotBlank) ?: it.posterUrl) to it.title
+    }
+    LaunchedEffect(focusedArtwork, defaultHeroArtwork) {
+        onArtworkChange(focusedArtwork ?: defaultHeroArtwork)
+    }
+
+    val shelves = remember(feed) {
+        listOf(
+            TmdbShelfSpec("trending", "本周热门趋势", "TMDB 全球本周热度榜单", feed.trending),
+            TmdbShelfSpec("now_playing", "院线热映", "当前院线正在热映电影", feed.nowPlaying),
+            TmdbShelfSpec("on_the_air", "热播剧集", "近期热播与更新中剧集", feed.onTheAir),
+            TmdbShelfSpec("top_rated", "口碑高分", "影迷高分经典佳作", feed.topRated),
+            TmdbShelfSpec("upcoming", "即将上映", "近期即将登陆院线新片", feed.upcoming),
+        ).filter { it.items.isNotEmpty() }
+    }
+
+    val primaryHeroFocus = remember { FocusRequester() }
+    LaunchedEffect(showSourceDrawer) {
+        if (!showSourceDrawer && focusedArtwork == null) {
+            runCatching { primaryHeroFocus.requestFocus() }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .tvStageReveal("home", 6.dp),
+        contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 12.dp, bottom = 44.dp),
+        verticalArrangement = Arrangement.spacedBy(26.dp),
+    ) {
+        item(key = "home-hero", contentType = "tv_home_hero") {
+            when {
+                state.tmdbMissingKey -> TvHomeMissingKeyCard(
+                    primaryFocus = primaryHeroFocus,
+                    onOpenSettings = onOpenTmdbSettings,
+                    onOpenSourceDrawer = onOpenSourceDrawer,
+                )
+                state.homeRecommendMode == IrisUiState.HOME_MODE_OFF -> TvHomeRecommendOffCard(
+                    primaryFocus = primaryHeroFocus,
+                    onOpenCatalog = onOpenCatalog,
+                    onOpenSettings = onOpenTmdbSettings,
+                )
+                heroCard != null -> TvTmdbHeroSection(
+                    heroCard = heroCard,
+                    heroCandidates = heroCandidates,
+                    selectedHeroIndex = selectedHeroIndex,
+                    primaryFocus = primaryHeroFocus,
+                    onSelectHeroIndex = { idx ->
+                        selectedHeroIndex = idx
+                        val chosen = heroCandidates.getOrNull(idx)
+                        focusedArtwork = chosen?.let {
+                            (it.backdropUrl?.takeIf(String::isNotBlank) ?: it.posterUrl) to it.title
+                        }
+                    },
+                    onOpenDetail = { onOpenTmdbDetail(heroCard) },
+                    onSearchTitle = { onSearchFromTmdb(heroCard.title) },
+                    onRefresh = onRefreshTmdbHome,
+                    refreshing = state.tmdbHomeLoading,
+                )
+                state.tmdbHomeLoading -> TvTmdbHomeLoadingHero()
+                state.tmdbHomeError != null -> TvTmdbHomeErrorCard(
+                    error = state.tmdbHomeError.orEmpty(),
+                    primaryFocus = primaryHeroFocus,
+                    onRetry = onRefreshTmdbHome,
+                    onOpenSettings = onOpenTmdbSettings,
+                )
+                else -> TvTmdbHomeEmptyCard(
+                    primaryFocus = primaryHeroFocus,
+                    onRefresh = onRefreshTmdbHome,
+                    onOpenCatalog = onOpenCatalog,
+                )
+            }
+        }
+
+        if (state.watchHistory.isNotEmpty()) {
+            item(key = "home-continue", contentType = "tv_home_continue") {
+                TvHomeContinueRow(
+                    state = state,
+                    onResumeHistory = onResumeHistory,
+                    onFocusRecord = { record ->
+                        focusedArtwork = record.posterUrl to record.title
+                    },
+                )
+            }
+        }
+
+        if (!state.tmdbMissingKey && state.homeRecommendMode == IrisUiState.HOME_MODE_TMDB) {
+            items(
+                items = shelves,
+                key = { it.key },
+                contentType = { "tv_tmdb_shelf" },
+            ) { shelf ->
+                TvTmdbShelfRow(
+                    shelf = shelf,
+                    onOpenDetail = onOpenTmdbDetail,
+                    onFocusCard = { card ->
+                        val art = card.backdropUrl?.takeIf(String::isNotBlank) ?: card.posterUrl
+                        focusedArtwork = art to card.title
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvHomeMissingKeyCard(
+    primaryFocus: FocusRequester,
+    onOpenSettings: () -> Unit,
+    onOpenSourceDrawer: () -> Unit,
 ) {
     val palette = IrisTheme.palette
-    var subMode by rememberSaveable { mutableIntStateOf(0) } // 0=首页推荐, 1=站点片库
-
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        modifier = Modifier
+            .widthIn(max = 780.dp)
+            .fillMaxWidth()
+            .irisGlass(IrisGlassVariant.Cinema, RoundedCornerShape(22.dp))
+            .padding(28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Sub-mode switcher row
+        Text(
+            text = "配置 TMDB 影库以开启放映室",
+            style = IrisTypography.tvHero.copy(fontSize = 34.sp, lineHeight = 40.sp),
+            color = Color.White,
+        )
+        Text(
+            text = "请先在「偏好设置 -> TMDB 影库配置」填写 TMDB API Key（v3 Key 或 v4 Read Access Token）。配置完成后即可浏览本周趋势、院线热映、演职员表与分季分集详情。",
+            style = IrisTypography.body.copy(fontSize = 16.sp, lineHeight = 24.sp),
+            color = Color.White.copy(alpha = 0.80f),
+        )
+        Row(
+            modifier = Modifier.padding(top = 4.dp).focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IrisCinemaButton(
+                onClick = onOpenSettings,
+                variant = IrisCinemaButtonVariant.PrimaryWhite,
+                modifier = Modifier.focusRequester(primaryFocus).height(48.dp),
+                contentPadding = PaddingValues(horizontal = 26.dp),
+            ) {
+                Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(19.dp))
+                Text("前往设置配置 TMDB", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+            }
+            IrisCinemaButton(
+                onClick = onOpenSourceDrawer,
+                variant = IrisCinemaButtonVariant.CinemaGlass,
+                modifier = Modifier.height(48.dp),
+                contentPadding = PaddingValues(horizontal = 22.dp),
+            ) {
+                Icon(Icons.Rounded.Tune, null, tint = palette.cinemaAccent, modifier = Modifier.size(18.dp))
+                Text("多仓与站源管理", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvHomeRecommendOffCard(
+    primaryFocus: FocusRequester,
+    onOpenCatalog: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .irisGlass(IrisGlassVariant.Cinema, RoundedCornerShape(22.dp))
+            .padding(26.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "首页 TMDB 放映室已关闭",
+            style = IrisTypography.tvHero.copy(fontSize = 32.sp, lineHeight = 38.sp),
+            color = Color.White,
+        )
+        Text(
+            text = "您可在设置中重新开启 TMDB 放映室，或直接前往 TMDB 影库按类型/地区/年代筛选发现作品。",
+            style = IrisTypography.body.copy(fontSize = 15.5.sp),
+            color = Color.White.copy(alpha = 0.78f),
+        )
+        Row(
+            modifier = Modifier.padding(top = 4.dp).focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            IrisCinemaButton(
+                onClick = onOpenCatalog,
+                variant = IrisCinemaButtonVariant.PrimaryWhite,
+                modifier = Modifier.focusRequester(primaryFocus).height(48.dp),
+            ) {
+                Text("浏览 TMDB 影库", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+            }
+            IrisCinemaButton(
+                onClick = onOpenSettings,
+                variant = IrisCinemaButtonVariant.CinemaGlass,
+                modifier = Modifier.height(48.dp),
+            ) {
+                Text("打开设置", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvTmdbHeroSection(
+    heroCard: FfiMediaCard,
+    heroCandidates: List<FfiMediaCard>,
+    selectedHeroIndex: Int,
+    primaryFocus: FocusRequester,
+    onSelectHeroIndex: (Int) -> Unit,
+    onOpenDetail: () -> Unit,
+    onSearchTitle: () -> Unit,
+    onRefresh: () -> Unit,
+    refreshing: Boolean,
+) {
+    val palette = IrisTheme.palette
+    val metadata = remember(heroCard) {
+        listOfNotNull(
+            heroCard.year?.takeIf(String::isNotBlank),
+            heroCard.remarks?.takeIf(String::isNotBlank),
+            "TMDB 精选推荐",
+        ).distinct().joinToString(" · ")
+    }
+    Column(
+        modifier = Modifier
+            .widthIn(max = 820.dp)
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            Modifier.tvStageReveal(
+                identity = heroCard.mediaKey.itemId,
+                distance = 10.dp,
+                initialAlpha = 0.35f,
+                duration = IrisMotionTokens.durMediumMs,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = heroCard.title,
+                color = Color.White,
+                style = IrisTypography.tvHero.copy(
+                    fontSize = 54.sp,
+                    lineHeight = 58.sp,
+                    shadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        offset = Offset(0f, 6f),
+                        blurRadius = 24f,
+                    ),
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (metadata.isNotBlank()) {
+                Text(
+                    text = metadata,
+                    style = IrisTypography.label.copy(fontSize = 16.sp).tabularNums(),
+                    color = palette.cinemaAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            heroCard.synopsis?.takeIf(String::isNotBlank)?.let { synopsis ->
+                Text(
+                    text = synopsis,
+                    modifier = Modifier.widthIn(max = 660.dp),
+                    color = Color.White.copy(alpha = 0.80f),
+                    style = IrisTypography.body.copy(fontSize = 16.sp, lineHeight = 24.sp),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.padding(top = 6.dp).focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IrisCinemaButton(
+                onClick = onOpenDetail,
+                variant = IrisCinemaButtonVariant.PrimaryWhite,
+                modifier = Modifier.focusRequester(primaryFocus).height(50.dp),
+                contentPadding = PaddingValues(horizontal = 28.dp),
+            ) {
+                Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(20.dp))
+                Text("查看作品详情", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            IrisCinemaButton(
+                onClick = onSearchTitle,
+                variant = IrisCinemaButtonVariant.CinemaGlass,
+                modifier = Modifier.height(50.dp),
+                contentPadding = PaddingValues(horizontal = 24.dp),
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.cinemaAccent, modifier = Modifier.size(19.dp))
+                Text("全站检索", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+            IrisCinemaButton(
+                onClick = onRefresh,
+                variant = IrisCinemaButtonVariant.CircleGlass,
+                enabled = !refreshing,
+                modifier = Modifier.size(50.dp),
+            ) {
+                if (refreshing) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                } else {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新 TMDB 榜单", modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+
+        if (heroCandidates.size > 1) {
+            Row(
+                modifier = Modifier.padding(top = 4.dp).focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                heroCandidates.take(5).forEachIndexed { idx, candidate ->
+                    TvFocusChip(
+                        text = candidate.title,
+                        selected = idx == selectedHeroIndex,
+                        onClick = { onSelectHeroIndex(idx) },
+                        modifier = Modifier.widthIn(max = 180.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvTmdbHomeLoadingHero() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .irisGlass(IrisGlassVariant.Cinema, RoundedCornerShape(20.dp))
+            .padding(28.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = IrisTheme.palette.cinemaAccent)
+        Text("正在从 TMDB 加载本周热榜与院线大片…", style = IrisTypography.body.copy(fontSize = 16.sp), color = Color.White)
+    }
+}
+
+@Composable
+private fun TvTmdbHomeErrorCard(
+    error: String,
+    primaryFocus: FocusRequester,
+    onRetry: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .irisGlass(IrisGlassVariant.Cinema, RoundedCornerShape(20.dp))
+            .padding(26.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("TMDB 首页榜单加载失败", style = IrisTypography.sectionTitle.copy(fontSize = 22.sp), color = Color.White)
+        Text(error, style = IrisTypography.body, color = Color.White.copy(alpha = 0.78f))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IrisCinemaButton(
+                onClick = onRetry,
+                variant = IrisCinemaButtonVariant.PrimaryWhite,
+                modifier = Modifier.focusRequester(primaryFocus),
+            ) {
+                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                Text("重新加载", fontWeight = FontWeight.Bold)
+            }
+            IrisCinemaButton(
+                onClick = onOpenSettings,
+                variant = IrisCinemaButtonVariant.CinemaGlass,
+            ) {
+                Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(18.dp))
+                Text("检查 TMDB 配置")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvTmdbHomeEmptyCard(
+    primaryFocus: FocusRequester,
+    onRefresh: () -> Unit,
+    onOpenCatalog: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .irisGlass(IrisGlassVariant.Cinema, RoundedCornerShape(20.dp))
+            .padding(26.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("暂无 TMDB 推荐数据", style = IrisTypography.sectionTitle.copy(fontSize = 22.sp), color = Color.White)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IrisCinemaButton(
+                onClick = onRefresh,
+                variant = IrisCinemaButtonVariant.PrimaryWhite,
+                modifier = Modifier.focusRequester(primaryFocus),
+            ) {
+                Text("刷新榜单", fontWeight = FontWeight.Bold)
+            }
+            IrisCinemaButton(
+                onClick = onOpenCatalog,
+                variant = IrisCinemaButtonVariant.CinemaGlass,
+            ) {
+                Text("前往 TMDB 影库")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvHomeContinueRow(
+    state: IrisUiState,
+    onResumeHistory: (FfiWatchHistoryRecord) -> Unit,
+    onFocusRecord: (FfiWatchHistoryRecord) -> Unit,
+) {
+    val siteNames = remember(state.activeSites) {
+        state.activeSites.associate { it.key to it.name.ifBlank { it.key } }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TvFocusChip(
-                    text = "首页推荐",
-                    selected = subMode == 0,
-                    onClick = { subMode = 0 },
-                )
-                TvFocusChip(
-                    text = "站点片库",
-                    selected = subMode == 1,
-                    onClick = { subMode = 1 },
-                )
-            }
-            TvFocusButton(
-                text = state.selectedSite?.name ?: "源管理",
-                icon = Icons.Rounded.Tune,
-                onClick = onOpenSourceDrawer,
-            )
-        }
-
-        if (subMode == 0) {
-            TvDiscoverStage(
-                state = state,
-                onSelectDoubanCategory = onSelectDoubanCategory,
-                onRefreshDouban = onRefreshDouban,
-                onClickDoubanCard = onClickDoubanCard,
-                onOpenDetail = onOpenDetail,
-                onOpenSourceDrawer = onOpenSourceDrawer,
-                onFocusAccentChange = onFocusAccentChange,
-            )
-        } else {
-            TvCatalogStage(
-                state = state,
-                onSelectSite = onSelectSite,
-                onSelectCategory = onSelectCategory,
-                onUpdateFilter = onUpdateFilter,
-                onClearFilters = onClearFilters,
-                onLoadMoreCatalog = onLoadMoreCatalog,
-                onOpenDetail = onOpenDetail,
-                onClickDoubanCard = onClickDoubanCard,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TvDiscoverStage(
-    state: IrisUiState,
-    onSelectDoubanCategory: (String) -> Unit,
-    onRefreshDouban: () -> Unit,
-    onClickDoubanCard: (String) -> Unit,
-    onOpenDetail: (siteKey: String, itemId: String) -> Unit,
-    onOpenSourceDrawer: () -> Unit,
-    onFocusAccentChange: ((Color?) -> Unit)? = null,
-) {
-    val palette = IrisTheme.palette
-    val featuredDouban = remember(state.doubanRecommendations) {
-        state.doubanRecommendations.take(IrisUiState.HOME_RECOMMEND_LIMIT)
-    }
-    val recommendItems: List<FfiMediaCard> = when (state.homeRecommendMode) {
-        IrisUiState.HOME_MODE_DOUBAN -> featuredDouban
-        IrisUiState.HOME_MODE_SITE -> state.siteHome?.recommendations.orEmpty()
-        else -> emptyList()
-    }
-    var focusedTitle by remember(recommendItems) {
-        mutableStateOf(recommendItems.firstOrNull())
-    }
-    val heroCard = focusedTitle ?: recommendItems.firstOrNull()
-
-    LaunchedEffect(heroCard?.title) {
-        onFocusAccentChange?.invoke(heroCard?.let { tvArchivalAccentColor(it.title.hashCode()) })
-    }
-
-    val placardBaseColor by animateColorAsState(
-        targetValue = heroCard?.let { tvArchivalToneColor(it.title.hashCode()) } ?: palette.bgElev,
-        animationSpec = tween(IrisMotionTokens.durSlowMs),
-        label = "tvPlacardBaseColor",
-    )
-
-    // Cinema Atelier Split Stage: Left Placard + Right Continue Watching
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        // Left Placard
-        Surface(
-            modifier = Modifier
-                .weight(1.1f)
-                .heightIn(min = 210.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = placardBaseColor,
-            border = BorderStroke(1.dp, palette.line2),
-        ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                if (heroCard != null) {
-                    IrisPosterImage(
-                        url = heroCard.posterUrl,
-                        contentDescription = heroCard.title,
-                        fallbackTone = placardBaseColor,
-                        fallbackTitle = "",
-                        modifier = Modifier.matchParentSize(),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    palette.bgSunk.copy(alpha = 0.95f),
-                                    palette.bgSunk.copy(alpha = 0.78f),
-                                    palette.bgSunk.copy(alpha = 0.36f),
-                                ),
-                            ),
-                        ),
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val modeLabel = when (state.homeRecommendMode) {
-                        IrisUiState.HOME_MODE_DOUBAN -> "豆瓣热门 · 点击跨站搜索"
-                        IrisUiState.HOME_MODE_SITE -> "${state.selectedSite?.name ?: "当前站点"} · 推荐"
-                        else -> "推荐已关闭"
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = palette.accentSoft,
-                        border = BorderStroke(1.dp, palette.accentLine),
-                    ) {
-                        Text(
-                            text = modeLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.accent,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                    Text(
-                        text = heroCard?.title ?: (state.activeConfig?.name ?: "Irisoptic 影院工作台"),
-                        fontSize = 30.sp,
-                        lineHeight = 36.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.tx,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = heroCard?.let { card ->
-                            listOfNotNull(
-                                card.year?.takeIf { it.isNotBlank() },
-                                card.remarks?.takeIf { it.isNotBlank() },
-                            ).joinToString(" · ").ifBlank { "按确认键进入详情或跨站搜索" }
-                        } ?: "导入配置源或浏览豆瓣热门影片，方向键聚焦预览。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.tx2,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(
-                        modifier = Modifier.padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (heroCard != null) {
-                            if (state.homeRecommendMode == IrisUiState.HOME_MODE_DOUBAN) {
-                                TvFocusButton(
-                                    text = "跨站搜索此片",
-                                    icon = Icons.Rounded.Search,
-                                    primary = true,
-                                    onClick = { onClickDoubanCard(heroCard.title) },
-                                )
-                            } else {
-                                TvFocusButton(
-                                    text = "打开详情",
-                                    icon = Icons.Rounded.PlayArrow,
-                                    primary = true,
-                                    onClick = { onOpenDetail(heroCard.mediaKey.siteKey, heroCard.mediaKey.itemId) },
-                                )
-                            }
-                        } else {
-                            TvFocusButton(
-                                text = "导入配置源",
-                                icon = Icons.Rounded.Tune,
-                                primary = true,
-                                onClick = onOpenSourceDrawer,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Right Continue Watching (real SQLite watchHistory only)
-        if (state.watchHistory.isNotEmpty()) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                TvSectionTitleRow(
-                    title = "继续观看",
-                    trailingHint = "${state.watchHistory.size} 条记录",
-                )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                ) {
-                    items(
-                        items = state.watchHistory,
-                        key = { "tv-cont-${it.mediaKey.configId}:${it.mediaKey.siteKey}:${it.mediaKey.itemId}" },
-                    ) { record ->
-                        TvWideContinueCard(
-                            record = record,
-                            onClick = { onOpenDetail(record.mediaKey.siteKey, record.mediaKey.itemId) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // Recommendations section based on homeRecommendMode
-    when (state.homeRecommendMode) {
-        IrisUiState.HOME_MODE_DOUBAN -> {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TvSectionTitleRow(
-                        title = "豆瓣热门",
-                        trailingHint = "点击任意卡片跳转聚合搜索",
-                    )
-                    TvFocusButton(
-                        text = "刷新",
-                        icon = Icons.Rounded.Refresh,
-                        onClick = onRefreshDouban,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    IrisUiState.DOUBAN_CATEGORIES.forEach { (key, label) ->
-                        TvFocusChip(
-                            text = label,
-                            selected = state.doubanCategory == key,
-                            onClick = { onSelectDoubanCategory(key) },
-                        )
-                    }
-                }
-                when {
-                    state.isLoadingDouban -> TvNoticeBox("正在加载豆瓣热门…")
-                    state.doubanError != null -> TvNoticeBox("豆瓣推荐加载失败：${state.doubanError}")
-                    featuredDouban.isEmpty() -> TvNoticeBox("暂无豆瓣推荐数据，请点击刷新重试。")
-                    else -> LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                    ) {
-                        items(
-                            items = featuredDouban,
-                            key = { "tv-db-${it.mediaKey.itemId}" },
-                        ) { card ->
-                            TvMediaPosterCard(
-                                card = card,
-                                subtitleOverride = card.remarks?.takeIf { it.isNotBlank() } ?: "点击搜索",
-                                onFocused = { focusedTitle = card },
-                                onClick = { onClickDoubanCard(card.title) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        IrisUiState.HOME_MODE_SITE -> {
-            val siteRecs = state.siteHome?.recommendations.orEmpty()
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvSectionTitleRow(
-                    title = "${state.selectedSite?.name ?: "当前站点"} · 推荐",
-                    trailingHint = "方向键聚焦预览 · 确认键打开详情",
-                )
-                when {
-                    state.selectedSite == null -> TvNoticeBox("尚未配置点播站点，请先打开源管理导入配置。")
-                    state.isLoadingSiteHome -> TvNoticeBox("正在加载站点推荐…")
-                    state.siteHomeError != null -> TvNoticeBox("站点加载失败：${state.siteHomeError}")
-                    siteRecs.isEmpty() -> TvNoticeBox("当前站点暂无首页推荐，可切换到「站点片库」按分类浏览。")
-                    else -> LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                    ) {
-                        items(
-                            items = siteRecs,
-                            key = { "tv-site-${it.mediaKey.siteKey}:${it.mediaKey.itemId}" },
-                        ) { card ->
-                            TvMediaPosterCard(
-                                card = card,
-                                onFocused = { focusedTitle = card },
-                                onClick = { onOpenDetail(card.mediaKey.siteKey, card.mediaKey.itemId) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        else -> {
-            TvNoticeBox("首页推荐已关闭，可在「设置 -> 首页推荐来源」中重新开启。")
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TvCatalogStage(
-    state: IrisUiState,
-    onSelectSite: (String) -> Unit,
-    onSelectCategory: (String) -> Unit,
-    onUpdateFilter: (groupKey: String, value: String) -> Unit,
-    onClearFilters: () -> Unit,
-    onLoadMoreCatalog: () -> Unit,
-    onOpenDetail: (siteKey: String, itemId: String) -> Unit,
-    onClickDoubanCard: (String) -> Unit,
-) {
-    val palette = IrisTheme.palette
-    val catalogSites = state.catalogSites
-
-    // Site switcher row (Douban catalog pinned first, search-only sites hidden)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "片库来源 (${catalogSites.size + 1})",
-            style = MaterialTheme.typography.labelLarge,
-            color = palette.tx3,
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
-        ) {
-            item(key = "tv-site-tab-douban") {
-                TvFocusChip(
-                    text = IrisUiState.DOUBAN_CATALOG_SITE_NAME,
-                    selected = state.isDoubanCatalogSelected,
-                    onClick = { onSelectSite(IrisUiState.DOUBAN_CATALOG_SITE_KEY) },
-                )
-            }
-            items(catalogSites, key = { "tv-site-tab-${it.key}" }) { site ->
-                TvFocusChip(
-                    text = site.name,
-                    selected = state.effectiveCatalogSiteKey == site.key,
-                    onClick = { onSelectSite(site.key) },
-                )
-            }
-        }
-    }
-
-    // Dynamic categories from siteHome
-    val categories = state.siteHome?.categories.orEmpty()
-    if (categories.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "分类",
-                style = MaterialTheme.typography.labelLarge,
-                color = palette.tx3,
+                text = "继续观看",
+                style = IrisTypography.sectionTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+                color = Color.White,
             )
+            Text(
+                text = "方向键预览 · 确认键直接续播",
+                style = IrisTypography.caption.copy(fontSize = 13.5.sp),
+                color = Color.White.copy(alpha = 0.65f),
+            )
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val cardWidth = if (maxWidth >= 1200.dp) 340.dp else 280.dp
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
             ) {
-                items(categories, key = { "tv-cat-${it.id}" }) { cat ->
-                    TvFocusChip(
-                        text = cat.name,
-                        selected = state.selectedCategoryId == cat.id,
-                        onClick = { onSelectCategory(cat.id) },
+                items(
+                    items = state.watchHistory,
+                    key = { "continue:${it.mediaKey.siteKey}:${it.mediaKey.itemId}" },
+                    contentType = { "tv_continue_thumb" },
+                ) { record ->
+                    val remaining = tvRemainingDurationLabel(record)
+                    val siteLabel = siteNames[record.mediaKey.siteKey]
+                    val badge = record.episodeName.takeIf(String::isNotBlank) ?: siteLabel
+                    TvCinemaThumbnail(
+                        title = record.title,
+                        posterUrl = record.posterUrl,
+                        badge = badge,
+                        subtitle = remaining,
+                        progress = tvWatchProgress(record),
+                        selected = false,
+                        cardWidth = cardWidth,
+                        onFocused = { onFocusRecord(record) },
+                        onClick = { onResumeHistory(record) },
                     )
                 }
-            }
-        }
-    }
-
-    // Conditional filter bar (driven directly by currentCategoryFilters.isNotEmpty())
-    if (state.canFilter) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = palette.bgElev,
-            border = BorderStroke(1.dp, palette.line),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "条件筛选",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = palette.tx,
-                    )
-                    if (state.selectedFilters.isNotEmpty()) {
-                        TvFocusChip(
-                            text = "重置筛选 (${state.selectedFilters.size})",
-                            selected = false,
-                            onClick = onClearFilters,
-                        )
-                    }
-                }
-                state.currentCategoryFilters.forEach { group ->
-                    val activeVal = state.selectedFilters[group.key] ?: ""
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = group.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.tx3,
-                            modifier = Modifier.width(64.dp),
-                        )
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(vertical = 2.dp),
-                        ) {
-                            items(group.options, key = { "${group.key}-${it.value}-${it.label}" }) { opt ->
-                                TvFocusChip(
-                                    text = opt.label,
-                                    selected = activeVal == opt.value,
-                                    onClick = { onUpdateFilter(group.key, opt.value) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    when {
-        state.isLoadingSiteHome || (state.isLoadingCatalog && state.catalogItems.isEmpty()) -> {
-            TvNoticeBox("正在加载片库内容…")
-        }
-        state.siteHomeError != null -> TvNoticeBox("站点首页加载失败：${state.siteHomeError}")
-        state.catalogError != null -> TvNoticeBox("分类列表加载失败：${state.catalogError}")
-        state.catalogItems.isEmpty() -> TvNoticeBox("当前分类暂无影片，可尝试切换分类或站点。")
-        else -> {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                state.catalogItems.forEach { card ->
-                    TvMediaPosterCard(
-                        card = card,
-                        cardWidth = 154.dp,
-                        subtitleOverride = if (state.isDoubanCatalogSelected) {
-                            card.remarks?.takeIf { it.isNotBlank() } ?: "点击搜索"
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            if (state.isDoubanCatalogSelected) {
-                                onClickDoubanCard(card.title)
-                            } else {
-                                onOpenDetail(card.mediaKey.siteKey, card.mediaKey.itemId)
-                            }
-                        },
-                    )
-                }
-            }
-            val maxPage = state.catalogPageCount
-            val hasMore = maxPage == null || state.catalogPage < maxPage
-            if (hasMore) {
-                Spacer(modifier = Modifier.width(4.dp))
-                TvFocusButton(
-                    text = if (state.isLoadingCatalog) "加载中…" else "加载下一页 (第 ${state.catalogPage + 1u} 页)",
-                    onClick = onLoadMoreCatalog,
-                    enabled = !state.isLoadingCatalog,
-                )
             }
         }
     }
 }
 
 @Composable
-internal fun TvNoticeBox(message: String) {
-    val palette = IrisTheme.palette
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = palette.bgElev,
-        border = BorderStroke(1.dp, palette.line),
-    ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.tx2,
-            modifier = Modifier.padding(20.dp),
-        )
+private fun TvTmdbShelfRow(
+    shelf: TmdbShelfSpec,
+    onOpenDetail: (FfiMediaCard) -> Unit,
+    onFocusCard: (FfiMediaCard) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    text = shelf.title,
+                    style = IrisTypography.sectionTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                )
+                Text(
+                    text = shelf.subtitle,
+                    style = IrisTypography.caption.copy(fontSize = 13.5.sp),
+                    color = Color.White.copy(alpha = 0.62f),
+                )
+            }
+            Text(
+                text = "${shelf.items.size} 部",
+                style = IrisTypography.caption.copy(fontSize = 13.5.sp).tabularNums(),
+                color = Color.White.copy(alpha = 0.58f),
+            )
+        }
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        ) {
+            itemsIndexed(
+                items = shelf.items,
+                key = { idx, card -> "${shelf.key}:${card.mediaKey.itemId}:$idx" },
+                contentType = { _, _ -> "tv_tmdb_poster" },
+            ) { _, card ->
+                TvPosterCard(
+                    title = card.title,
+                    posterUrl = card.posterUrl,
+                    badge = tvCatalogCardBadge(card),
+                    subtitle = tvCatalogCardMetadata(card),
+                    cardWidth = 156.dp,
+                    onFocused = { onFocusCard(card) },
+                    onClick = { onOpenDetail(card) },
+                )
+            }
+        }
     }
 }

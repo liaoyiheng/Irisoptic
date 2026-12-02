@@ -40,7 +40,11 @@ endif()
 qt_add_executable(irisoptic_desktop
     cpp/main.cpp
     cpp/CoreBridge.h
+    cpp/CoreBridgeInternal.h
     cpp/CoreBridge.cpp
+    cpp/CoreBridgeCast.cpp
+    cpp/CoreBridgeExtras.cpp
+    cpp/CoreBridgeUpdate.cpp
     cpp/HeadlessSniffer.h
     cpp/HeadlessSniffer.cpp
     cpp/MpvRenderer.h
@@ -73,12 +77,30 @@ qt_add_resources(irisoptic_desktop "app_icons"
         resources/icons/brand_mark_transparent_light.png
         resources/icons/optic_bg_dark.webp
         resources/icons/optic_bg_light.webp
+        resources/icons/splash_wide.jpg
         resources/icons/tray_color.ico
+)
+
+qt_add_resources(irisoptic_desktop "app_fonts"
+    PREFIX "/fonts"
+    BASE "resources/fonts"
+    FILES
+        resources/fonts/PlusJakartaSans-Regular.ttf
+        resources/fonts/PlusJakartaSans-Medium.ttf
+        resources/fonts/PlusJakartaSans-SemiBold.ttf
+        resources/fonts/PlusJakartaSans-Bold.ttf
+        resources/fonts/PlusJakartaSans-ExtraBold.ttf
 )
 
 set_source_files_properties(qml/theme/Theme.qml
     PROPERTIES
         QT_QML_SINGLETON_TYPE TRUE
+)
+
+set_source_files_properties(qml/components/motion/ReducedMotion.qml
+    PROPERTIES
+        QT_QML_SINGLETON_TYPE TRUE
+        QT_QML_SOURCE_TYPENAME Motion
 )
 
 qt_add_qml_module(irisoptic_desktop
@@ -88,25 +110,72 @@ qt_add_qml_module(irisoptic_desktop
         qml/Main.qml
         qml/theme/Theme.qml
         qml/components/IrisIcon.qml
-        qml/components/OpticBackdrop.qml
+        qml/components/SplashScreen.qml
         qml/components/ContextMenuPopup.qml
-        qml/components/SidebarNav.qml
-        qml/components/DossierDrawer.qml
+        qml/components/PanNoticeBanner.qml
+        qml/components/PanQrLoginDialog.qml
+        qml/components/SourcePackAndPanSection.qml
+        qml/components/AppUpdateSection.qml
+        qml/components/detail/DetailEpisodeMatrix.qml
+        qml/components/detail/TitleDetailPage.qml
+        qml/components/detail/TmdbDetailPage.qml
+        qml/components/detail/TmdbSeasonSection.qml
+        qml/components/detail/TmdbCastAndMediaSection.qml
+        qml/components/search/SearchSpinner.qml
         qml/components/SourceModal.qml
         qml/components/CommandPaletteModal.qml
+        qml/components/overlays/ModalScrim.qml
         qml/components/HdrOverlayBar.qml
         qml/components/HomeHeroBanner.qml
-        qml/components/HomePosterGrid.qml
+        qml/components/home/DesktopHeader.qml
+        qml/components/home/HomeArtwork.qml
+        qml/components/home/HomeStage.qml
         qml/components/PlayerControlBar.qml
         qml/components/PlayerCenterOverlay.qml
         qml/components/PlayerDanmakuOverlay.qml
         qml/components/PlayerLineDrawer.qml
+        qml/components/CastPanel.qml
         qml/components/PlayerMenuPopup.qml
-        qml/components/PlayerTopOverlay.qml
+        qml/components/player/PlayerHudButton.qml
+        qml/components/player/PlayerTimeline.qml
+        qml/components/player/PlayerStageEffects.qml
+        qml/components/player/PlayerStageInput.qml
+        qml/components/player/PlayerEdgePillar.qml
+        qml/components/player/PlayerSegments.qml
+        qml/components/player/PlayerHeader.qml
+        qml/components/player/PlayerUtils.js
+        qml/components/player/PlayerCastPanel.qml
+        qml/components/player/PlayerOverlayWidgets.qml
+        qml/components/player/PlayerResolveController.qml
+        qml/components/player/PlayerSessionLogic.qml
+        qml/components/motion/GlassSurface.qml
+        qml/components/motion/CrossfadeBackdrop.qml
+        qml/components/motion/PressScale.qml
+        qml/components/motion/SlidingPill.qml
+        qml/components/motion/SheetTransition.qml
+        qml/components/motion/PopoverTransition.qml
+        qml/components/motion/PipelinePulse.qml
+        qml/components/motion/CinemaRange.qml
+        qml/components/motion/ReducedMotion.qml
+        qml/components/shared/HairlineRow.qml
+        qml/components/shared/HairlineSectionHeader.qml
+        qml/components/shared/AppleSwitch.qml
+        qml/components/shared/CinemaPillButton.qml
+        qml/components/shared/LibraryFilterBar.qml
+        qml/components/shared/MediaPosterCard.qml
+        qml/components/shared/ContinueWideCard.qml
+        qml/components/shared/MorphIsland.qml
+        qml/components/shared/MultiSiteComparisonRow.qml
+        qml/components/shared/OpticalBrandBackdrop.qml
+        qml/components/shared/PrismBar.qml
+        qml/components/shared/QrCodeView.qml
+        qml/components/shared/StandardTextField.qml
+        qml/components/shared/WindowControlsOverlay.qml
         qml/pages/HomePage.qml
+        qml/components/catalog/CatalogArtwork.qml
+        qml/components/catalog/CatalogScrollBar.qml
         qml/pages/CatalogPage.qml
         qml/pages/SearchPage.qml
-        qml/pages/DetailPage.qml
         qml/pages/PlayerPage.qml
         qml/pages/LibraryPage.qml
         qml/pages/LivePage.qml
@@ -114,6 +183,10 @@ qt_add_qml_module(irisoptic_desktop
         qml/pages/ConnectPage.qml
         qml/pages/SettingsPage.qml
         qml/pages/AccountSettingsPage.qml
+)
+
+target_compile_definitions(irisoptic_desktop PRIVATE
+    IRISOPTIC_APP_VERSION="${PROJECT_VERSION}"
 )
 
 target_include_directories(irisoptic_desktop PRIVATE
@@ -124,14 +197,35 @@ target_include_directories(irisoptic_desktop PRIVATE
 target_link_libraries(irisoptic_desktop PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::GuiPrivate
     Qt6::Network
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::OpenGL
     Qt6::Svg
+    d3d11
     "${MPV_IMPORT_LIB}"
     "${IRIS_BRIDGE_IMPORT_LIB}"
+)
+
+target_precompile_headers(irisoptic_desktop PRIVATE
+    <QtCore/QCoreApplication>
+    <QtCore/QDir>
+    <QtCore/QFile>
+    <QtCore/QFileInfo>
+    <QtCore/QJsonArray>
+    <QtCore/QJsonDocument>
+    <QtCore/QJsonObject>
+    <QtCore/QObject>
+    <QtCore/QPointer>
+    <QtCore/QString>
+    <QtCore/QStringList>
+    <QtCore/QTimer>
+    <QtCore/QUrl>
+    <QtCore/QVariant>
+    <QtCore/QVariantList>
+    <QtCore/QVariantMap>
 )
 
 set_target_properties(irisoptic_desktop PROPERTIES

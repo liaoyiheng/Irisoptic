@@ -28,12 +28,17 @@ fn sample_candidate(url: &str) -> ConfigCandidate {
             changeable: true,
             enabled: true,
             support_reason: None,
+            jar: None,
+            player_type: None,
+            timeout_sec: None,
+            click: None,
         }],
         parses: Vec::new(),
         lives: Vec::new(),
         spider: None,
         wallpaper: None,
         warnings: Vec::new(),
+        flags: Vec::new(),
     }
 }
 

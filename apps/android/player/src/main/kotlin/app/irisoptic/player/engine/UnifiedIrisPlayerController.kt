@@ -22,12 +22,17 @@ class UnifiedIrisPlayerController(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val exoEngine = ExoPlayerEngine(context, preferSoftwareDecoder = preferSoftwareDecoder)
-    private val mpvEngine = MpvPlayerEngine(context)
+    private val mpvEngine = MpvPlayerEngine(context, preferSoftwareDecoder = preferSoftwareDecoder)
 
     private var activeEngine: PlayerEngineKind = initialEngine
     private var currentSpec: PlaybackMediaSpec? = null
 
-    private val _snapshot = MutableStateFlow(PlayerSnapshot(engine = initialEngine))
+    private val _snapshot = MutableStateFlow(
+        PlayerSnapshot(
+            engine = initialEngine,
+            isHardwareDecodeActive = !preferSoftwareDecoder,
+        ),
+    )
     override val snapshot: StateFlow<PlayerSnapshot> = _snapshot.asStateFlow()
 
     private val _progress = MutableStateFlow(PlayerProgress())
@@ -76,6 +81,7 @@ class UnifiedIrisPlayerController(
 
     fun setSoftwareDecodePreferred(prefer: Boolean) {
         exoEngine.setPreferSoftwareDecoder(prefer)
+        mpvEngine.setPreferSoftwareDecoder(prefer)
     }
 
     override fun load(spec: PlaybackMediaSpec) {

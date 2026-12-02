@@ -3,6 +3,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod source_pack;
+pub use source_pack::*;
+mod tmdb;
+pub use tmdb::*;
+
 /// Uniquely identifies a media item across configurations and sites.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MediaKey {
@@ -39,6 +44,10 @@ pub struct PlayRequest {
     pub start_position_ms: u64,
     pub format_hint: Option<String>,
     pub request_generation: u64,
+    #[serde(default)]
+    pub danmaku_url: Option<String>,
+    #[serde(default)]
+    pub format_hint_override: Option<String>,
 }
 
 /// Normalized playback error category reported by platform players.
@@ -117,6 +126,14 @@ pub struct SiteDescriptor {
     pub changeable: bool,
     pub enabled: bool,
     pub support_reason: Option<String>,
+    #[serde(default)]
+    pub jar: Option<String>,
+    #[serde(default)]
+    pub player_type: Option<i32>,
+    #[serde(default)]
+    pub timeout_sec: Option<u32>,
+    #[serde(default)]
+    pub click: Option<String>,
 }
 
 /// Normalized parser entry (`parses[]`).
@@ -125,6 +142,10 @@ pub struct ParseEntry {
     pub name: String,
     pub raw_type: i32,
     pub url: String,
+    #[serde(default)]
+    pub ext_flags: Vec<String>,
+    #[serde(default)]
+    pub ext_headers: Vec<HeaderEntry>,
 }
 
 /// Normalized live list entry (`lives[]`).
@@ -147,6 +168,8 @@ pub struct ConfigCandidate {
     pub spider: Option<String>,
     pub wallpaper: Option<String>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub flags: Vec<String>,
 }
 
 /// Stored configuration record metadata.
@@ -192,6 +215,10 @@ pub struct MediaCard {
     pub remarks: Option<String>,
     pub year: Option<String>,
     pub is_folder: bool,
+    #[serde(default)]
+    pub backdrop_url: Option<String>,
+    #[serde(default)]
+    pub synopsis: Option<String>,
 }
 
 /// Site home payload.
@@ -239,6 +266,8 @@ pub struct MediaDetail {
     pub director: Option<String>,
     pub description: Option<String>,
     pub lines: Vec<PlayLine>,
+    #[serde(default)]
+    pub backdrop_url: Option<String>,
 }
 
 /// Outcome of resolving a single episode token before playback.
@@ -357,27 +386,24 @@ pub enum PlaybackRecoveryAction {
 #[serde(rename_all = "lowercase")]
 pub enum HomeRecommendMode {
     #[default]
-    Douban,
-    Site,
+    Tmdb,
     Off,
 }
 
 impl HomeRecommendMode {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Douban => "douban",
-            Self::Site => "site",
+            Self::Tmdb => "tmdb",
             Self::Off => "off",
         }
     }
 
     pub fn parse(raw: &str) -> Result<Self, IrisError> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "douban" => Ok(Self::Douban),
-            "site" => Ok(Self::Site),
+            "tmdb" | "douban" | "site" => Ok(Self::Tmdb),
             "off" => Ok(Self::Off),
             other => Err(IrisError::InvalidInput(format!(
-                "invalid home_recommend_mode '{other}', expected one of: douban, site, off"
+                "invalid home_recommend_mode '{other}', expected one of: tmdb, off"
             ))),
         }
     }
@@ -430,11 +456,35 @@ mod tests {
             start_position_ms: 12_500,
             format_hint: Some("hls".to_string()),
             request_generation: 3,
+            danmaku_url: Some("https://dm.example.invalid/1.xml".to_string()),
+            format_hint_override: Some("mp4".to_string()),
         };
 
         let json = serde_json::to_string(&request).expect("serialize play request");
         let decoded: PlayRequest = serde_json::from_str(&json).expect("deserialize play request");
         assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn wave1_added_fields_deserialize_with_defaults_from_legacy_json() {
+        let legacy_card = r#"{
+            "media_key":{"config_id":"c","site_key":"s","item_id":"1"},
+            "title":"Demo","poster_url":null,"remarks":null,"year":null,"is_folder":false
+        }"#;
+        let card: MediaCard = serde_json::from_str(legacy_card).expect("legacy MediaCard");
+        assert_eq!(card.backdrop_url, None);
+        assert_eq!(card.synopsis, None);
+
+        let legacy_site = r#"{
+            "key":"k","name":"n","raw_type":1,"protocol":"CmsJson","api":"https://a.test",
+            "play_url":null,"ext":null,"searchable":true,"quick_search":false,
+            "filterable":true,"changeable":true,"enabled":true,"support_reason":null
+        }"#;
+        let site: SiteDescriptor = serde_json::from_str(legacy_site).expect("legacy SiteDescriptor");
+        assert_eq!(site.jar, None);
+        assert_eq!(site.player_type, None);
+        assert_eq!(site.timeout_sec, None);
+        assert_eq!(site.click, None);
     }
 
     #[test]
@@ -486,5 +536,34 @@ mod tests {
         let action_decoded: PlaybackRecoveryAction =
             serde_json::from_str(&action_json).expect("deserialize recovery action");
         assert_eq!(action_decoded, action);
+    }
+
+    #[test]
+    fn home_recommend_mode_and_tmdb_models_roundtrip() {
+        assert_eq!(HomeRecommendMode::default(), HomeRecommendMode::Tmdb);
+        assert_eq!(HomeRecommendMode::Tmdb.as_str(), "tmdb");
+        assert_eq!(HomeRecommendMode::Off.as_str(), "off");
+        assert_eq!(HomeRecommendMode::parse("tmdb").unwrap(), HomeRecommendMode::Tmdb);
+        assert_eq!(HomeRecommendMode::parse("douban").unwrap(), HomeRecommendMode::Tmdb);
+        assert_eq!(HomeRecommendMode::parse("site").unwrap(), HomeRecommendMode::Tmdb);
+        assert_eq!(HomeRecommendMode::parse("OFF").unwrap(), HomeRecommendMode::Off);
+        assert!(HomeRecommendMode::parse("unknown").is_err());
+
+        let cfg: TmdbConfig = serde_json::from_str(r#"{"api_key":"k1"}"#).unwrap();
+        assert_eq!(cfg.api_key, "k1");
+        assert_eq!(cfg.region, "CN");
+        assert_eq!(cfg.language, "zh-CN");
+
+        let detail = TmdbDetail {
+            media_type: "movie".to_string(),
+            tmdb_id: 550,
+            item_id: "movie:550".to_string(),
+            title: "搏击俱乐部".to_string(),
+            vote_average: 8.4,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&detail).unwrap();
+        let decoded: TmdbDetail = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, detail);
     }
 }
