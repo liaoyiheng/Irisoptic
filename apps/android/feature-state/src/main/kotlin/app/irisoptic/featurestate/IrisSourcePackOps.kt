@@ -130,14 +130,24 @@ internal class IrisSourcePackOps(
         runPanAction(normalizedId) { activeCore ->
             val summary = activeCore.savePanCredsJson(normalizedId, credsJson)
             val accounts = runCatching { activeCore.listPanAccountSummaries() }.getOrNull()
-            return@runPanAction { current ->
+            host.updateState { current ->
                 val updatedAccounts = accounts ?: upsertAccountSummary(current.panAccounts, summary)
                 val hint = summary.maskedHint.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
                 current.copy(
-                    panBusyIds = current.panBusyIds - normalizedId,
                     panAccounts = updatedAccounts,
                     panVerifyResults = current.panVerifyResults - normalizedId,
-                    panMessage = "已保存 ${summary.panId} 凭证$hint",
+                    panMessage = "已保存 ${summary.panId} 凭证$hint，正在登录校验…",
+                )
+            }
+            val result = activeCore.verifyPanCreds(normalizedId)
+            val refreshedAccounts = runCatching { activeCore.listPanAccountSummaries() }.getOrNull()
+            val message = formatVerifyMessage(normalizedId, result)
+            return@runPanAction { current ->
+                current.copy(
+                    panBusyIds = current.panBusyIds - normalizedId,
+                    panAccounts = refreshedAccounts ?: current.panAccounts,
+                    panVerifyResults = current.panVerifyResults + (normalizedId to result),
+                    panMessage = message,
                 )
             }
         }
@@ -165,21 +175,26 @@ internal class IrisSourcePackOps(
         if (normalizedId.isEmpty()) return
         runPanAction(normalizedId) { activeCore ->
             val result = activeCore.verifyPanCreds(normalizedId)
-            val message = if (result.valid) {
-                val label = result.nickname?.takeIf { it.isNotBlank() } ?: normalizedId
-                "校验通过：$label"
-            } else {
-                result.message?.takeIf { it.isNotBlank() } ?: "校验失败（${result.errorCode ?: "INVALID"}）"
-            }
+            val refreshedAccounts = runCatching { activeCore.listPanAccountSummaries() }.getOrNull()
+            val message = formatVerifyMessage(normalizedId, result)
             return@runPanAction { current ->
                 current.copy(
                     panBusyIds = current.panBusyIds - normalizedId,
+                    panAccounts = refreshedAccounts ?: current.panAccounts,
                     panVerifyResults = current.panVerifyResults + (normalizedId to result),
                     panMessage = message,
                 )
             }
         }
     }
+
+    private fun formatVerifyMessage(normalizedId: String, result: uniffi.iris_ffi.FfiPanVerifyResult): String =
+        if (result.valid) {
+            val label = result.nickname?.takeIf { it.isNotBlank() } ?: normalizedId
+            "校验通过：$label"
+        } else {
+            result.message?.takeIf { it.isNotBlank() } ?: "校验失败（${result.errorCode ?: "INVALID"}）"
+        }
 
     fun cleanupPanTemp(panId: String) {
         val normalizedId = panId.trim()

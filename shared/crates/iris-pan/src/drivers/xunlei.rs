@@ -1,25 +1,21 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use iris_model::{HeaderEntry, PanCapability, PanVerifyResult};
+use iris_model::{PanCapability, PanVerifyResult};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
+use crate::cache;
 use crate::cleanup::{TempDirOps, TempEntry, prepare_temp_and_save};
 use crate::detect::is_video_filename;
 use crate::driver::{
     PanContext, PanDriver, PanEpisodeToken, PanError, PanPlayResolved, PanResolvedStream,
     PanShareFile, PanShareListOutcome, PanShareRef, PanVerifyOutcome, TEMP_DIR_NAME, cred_str,
-    http_json_request,
+};
+use crate::drivers::xunlei_auth::{
+    DOWNLOAD_UA, DRIVE_BASE, PAN_ID, XunleiAuth, hdr, val_str,
 };
 use crate::drivers::{capability, field};
 
-const PAN_ID: &str = "xunlei";
-const DRIVE_BASE: &str = "https://api-pan.xunlei.com/drive/v1";
-const AUTH_URL: &str = "https://xluser-ssl.xunlei.com/v1/auth/token";
-const CLIENT_ID: &str = "Xqp0kJBXWhwaTPx6";
-const REFERER: &str = "https://pan.xunlei.com/";
-const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const STREAM_TTL_SECS: u64 = 1800;
 
 /// Native driver for Xunlei Cloud Drive (`pan.xunlei.com`).
@@ -35,8 +31,10 @@ impl PanDriver for XunleiDriver {
             self.id(),
             self.display_name(),
             vec![
-                field("refresh_token", "Refresh Token", "password", false, "填写迅雷云盘 refresh_token 或在下方填 Cookie"),
-                field("cookie", "Cookie", "password", false, ""),
+                field("username", "账号 / 手机号", "text", false, "推荐填写迅雷账号或手机号与密码自动登录"),
+                field("password", "密码", "password", false, ""),
+                field("refresh_token", "Refresh Token", "password", false, "可选，触发风控验证时改用 refresh_token"),
+                field("cookie", "Cookie", "password", false, "可选备用凭证"),
             ],
         )
     }
@@ -77,8 +75,9 @@ impl PanDriver for XunleiDriver {
         let resolved = resolve_token_target(&auth, token).await?;
         let file_fid = resolved.fid.clone().ok_or_else(|| share_err("缺少迅雷文件 id"))?;
         let file_name = resolved.name.clone().unwrap_or_else(|| "video.mp4".to_string());
+        let cred_key = cred_str(ctx.creds, &["refresh_token", "access_token", "token", "username", "cookie"]).unwrap_or("");
         let ops = XunleiTempOps {
-            auth: &auth, share_id: &resolved.share_id, pwd: resolved.pwd.as_deref().unwrap_or(""),
+            auth: &auth, cred_key, share_id: &resolved.share_id, pwd: resolved.pwd.as_deref().unwrap_or(""),
             file_fid: &file_fid, file_name: &file_name,
         };
         let saved_fid = prepare_temp_and_save(&ops, &file_name, resolved.size).await?;
@@ -87,118 +86,9 @@ impl PanDriver for XunleiDriver {
     }
 }
 
-struct AuthInner {
-    access_token: Option<String>,
-    refresh_token: Option<String>,
-    cookie: Option<String>,
-    nickname: Option<String>,
-    refreshed: bool,
-}
-
-struct XunleiAuth<'a> {
-    ctx: &'a PanContext<'a>,
-    inner: Mutex<AuthInner>,
-}
-
-impl<'a> XunleiAuth<'a> {
-    async fn init(ctx: &'a PanContext<'a>) -> Result<Self, PanError> {
-        let refresh_token = cred_str(ctx.creds, &["refresh_token"]).map(str::to_string);
-        let access_token = cred_str(ctx.creds, &["access_token", "token"]).map(str::to_string);
-        let cookie = cred_str(ctx.creds, &["cookie"]).map(str::to_string);
-        if refresh_token.is_none() && access_token.is_none() && cookie.is_none() {
-            return Err(PanError::AuthRequired {
-                pan: PAN_ID.into(), message: "请先配置迅雷云盘 refresh_token 或 Cookie".into(),
-            });
-        }
-        let need_refresh = access_token.is_none() && cookie.is_none() && refresh_token.is_some();
-        let auth = Self {
-            ctx,
-            inner: Mutex::new(AuthInner { access_token, refresh_token, cookie, nickname: None, refreshed: false }),
-        };
-        if need_refresh {
-            auth.refresh_token_once().await?;
-        }
-        Ok(auth)
-    }
-
-    async fn headers(&self, json_body: bool) -> Vec<HeaderEntry> {
-        let g = self.inner.lock().await;
-        let mut h = vec![hdr("User-Agent", CHROME_UA), hdr("Referer", REFERER), hdr("Accept", "application/json")];
-        if let Some(tok) = g.access_token.as_deref() {
-            h.push(hdr("Authorization", &format!("Bearer {tok}")));
-        }
-        if let Some(ck) = g.cookie.as_deref() {
-            h.push(hdr("Cookie", ck));
-        }
-        if json_body {
-            h.push(hdr("Content-Type", "application/json"));
-        }
-        h
-    }
-
-    async fn request(&self, method: &str, url: &str, body: Option<Vec<u8>>, context: &str) -> Result<Value, PanError> {
-        let has_body = body.is_some();
-        let (status, _, json) = http_json_request(self.ctx, method, url, self.headers(has_body).await, body.clone(), PAN_ID).await?;
-        match check_xunlei_resp(status, &json, context) {
-            Ok(()) => Ok(json),
-            Err(err @ PanError::AuthExpired { .. }) => {
-                let can_refresh = {
-                    let g = self.inner.lock().await;
-                    !g.refreshed && g.refresh_token.is_some()
-                };
-                if !can_refresh { return Err(err); }
-                self.refresh_token_once().await?;
-                let (s2, _, j2) = http_json_request(self.ctx, method, url, self.headers(has_body).await, body, PAN_ID).await?;
-                check_xunlei_resp(s2, &j2, context)?;
-                Ok(j2)
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    async fn refresh_token_once(&self) -> Result<(), PanError> {
-        let rt = self.inner.lock().await.refresh_token.clone().ok_or_else(|| PanError::AuthExpired {
-            pan: PAN_ID.into(), message: "迅雷云盘登录已过期".into(),
-        })?;
-        let payload = serde_json::to_vec(&json!({
-            "grant_type": "refresh_token", "refresh_token": rt, "client_id": CLIENT_ID,
-        })).unwrap_or_default();
-        let headers = vec![hdr("User-Agent", CHROME_UA), hdr("Content-Type", "application/json")];
-        let (status, _, resp) = http_json_request(self.ctx, "POST", AUTH_URL, headers, Some(payload), PAN_ID).await?;
-        if matches!(status, 400 | 401 | 403) {
-            return Err(PanError::AuthExpired { pan: PAN_ID.into(), message: format!("迅雷刷新令牌失败 (HTTP {status})") });
-        }
-        check_xunlei_resp(status, &resp, "迅雷刷新令牌失败")?;
-
-        let new_at = val_str(resp.get("access_token")).ok_or_else(|| PanError::AuthExpired {
-            pan: PAN_ID.into(), message: "迅雷刷新令牌未返回 access_token".into(),
-        })?.to_string();
-        let new_rt = val_str(resp.get("refresh_token")).map(str::to_string);
-        let nick = val_str(resp.get("user_name")).or_else(|| val_str(resp.get("nickname")))
-            .or_else(|| val_str(resp.get("name"))).map(str::to_string);
-
-        let mut g = self.inner.lock().await;
-        g.access_token = Some(new_at);
-        if let Some(rt_next) = new_rt { g.refresh_token = Some(rt_next); }
-        if nick.is_some() { g.nickname = nick; }
-        g.refreshed = true;
-        Ok(())
-    }
-
-    async fn nickname(&self) -> Option<String> { self.inner.lock().await.nickname.clone() }
-
-    async fn updated_creds(&self) -> Option<BTreeMap<String, String>> {
-        let g = self.inner.lock().await;
-        if !g.refreshed { return None; }
-        let mut next = self.ctx.creds.clone();
-        if let Some(at) = &g.access_token { next.insert("access_token".into(), at.clone()); }
-        if let Some(rt) = &g.refresh_token { next.insert("refresh_token".into(), rt.clone()); }
-        Some(next)
-    }
-}
-
 struct XunleiTempOps<'a> {
     auth: &'a XunleiAuth<'a>,
+    cred_key: &'a str,
     share_id: &'a str,
     pwd: &'a str,
     file_fid: &'a str,
@@ -208,22 +98,36 @@ struct XunleiTempOps<'a> {
 #[async_trait::async_trait]
 impl TempDirOps for XunleiTempOps<'_> {
     async fn ensure_temp_dir(&self) -> Result<String, PanError> {
+        if let Some(cached) = cache::get_temp_dir(PAN_ID, self.cred_key) {
+            return Ok(cached);
+        }
         let url = format!("{DRIVE_BASE}/files?parent_id=&limit=100&filters=%7B%22trashed%22%3A%7B%22eq%22%3Afalse%7D%7D");
         let json = self.auth.request("GET", &url, None, "列出根目录失败").await?;
-        if let Some(files) = json.get("files").and_then(Value::as_array) {
-            for f in files {
-                if val_str(f.get("kind")) == Some("drive#folder")
-                    && val_str(f.get("name")) == Some(TEMP_DIR_NAME)
-                    && let Some(id) = val_str(f.get("id"))
-                {
-                    return Ok(id.to_string());
-                }
-            }
-        }
-        let body = serde_json::to_vec(&json!({ "kind": "drive#folder", "name": TEMP_DIR_NAME, "parent_id": "" })).unwrap_or_default();
-        let created = self.auth.request("POST", &format!("{DRIVE_BASE}/files"), Some(body), "创建临时目录失败").await?;
-        val_str(created.pointer("/file/id")).or_else(|| val_str(created.get("id"))).map(str::to_string)
-            .ok_or_else(|| share_err("创建迅雷临时目录未返回 id"))
+        let fid = if let Some(found) = json
+            .get("files")
+            .and_then(Value::as_array)
+            .and_then(|files| {
+                files.iter().find_map(|f| {
+                    (val_str(f.get("kind")) == Some("drive#folder")
+                        && val_str(f.get("name")) == Some(TEMP_DIR_NAME))
+                    .then(|| val_str(f.get("id")).map(str::to_string))
+                    .flatten()
+                })
+            })
+        {
+            found
+        } else {
+            let body = serde_json::to_vec(&json!({ "kind": "drive#folder", "name": TEMP_DIR_NAME, "parent_id": "" })).unwrap_or_default();
+            let created = self.auth.request("POST", &format!("{DRIVE_BASE}/files"), Some(body), "创建临时目录失败").await?;
+            val_str(created.pointer("/file/id")).or_else(|| val_str(created.get("id"))).map(str::to_string)
+                .ok_or_else(|| share_err("创建迅雷临时目录未返回 id"))?
+        };
+        cache::put_temp_dir(PAN_ID, self.cred_key, fid.clone());
+        Ok(fid)
+    }
+
+    fn invalidate_temp_dir(&self) {
+        cache::invalidate_temp_dir(PAN_ID, self.cred_key);
     }
 
     async fn list_temp_dir(&self, dir_fid: &str) -> Result<Vec<TempEntry>, PanError> {
@@ -266,7 +170,7 @@ impl TempDirOps for XunleiTempOps<'_> {
 
 async fn poll_restore_task(auth: &XunleiAuth<'_>, task_id: &str) -> Result<Option<String>, PanError> {
     let url = format!("{DRIVE_BASE}/tasks/{}", encode_param(task_id));
-    for idx in 0..10 {
+    for idx in 0..15 {
         if auth.ctx.cancel.is_cancelled() { return Err(PanError::Cancelled); }
         let task = auth.request("GET", &url, None, "查询转存任务失败").await?;
         let fid = val_str(task.pointer("/result/files/0/id"))
@@ -276,7 +180,7 @@ async fn poll_restore_task(auth: &XunleiAuth<'_>, task_id: &str) -> Result<Optio
         let phase = val_str(task.get("phase")).unwrap_or("");
         if phase == "PHASE_TYPE_ERROR" { return Err(share_err("迅雷转存任务失败")); }
         if phase == "PHASE_TYPE_COMPLETE" { return Ok(None); }
-        if idx < 9 { tokio::time::sleep(Duration::from_millis(200)).await; }
+        if idx < 14 { tokio::time::sleep(Duration::from_millis(120)).await; }
     }
     Ok(None)
 }
@@ -320,14 +224,17 @@ async fn resolve_token_target(auth: &XunleiAuth<'_>, token: &PanEpisodeToken) ->
 }
 
 async fn build_streams(auth: &XunleiAuth<'_>, saved_fid: &str) -> Result<Vec<PanResolvedStream>, PanError> {
-    let url = format!("{DRIVE_BASE}/files/{}", encode_param(saved_fid));
+    let url = format!("{DRIVE_BASE}/files/{}?_magic=2021&thumbnail_size=SIZE_LARGE&with=url", encode_param(saved_fid));
     let file = auth.request("GET", &url, None, "获取播放直链失败").await?;
-    let headers = auth.headers(false).await;
+    let mut dl_headers = auth.headers(false).await;
+    dl_headers.retain(|h| !h.name.eq_ignore_ascii_case("user-agent"));
+    dl_headers.push(hdr("User-Agent", DOWNLOAD_UA));
+    let media_headers = auth.headers(false).await;
     let mut streams = Vec::new();
     if let Some(raw_url) = val_str(file.get("web_content_link")) {
         streams.push(PanResolvedStream {
             quality: "original".into(), label: "原画".into(), url: raw_url.into(),
-            headers: headers.clone(), format: None, adaptive: false, needs_proxy: true, ttl_seconds: STREAM_TTL_SECS,
+            headers: dl_headers, format: None, adaptive: false, needs_proxy: true, ttl_seconds: STREAM_TTL_SECS,
         });
     }
     if let Some(medias) = file.get("medias").and_then(Value::as_array) {
@@ -337,7 +244,7 @@ async fn build_streams(auth: &XunleiAuth<'_>, saved_fid: &str) -> Result<Vec<Pan
             let (quality, label) = map_media_quality(media);
             let is_hls = murl.contains(".m3u8");
             streams.push(PanResolvedStream {
-                quality, label, url: murl.into(), headers: headers.clone(),
+                quality, label, url: murl.into(), headers: media_headers.clone(),
                 format: if is_hls { Some("hls".into()) } else { None },
                 adaptive: is_hls, needs_proxy: true, ttl_seconds: STREAM_TTL_SECS,
             });
@@ -357,35 +264,7 @@ fn map_media_quality(media: &Value) -> (String, String) {
     else { ("360p".into(), "360P".into()) }
 }
 
-fn check_xunlei_resp(status: u16, json: &Value, context: &str) -> Result<(), PanError> {
-    if status == 401 || status == 403 {
-        return Err(PanError::AuthExpired { pan: PAN_ID.into(), message: format!("迅雷云盘登录已失效 (HTTP {status})") });
-    }
-    let err_code = json.get("error_code")
-        .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string())))
-        .unwrap_or_default();
-    let err_text = val_str(json.get("error")).or_else(|| val_str(json.get("error_description")))
-        .or_else(|| val_str(json.get("message"))).unwrap_or("");
-    let code_lc = err_code.to_ascii_lowercase();
-    let msg_lc = err_text.to_ascii_lowercase();
-
-    if matches!(code_lc.as_str(), "16" | "4122" | "unauthenticated") || msg_lc == "unauthenticated" {
-        return Err(PanError::AuthExpired { pan: PAN_ID.into(), message: "迅雷云盘登录已过期，请重新登录".into() });
-    }
-    if code_lc == "10" || msg_lc.contains("quota") || msg_lc.contains("space") || msg_lc.contains("storage")
-        || err_text.contains("空间") || err_text.contains("容量")
-    {
-        return Err(PanError::QuotaFull { pan: PAN_ID.into(), message: "迅雷云盘存储空间不足".into() });
-    }
-    if !(200..300).contains(&status) || (!err_code.is_empty() && err_code != "0") || !err_text.is_empty() {
-        return Err(share_err(&format!("{context} (HTTP {status})")));
-    }
-    Ok(())
-}
-
-fn hdr(name: &str, value: &str) -> HeaderEntry { HeaderEntry { name: name.into(), value: value.into() } }
 fn encode_param(val: &str) -> String { url::form_urlencoded::byte_serialize(val.as_bytes()).collect() }
-fn val_str(val: Option<&Value>) -> Option<&str> { val.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) }
 fn val_u64(val: &Value) -> Option<u64> { val.as_u64().or_else(|| val.as_str().and_then(|s| s.trim().parse().ok())) }
 fn share_err(message: &str) -> PanError { PanError::ShareInvalid { pan: PAN_ID.into(), message: message.into() } }
 
@@ -393,7 +272,7 @@ fn share_err(message: &str) -> PanError { PanError::ShareInvalid { pan: PAN_ID.i
 mod tests {
     use super::*;
     use std::collections::VecDeque;
-    use iris_model::IrisError;
+    use iris_model::{HeaderEntry, IrisError};
     use iris_net::{BoxFuture, HttpFetcher, HttpRequest, HttpResponse};
     use tokio_util::sync::CancellationToken;
 
@@ -432,6 +311,28 @@ mod tests {
         let at_creds = BTreeMap::from([("access_token".into(), "bad".into())]);
         let expired = MockHttp::new(vec![("drive/v1/about", 200, r#"{"error_code":4122,"error":"unauthenticated"}"#)]);
         assert!(matches!(XunleiDriver.verify(&ctx(&expired, &at_creds)).await, Err(PanError::AuthExpired { .. })));
+    }
+
+    #[tokio::test]
+    async fn verify_password_login_and_captcha_retry() {
+        let creds = BTreeMap::from([
+            ("username".into(), "13800138000".into()),
+            ("password".into(), "secret".into()),
+        ]);
+        let http = MockHttp::new(vec![
+            ("xluser.core.login/v3/login", 200, r#"{"sessionID":"sid_1","nickName":"雷友","userID":"u99"}"#),
+            ("shield/captcha/init", 200, r#"{"captcha_token":"cap_1"}"#),
+            ("auth/signin/token", 200, r#"{"access_token":"at_pw","refresh_token":"rt_pw","sub":"u99"}"#),
+            ("drive/v1/about", 200, r#"{"error_code":9,"error":"captcha_invalid"}"#),
+            ("shield/captcha/init", 200, r#"{"captcha_token":"cap_2"}"#),
+            ("drive/v1/about", 200, r#"{"quota":{"usage":"50","limit":"1000"}}"#),
+        ]);
+        let out = XunleiDriver.verify(&ctx(&http, &creds)).await.unwrap();
+        assert_eq!(out.result.nickname.as_deref(), Some("雷友"));
+        assert_eq!(out.result.used_bytes, Some(50));
+        let updated = out.updated_creds.unwrap();
+        assert_eq!(updated.get("access_token").map(String::as_str), Some("at_pw"));
+        assert_eq!(updated.get("refresh_token").map(String::as_str), Some("rt_pw"));
     }
 
     #[tokio::test]

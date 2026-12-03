@@ -1,4 +1,5 @@
 #include "MpvVideoItem.h"
+#include "MpvHeaderUtils.h"
 #include "MpvRenderer.h"
 #include "MpvStreamFilter.h"
 #include "MpvTrackHelper.h"
@@ -7,106 +8,17 @@
 #include <QMetaObject>
 #include <QPair>
 #include <QPointer>
-#include <QQuickWindow>
-#include <QSGRendererInterface>
 #include <QSet>
 #include <QVariantMap>
 
 #include <algorithm>
 #include <clocale>
 #include <cmath>
-#include <vector>
-
-namespace {
-
-struct InlineTokenDef {
-    const char *marker;
-    const char *canonicalName;
-};
-
-constexpr InlineTokenDef kInlineHeaderTokens[] = {
-    {"@referer=", "Referer"},
-    {"@user-agent=", "User-Agent"},
-    {"@cookie=", "Cookie"},
-    {"@origin=", "Origin"},
-    {"@authorization=", "Authorization"},
-};
-
-struct InlineTokenHit {
-    qsizetype pos = 0;
-    qsizetype valueStart = 0;
-    QString canonicalName;
-};
-
-QString stripInlineHeaders(const QString &rawUrl, QList<QPair<QString, QString>> &extractedHeaders)
-{
-    QList<InlineTokenHit> hits;
-    for (const auto &def : kInlineHeaderTokens) {
-        const QString marker = QString::fromLatin1(def.marker);
-        qsizetype searchFrom = 0;
-        while (searchFrom < rawUrl.size()) {
-            const qsizetype idx = rawUrl.indexOf(marker, searchFrom, Qt::CaseInsensitive);
-            if (idx < 0) {
-                break;
-            }
-            hits.append(InlineTokenHit{idx, idx + marker.size(), QString::fromLatin1(def.canonicalName)});
-            searchFrom = idx + marker.size();
-        }
-    }
-    if (hits.isEmpty()) {
-        return rawUrl;
-    }
-    std::sort(hits.begin(), hits.end(), [](const InlineTokenHit &a, const InlineTokenHit &b) {
-        return a.pos < b.pos;
-    });
-
-    const QString cleanUrl = rawUrl.left(hits.first().pos).trimmed();
-    for (qsizetype i = 0; i < hits.size(); ++i) {
-        const qsizetype endPos = (i + 1 < hits.size()) ? hits[i + 1].pos : rawUrl.size();
-        const QString val = rawUrl.mid(hits[i].valueStart, endPos - hits[i].valueStart).trimmed();
-        if (!val.isEmpty()) {
-            extractedHeaders.append(qMakePair(hits[i].canonicalName, val));
-        }
-    }
-    return cleanUrl;
-}
-
-QString sanitizeHeaderToken(const QString &raw)
-{
-    QString out = raw.trimmed();
-    out.remove(QLatin1Char('\r'));
-    out.remove(QLatin1Char('\n'));
-    return out;
-}
-
-void setHttpHeaderFieldsArray(mpv_handle *mpv, const QList<QByteArray> &fields)
-{
-    std::vector<mpv_node> nodes;
-    nodes.reserve(static_cast<size_t>(fields.size()));
-    for (const QByteArray &field : fields) {
-        mpv_node item{};
-        item.format = MPV_FORMAT_STRING;
-        item.u.string = const_cast<char *>(field.constData());
-        nodes.push_back(item);
-    }
-
-    mpv_node_list list{};
-    list.num = static_cast<int>(nodes.size());
-    list.values = nodes.empty() ? nullptr : nodes.data();
-    list.keys = nullptr;
-
-    mpv_node arrayNode{};
-    arrayNode.format = MPV_FORMAT_NODE_ARRAY;
-    arrayNode.u.list = &list;
-
-    mpv_set_property(mpv, "http-header-fields", MPV_FORMAT_NODE, &arrayNode);
-}
-
-} // namespace
 
 MpvVideoItem::MpvVideoItem(QQuickItem *parent)
     : QQuickRhiItem(parent)
     , m_alive(std::make_shared<std::atomic<bool>>(true))
+    , m_thumbCaptureInFlight(std::make_shared<std::atomic<bool>>(false))
     , m_updateGate(std::make_shared<MpvUpdateGate>())
 {
     m_updateGate->item = this;
@@ -134,7 +46,10 @@ MpvVideoItem::MpvVideoItem(QQuickItem *parent)
     mpv_set_option_string(raw, "demuxer-readahead-secs", "30");
     mpv_set_option_string(raw, "load-unsafe-playlists", "no");
     mpv_set_option_string(raw, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
-    mpv_set_option_string(raw, "demuxer-lavf-o", "protocol_whitelist=[file,http,https,tcp,tls,crypto,data,pipe,mpv,httpproxy]");
+    mpv_set_option_string(
+        raw,
+        "demuxer-lavf-o",
+        "protocol_whitelist=[file,http,https,tcp,tls,crypto,data,pipe,mpv,httpproxy]");
 
     if (mpv_initialize(raw) < 0) {
         mpv_destroy(raw);
@@ -230,7 +145,7 @@ void MpvVideoItem::loadMediaWithHeaders(const QString &url, const QVariantList &
     }
 
     QList<QPair<QString, QString>> inlineHeaders;
-    const QString strippedUrl = stripInlineHeaders(url.trimmed(), inlineHeaders);
+    const QString strippedUrl = MpvHeaderUtils::stripInlineHeaders(url.trimmed(), inlineHeaders);
     bool isHttp = false;
     const QString target = MpvTrackHelper::normalizeMediaPath(strippedUrl, &isHttp);
     if (target.isEmpty()) {
@@ -243,8 +158,8 @@ void MpvVideoItem::loadMediaWithHeaders(const QString &url, const QVariantList &
     QList<QByteArray> headerFields;
     QList<QPair<QString, QString>> extraHeaderPairs;
     auto appendHeader = [&](const QString &rawName, const QString &rawValue) {
-        const QString name = sanitizeHeaderToken(rawName);
-        const QString value = sanitizeHeaderToken(rawValue);
+        const QString name = MpvHeaderUtils::sanitizeHeaderToken(rawName);
+        const QString value = MpvHeaderUtils::sanitizeHeaderToken(rawValue);
         if (name.isEmpty() || value.isEmpty()) {
             return;
         }
@@ -285,9 +200,9 @@ void MpvVideoItem::loadMediaWithHeaders(const QString &url, const QVariantList &
             ? QStringLiteral("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             : userAgent).toUtf8();
         mpv_set_property_string(m_mpv.get(), "user-agent", uaBytes.constData());
-        setHttpHeaderFieldsArray(m_mpv.get(), headerFields);
+        MpvHeaderUtils::setHttpHeaderFieldsArray(m_mpv.get(), headerFields);
     } else {
-        setHttpHeaderFieldsArray(m_mpv.get(), {});
+        MpvHeaderUtils::setHttpHeaderFieldsArray(m_mpv.get(), {});
     }
 
     if (isLocalProxy) {
@@ -352,232 +267,6 @@ void MpvVideoItem::dispatchMpvLoadFile(const QString &effectiveTarget)
     int unpause = 0;
     mpv_set_property_async(m_mpv.get(), 0, "pause", MPV_FORMAT_FLAG, &unpause);
     setStateText(QStringLiteral("Loading..."));
-}
-
-void MpvVideoItem::togglePause()
-{
-    if (!m_mpv) {
-        return;
-    }
-    const char *cmd[] = {"cycle", "pause", nullptr};
-    mpv_command_async(m_mpv.get(), 0, cmd);
-}
-
-void MpvVideoItem::setPaused(bool paused)
-{
-    if (!m_mpv) {
-        return;
-    }
-    int flag = paused ? 1 : 0;
-    mpv_set_property_async(m_mpv.get(), 0, "pause", MPV_FORMAT_FLAG, &flag);
-}
-
-void MpvVideoItem::stop()
-{
-    if (m_streamFilter) {
-        m_streamFilter->cancelPending();
-    }
-    if (!m_mpv) {
-        return;
-    }
-    const char *cmd[] = {"stop", nullptr};
-    mpv_command_async(m_mpv.get(), 0, cmd);
-    m_fileLoaded = false;
-    m_seeking = false;
-    m_pausedForCache = false;
-    setPlaying(false);
-    m_lastEmittedPosition = -1.0;
-    m_positionEmitTimer.invalidate();
-    setPosition(0.0, true);
-    setDuration(0.0);
-    setBufferingPercent(100);
-    setStateText(QStringLiteral("Stopped"));
-}
-
-void MpvVideoItem::seekTo(double seconds)
-{
-    if (!m_mpv) {
-        return;
-    }
-    const double clamped = std::max(0.0, seconds);
-    const QByteArray posStr = QByteArray::number(clamped, 'f', 3);
-    const char *cmd[] = {"seek", posStr.constData(), "absolute+keyframes", nullptr};
-    mpv_command_async(m_mpv.get(), 0, cmd);
-    m_seeking = true;
-    syncPlaybackStateText();
-}
-
-void MpvVideoItem::seekRelative(double deltaSeconds)
-{
-    if (!m_mpv) {
-        return;
-    }
-    const QByteArray deltaStr = QByteArray::number(deltaSeconds, 'f', 3);
-    const char *cmd[] = {"seek", deltaStr.constData(), "relative+keyframes", nullptr};
-    mpv_command_async(m_mpv.get(), 0, cmd);
-    m_seeking = true;
-    syncPlaybackStateText();
-}
-
-void MpvVideoItem::setSpeed(double value)
-{
-    const double clamped = std::clamp(value, 0.5, 3.0);
-    if (!qFuzzyCompare(m_speed + 1.0, clamped + 1.0)) {
-        m_speed = clamped;
-        emit speedChanged();
-    }
-    if (m_mpv) {
-        double v = clamped;
-        mpv_set_property_async(m_mpv.get(), 0, "speed", MPV_FORMAT_DOUBLE, &v);
-    }
-}
-
-void MpvVideoItem::setVolume(double value)
-{
-    const double clamped = std::clamp(value, 0.0, 100.0);
-    if (!qFuzzyCompare(m_volume + 1.0, clamped + 1.0)) {
-        m_volume = clamped;
-        emit volumeChanged();
-    }
-    if (m_mpv) {
-        double v = clamped;
-        mpv_set_property_async(m_mpv.get(), 0, "volume", MPV_FORMAT_DOUBLE, &v);
-    }
-}
-
-void MpvVideoItem::setMuted(bool value)
-{
-    if (m_muted != value) {
-        m_muted = value;
-        emit mutedChanged();
-    }
-    if (m_mpv) {
-        int flag = value ? 1 : 0;
-        mpv_set_property_async(m_mpv.get(), 0, "mute", MPV_FORMAT_FLAG, &flag);
-    }
-}
-
-void MpvVideoItem::setAspectMode(const QString &mode)
-{
-    const QString normalized = MpvTrackHelper::applyAspectMode(m_mpv.get(), mode);
-    if (m_aspectMode != normalized) {
-        m_aspectMode = normalized;
-        emit aspectModeChanged();
-    }
-}
-
-void MpvVideoItem::selectAudioTrack(int id)
-{
-    if (!m_mpv) {
-        return;
-    }
-    const QByteArray val = id <= 0 ? QByteArrayLiteral("no") : QByteArray::number(id);
-    mpv_set_property_string(m_mpv.get(), "aid", val.constData());
-}
-
-void MpvVideoItem::selectSubtitleTrack(int id)
-{
-    if (!m_mpv) {
-        return;
-    }
-    const QByteArray val = id <= 0 ? QByteArrayLiteral("no") : QByteArray::number(id);
-    mpv_set_property_string(m_mpv.get(), "sid", val.constData());
-}
-
-void MpvVideoItem::loadExternalSubtitle(const QString &path)
-{
-    if (!m_mpv) {
-        return;
-    }
-    const QString local = MpvTrackHelper::normalizeMediaPath(path);
-    if (local.isEmpty()) {
-        return;
-    }
-    const QByteArray pathBytes = local.toUtf8();
-    const char *cmd[] = {"sub-add", pathBytes.constData(), "select", nullptr};
-    mpv_command_async(m_mpv.get(), 0, cmd);
-}
-
-void MpvVideoItem::setSubtitleDelay(double seconds)
-{
-    if (!qFuzzyCompare(m_subtitleDelay + 1.0, seconds + 1.0)) {
-        m_subtitleDelay = seconds;
-        emit subtitleDelayChanged();
-    }
-    if (m_mpv) {
-        double v = seconds;
-        mpv_set_property_async(m_mpv.get(), 0, "sub-delay", MPV_FORMAT_DOUBLE, &v);
-    }
-}
-
-void MpvVideoItem::setBrightness(int value)
-{
-    const int clamped = std::clamp(value, -100, 100);
-    if (m_brightness != clamped) {
-        m_brightness = clamped;
-        emit videoFiltersChanged();
-    }
-    if (m_mpv) {
-        int64_t v = clamped;
-        mpv_set_property_async(m_mpv.get(), 0, "brightness", MPV_FORMAT_INT64, &v);
-    }
-}
-
-void MpvVideoItem::setContrast(int value)
-{
-    const int clamped = std::clamp(value, -100, 100);
-    if (m_contrast != clamped) {
-        m_contrast = clamped;
-        emit videoFiltersChanged();
-    }
-    if (m_mpv) {
-        int64_t v = clamped;
-        mpv_set_property_async(m_mpv.get(), 0, "contrast", MPV_FORMAT_INT64, &v);
-    }
-}
-
-void MpvVideoItem::setSaturation(int value)
-{
-    const int clamped = std::clamp(value, -100, 100);
-    if (m_saturation != clamped) {
-        m_saturation = clamped;
-        emit videoFiltersChanged();
-    }
-    if (m_mpv) {
-        int64_t v = clamped;
-        mpv_set_property_async(m_mpv.get(), 0, "saturation", MPV_FORMAT_INT64, &v);
-    }
-}
-
-void MpvVideoItem::resetVideoFilters()
-{
-    setBrightness(0);
-    setContrast(0);
-    setSaturation(0);
-}
-
-bool MpvVideoItem::applyMpvOption(const QString &key, const QString &value)
-{
-    if (!m_mpv) {
-        return false;
-    }
-    const QString trimmedKey = key.trimmed();
-    const QByteArray keyBytes = trimmedKey.toUtf8();
-    if (keyBytes.isEmpty()) {
-        return false;
-    }
-    QString effectiveValue = value;
-    if (trimmedKey == QLatin1String("hwdec")
-        && value == QLatin1String("d3d11va-copy,auto-copy")
-        && QQuickWindow::graphicsApi() == QSGRendererInterface::Direct3D11) {
-        effectiveValue = QStringLiteral("d3d11va,auto-safe");
-    }
-    const QByteArray valBytes = effectiveValue.toUtf8();
-    const bool ok = mpv_set_property_string(m_mpv.get(), keyBytes.constData(), valBytes.constData()) >= 0;
-    if (ok && trimmedKey == QLatin1String("hwdec")) {
-        setHwdecMode(effectiveValue);
-    }
-    return ok;
 }
 
 void MpvVideoItem::wakeupCallback(void *ctx)
@@ -666,7 +355,8 @@ void MpvVideoItem::handleMpvEvent(mpv_event *event)
             const QString fullMsg = m_lastErrorDetail.isEmpty()
                 ? baseMsg
                 : QStringLiteral("%1 — %2").arg(baseMsg, m_lastErrorDetail);
-            qWarning() << "[MpvVideoItem] MPV_EVENT_END_FILE ERROR reason error code:" << ef->error << "msg:" << baseMsg << "detail:" << m_lastErrorDetail;
+            qWarning() << "[MpvVideoItem] MPV_EVENT_END_FILE ERROR reason error code:"
+                       << ef->error << "msg:" << baseMsg << "detail:" << m_lastErrorDetail;
             setStateText(QStringLiteral("Error: %1").arg(baseMsg));
             emit playbackError(fullMsg);
         } else if (ef && ef->reason == MPV_END_FILE_REASON_EOF) {
@@ -742,27 +432,6 @@ void MpvVideoItem::handlePropertyChange(mpv_event_property *prop)
     }
 }
 
-void MpvVideoItem::updateTracksFromJson(const QByteArray &jsonUtf8)
-{
-    const auto parsed = MpvTrackHelper::parseTrackListJson(jsonUtf8);
-    m_videoTracks = parsed.video;
-    m_audioTracks = parsed.audio;
-    m_subtitleTracks = parsed.subtitle;
-    emit tracksChanged();
-}
-
-void MpvVideoItem::refreshTracks()
-{
-    if (!m_mpv) {
-        return;
-    }
-    char *json = mpv_get_property_string(m_mpv.get(), "track-list");
-    if (json) {
-        updateTracksFromJson(QByteArray(json));
-        mpv_free(json);
-    }
-}
-
 void MpvVideoItem::doUpdate()
 {
     if (m_updateGate) {
@@ -786,7 +455,9 @@ void MpvVideoItem::setRhiRenderStatus(bool active, const QString &backendName)
 
 void MpvVideoItem::setPlaying(bool value)
 {
-    if (m_playing == value) return;
+    if (m_playing == value) {
+        return;
+    }
     m_playing = value;
     emit playingChanged();
 }
@@ -826,21 +497,27 @@ void MpvVideoItem::flushPositionIfPending()
 
 void MpvVideoItem::setHwdecMode(const QString &value)
 {
-    if (m_hwdecMode == value) return;
+    if (m_hwdecMode == value) {
+        return;
+    }
     m_hwdecMode = value;
     emit hwdecModeChanged();
 }
 
 void MpvVideoItem::setDuration(double value)
 {
-    if (qFuzzyCompare(m_duration + 1.0, value + 1.0)) return;
+    if (qFuzzyCompare(m_duration + 1.0, value + 1.0)) {
+        return;
+    }
     m_duration = value;
     emit durationChanged();
 }
 
 void MpvVideoItem::setStateText(const QString &value)
 {
-    if (m_stateText == value) return;
+    if (m_stateText == value) {
+        return;
+    }
     m_stateText = value;
     emit stateTextChanged();
 }
@@ -848,7 +525,9 @@ void MpvVideoItem::setStateText(const QString &value)
 void MpvVideoItem::setBufferingPercent(int value)
 {
     const int clamped = std::clamp(value, 0, 100);
-    if (m_bufferingPercent == clamped) return;
+    if (m_bufferingPercent == clamped) {
+        return;
+    }
     m_bufferingPercent = clamped;
     emit bufferingPercentChanged();
 }

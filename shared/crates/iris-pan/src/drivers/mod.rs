@@ -6,13 +6,17 @@ use crate::driver::PanDriver;
 
 pub mod aliyun;
 pub mod baidu;
+pub(crate) mod crypto_util;
 pub mod p115;
+pub(crate) mod p115_crypto;
 pub mod p123;
 pub mod p139;
 pub mod p189;
+pub(crate) mod p189_tv;
 pub mod quark;
 pub mod uc;
 pub mod xunlei;
+pub(crate) mod xunlei_auth;
 
 /// Instantiates all 9 canonical cloud-drive drivers in `ALL_PAN_IDS` order.
 pub fn all_drivers() -> Vec<Arc<dyn PanDriver>> {

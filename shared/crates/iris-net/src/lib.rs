@@ -4,7 +4,11 @@ mod download;
 mod rich_http;
 mod stream_proxy;
 mod stream_proxy_hls;
+mod stream_proxy_hls_prefetch;
+mod stream_proxy_http;
 mod stream_proxy_range;
+mod stream_proxy_registry;
+mod stream_proxy_scheduler;
 
 use std::future::Future;
 use std::path::Path;

@@ -6,6 +6,7 @@ use iris_model::{HeaderEntry, PanCapability, PanVerifyResult};
 use serde_json::{Value, json};
 use url::form_urlencoded::byte_serialize;
 
+use crate::cache;
 use crate::cleanup::{TempDirOps, TempEntry, prepare_temp_and_save};
 use crate::detect::is_video_filename;
 use crate::driver::{
@@ -23,8 +24,9 @@ const QUARK_PROFILE: CloudProfile = CloudProfile {
     ua: QUARK_UA,
     referer: "https://pan.quark.cn/",
 };
-const TASK_POLL_LIMIT: usize = 12;
-const TASK_POLL_DELAY: Duration = Duration::from_millis(300);
+const TASK_POLL_LIMIT: usize = 20;
+const TASK_POLL_DELAY: Duration = Duration::from_millis(150);
+const SOFT_DELETE_POLL_LIMIT: usize = 4;
 const STREAM_TTL_SECS: u64 = 1800;
 
 /// Native driver for Quark Cloud Drive (`pan.quark.cn`).
@@ -149,14 +151,25 @@ struct CloudTempOps<'a> { session: &'a CloudSession<'a>, target: &'a SaveTarget 
 #[async_trait::async_trait]
 impl TempDirOps for CloudTempOps<'_> {
     async fn ensure_temp_dir(&self) -> Result<String, PanError> {
-        let entries = list_drive_dir(self.session, "0").await?;
-        if let Some(dir) = entries.into_iter().find(|e| e.is_dir && e.name == TEMP_DIR_NAME) {
-            return Ok(dir.fid);
+        let cookie_key = self.session.current_cookie();
+        if let Some(cached) = cache::get_temp_dir(self.session.profile.pan, &cookie_key) {
+            return Ok(cached);
         }
-        let body = json!({ "pdir_fid": "0", "file_name": TEMP_DIR_NAME, "dir_path": "", "dir_init_lock": false });
-        let resp = self.session.request_json("POST", &self.session.url("/file", ""), Some(body)).await?;
-        resp.pointer("/data/fid").or_else(|| resp.get("fid")).and_then(Value::as_str).map(str::to_string)
-            .ok_or_else(|| net_err(self.session.profile.pan, "创建临时目录失败"))
+        let entries = list_drive_dir(self.session, "0").await?;
+        let fid = if let Some(dir) = entries.into_iter().find(|e| e.is_dir && e.name == TEMP_DIR_NAME) {
+            dir.fid
+        } else {
+            let body = json!({ "pdir_fid": "0", "file_name": TEMP_DIR_NAME, "dir_path": "", "dir_init_lock": false });
+            let resp = self.session.request_json("POST", &self.session.url("/file", ""), Some(body)).await?;
+            resp.pointer("/data/fid").or_else(|| resp.get("fid")).and_then(Value::as_str).map(str::to_string)
+                .ok_or_else(|| net_err(self.session.profile.pan, "创建临时目录失败"))?
+        };
+        cache::put_temp_dir(self.session.profile.pan, &cookie_key, fid.clone());
+        Ok(fid)
+    }
+
+    fn invalidate_temp_dir(&self) {
+        cache::invalidate_temp_dir(self.session.profile.pan, &self.session.current_cookie());
     }
 
     async fn list_temp_dir(&self, dir_fid: &str) -> Result<Vec<TempEntry>, PanError> {
@@ -170,7 +183,8 @@ impl TempDirOps for CloudTempOps<'_> {
         let body = json!({ "action_type": 2, "filelist": fids, "exclude_fids": [] });
         let resp = self.session.request_json("POST", &self.session.url("/file/delete", ""), Some(body)).await?;
         if let Some(task_id) = extract_task_id(&resp) {
-            let _ = poll_task(self.session, &task_id, 15).await?;
+            let polls = if permanent { 12 } else { SOFT_DELETE_POLL_LIMIT };
+            let _ = poll_task(self.session, &task_id, polls).await?;
         }
         if permanent {
             let _ = purge_recycle_entries(self.session, Some(fids)).await;
@@ -339,8 +353,14 @@ async fn poll_task(session: &CloudSession<'_>, task_id: &str, max_polls: usize) 
 
 async fn collect_streams(session: &CloudSession<'_>, saved_fid: &str, file_name: &str) -> Result<Vec<PanResolvedStream>, PanError> {
     let headers = session.play_headers();
+    let dl_url = session.url("/file/download", "");
+    let play_url = session.url("/file/v2/play", "");
+    let play_body = json!({ "fid": saved_fid, "resolutions": "normal,low,high,super,2k,4k", "supports": "fmp4,m3u8" });
+    let (dl_res, play_res) = tokio::join!(
+        session.request_json("POST", &dl_url, Some(json!({ "fids": [saved_fid] }))),
+        session.request_json("POST", &play_url, Some(play_body)),
+    );
     let mut streams = Vec::new();
-    let dl_res = session.request_json("POST", &session.url("/file/download", ""), Some(json!({ "fids": [saved_fid] }))).await;
     if let Ok(resp) = &dl_res
         && let Some(url) = extract_download_url(resp)
     {
@@ -349,8 +369,6 @@ async fn collect_streams(session: &CloudSession<'_>, saved_fid: &str, file_name:
             format: infer_format(file_name), adaptive: false, needs_proxy: true, ttl_seconds: STREAM_TTL_SECS,
         });
     }
-    let play_body = json!({ "fid": saved_fid, "resolutions": "normal,low,high,super,2k,4k", "supports": "fmp4,m3u8" });
-    let play_res = session.request_json("POST", &session.url("/file/v2/play", ""), Some(play_body)).await;
     if let Ok(resp) = &play_res {
         append_transcoded_streams(resp, &headers, &mut streams);
     }

@@ -31,10 +31,7 @@ import androidx.compose.ui.window.DialogProperties
 import app.irisoptic.designsystem.*
 import app.irisoptic.featurestate.*
 import java.text.NumberFormat
-import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import uniffi.iris_ffi.FfiMediaCard
 
 @Composable
@@ -252,7 +249,11 @@ private fun buildArchiveFacts(detail: TmdbDetailState): List<Pair<String, String
         add("预算 / 票房" to parts.joinToString(" · "))
     }
 
-    formatNextEpisodeCountdown(detail.nextEpisodeAirDate, detail.nextEpisodeLabel)?.let {
+    IrisFormatUtils.formatNextEpisodeCountdown(
+        airDate = detail.nextEpisodeAirDate,
+        label = detail.nextEpisodeLabel,
+        fallbackToLabelWhenNoDate = true,
+    )?.let {
         add("下集播出" to it)
     }
 
@@ -263,26 +264,4 @@ private fun formatUsd(amount: Long): String = when {
     amount >= 1_000_000_000L -> String.format(Locale.US, "$%.2fB", amount / 1_000_000_000.0)
     amount >= 1_000_000L -> String.format(Locale.US, "$%.1fM", amount / 1_000_000.0)
     else -> "$${NumberFormat.getNumberInstance(Locale.US).format(amount)}"
-}
-
-private fun formatNextEpisodeCountdown(airDate: String?, label: String?): String? {
-    val cleanDate = airDate?.trim()?.takeIf { it.isNotEmpty() } ?: return label?.trim()?.takeIf { it.isNotEmpty() }
-    val prefix = label?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it · " }.orEmpty()
-    val countdown = runCatching {
-        val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
-        val target = parser.parse(cleanDate) ?: return@runCatching null
-        val todayCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val diffDays = TimeUnit.MILLISECONDS.toDays(target.time - todayCal.timeInMillis)
-        when {
-            diffDays > 0L -> "还有 ${diffDays} 天 ($cleanDate)"
-            diffDays == 0L -> "今日播出 ($cleanDate)"
-            else -> cleanDate
-        }
-    }.getOrNull() ?: cleanDate
-    return "$prefix$countdown"
 }

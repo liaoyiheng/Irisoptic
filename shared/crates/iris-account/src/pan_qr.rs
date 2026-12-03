@@ -19,7 +19,7 @@ pub(crate) const DESKTOP_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64
 const REQUEST_TIMEOUT_MS: u64 = 15_000;
 
 /// Cloud-drive IDs supporting native QR code login.
-pub const SUPPORTED_QR_PANS: &[&str] = &["quark", "uc", "aliyun", "baidu", "p115"];
+pub const SUPPORTED_QR_PANS: &[&str] = &["quark", "uc", "aliyun", "baidu", "p115", "p189"];
 
 const MAX_ACTIVE_QR_SESSIONS: usize = 32;
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -350,6 +350,13 @@ pub(crate) fn outcome_confirmed(
 ) -> PanQrPollOutcome {
     let mut creds = BTreeMap::new();
     creds.insert(cred_key.to_string(), cred_value);
+    outcome_confirmed_map(creds, nickname)
+}
+
+pub(crate) fn outcome_confirmed_map(
+    creds: BTreeMap<String, String>,
+    nickname: Option<String>,
+) -> PanQrPollOutcome {
     PanQrPollOutcome {
         state: PanQrLoginState::Confirmed,
         creds: Some(creds),

@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import app.irisoptic.designsystem.IrisGlassVariant
 import app.irisoptic.designsystem.IrisHairlineRow
 import app.irisoptic.designsystem.IrisHairlineSectionHeader
+import app.irisoptic.designsystem.IrisHistoryThumbStore
 import app.irisoptic.designsystem.IrisPrismProgressBar
 import app.irisoptic.designsystem.IrisPrismUnderline
 import app.irisoptic.designsystem.IrisSlidingPill
@@ -340,6 +342,8 @@ private fun MineWatchHistory(
         EmptyStateCard(title = "暂无观看记录", subtitle = "播放影片后，剧集与真实进度会显示在这里。")
         return
     }
+    val context = LocalContext.current
+    val thumbRevision = IrisHistoryThumbStore.thumbRevision
     MobileGroupCard {
         state.watchHistory.forEachIndexed { index, record ->
             val durationMs = record.durationMs?.toLong()?.takeIf { it > 0L }
@@ -350,6 +354,20 @@ private fun MineWatchHistory(
                 durationMs != null -> "剩余 ${formatRemainingDuration(durationMs - positionMs)}"
                 positionMs > 0L -> "已看 ${formatClockShort(positionMs)}"
                 else -> "刚开始"
+            }
+            val artworkUrl = remember(
+                context,
+                record.mediaKey.siteKey,
+                record.mediaKey.itemId,
+                record.posterUrl,
+                thumbRevision,
+            ) {
+                IrisHistoryThumbStore.resolvePreferredArtworkUrl(
+                    context = context,
+                    siteKey = record.mediaKey.siteKey,
+                    itemId = record.mediaKey.itemId,
+                    fallbackPosterUrl = record.posterUrl,
+                )
             }
             Column(Modifier.fillMaxWidth()) {
                 IrisHairlineRow(
@@ -362,7 +380,7 @@ private fun MineWatchHistory(
                     onClick = { onResume(record) },
                     leading = {
                         MobilePosterFrame(
-                            posterUrl = record.posterUrl,
+                            posterUrl = artworkUrl,
                             title = record.title,
                             toneIndex = record.title.hashCode(),
                             progressFraction = progressFraction,

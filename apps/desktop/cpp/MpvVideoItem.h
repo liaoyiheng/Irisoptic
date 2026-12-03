@@ -106,6 +106,7 @@ public:
     Q_INVOKABLE void loadExternalSubtitle(const QString &path);
     Q_INVOKABLE void resetVideoFilters();
     Q_INVOKABLE bool applyMpvOption(const QString &key, const QString &value);
+    Q_INVOKABLE void captureHistoryThumbnail(const QString &siteKey, const QString &itemId, bool sync = false);
 
 signals:
     void playingChanged();
@@ -149,6 +150,7 @@ private:
     std::unique_ptr<MpvStreamFilter> m_streamFilter;
     std::shared_ptr<mpv_handle> m_mpv;
     std::shared_ptr<std::atomic<bool>> m_alive;
+    std::shared_ptr<std::atomic<bool>> m_thumbCaptureInFlight;
     std::shared_ptr<MpvUpdateGate> m_updateGate;
     std::atomic<bool> m_rhiRenderActive{false};
     mutable std::mutex m_renderStatusMutex;

@@ -255,6 +255,8 @@ internal fun rememberMobilePlayerSession(
     effectiveStartMs: Long,
     playbackRequestId: Long,
     isLive: Boolean,
+    historySiteKey: String = "",
+    historyItemId: String = "",
     playbackPrefs: IrisPlaybackPrefs,
     danmakuEnabled: Boolean,
     danmakuItems: List<FfiDanmakuItem>,
@@ -297,12 +299,25 @@ internal fun rememberMobilePlayerSession(
     val snapshot by controller.snapshot.collectAsStateWithLifecycle()
     val latestReport = rememberUpdatedState(onReportProgress)
     val latestIsLive = rememberUpdatedState(isLive)
+    val latestIncognito = rememberUpdatedState(playbackPrefs.incognitoMode)
+    val latestHistorySiteKey = rememberUpdatedState(historySiteKey)
+    val latestHistoryItemId = rememberUpdatedState(historyItemId)
 
     fun flushProgress(force: Boolean) {
         if (latestIsLive.value) return
         val prog = controller.progress.value
         if (prog.positionMs > 0L || force) {
             latestReport.value(prog.positionMs, prog.durationMs, force)
+            if (!latestIncognito.value &&
+                latestHistorySiteKey.value.isNotBlank() &&
+                latestHistoryItemId.value.isNotBlank()
+            ) {
+                controller.captureHistoryThumbnail(
+                    siteKey = latestHistorySiteKey.value,
+                    itemId = latestHistoryItemId.value,
+                    force = force,
+                )
+            }
         }
     }
 

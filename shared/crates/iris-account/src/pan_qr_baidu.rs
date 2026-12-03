@@ -20,8 +20,10 @@ use crate::pan_qr_providers::{
 use crate::redact::redact_sensitive_text;
 
 const BAIDU_TIP: &str = "请使用百度网盘 App 或百度 App 扫码登录";
+const BAIDU_REFERER: &str = "https://pan.baidu.com/";
 const BAIDU_HTTP_TIMEOUT_MS: u64 = 15_000;
-const BAIDU_POLL_TIMEOUT_MS: u64 = 4_000;
+const BAIDU_POLL_TIMEOUT_MS: u64 = 8_000;
+const MAX_REDIRECT_HOPS: usize = 6;
 const PRIMARY_COOKIE_KEYS: &[&str] = &["BDUSS", "STOKEN", "PTOKEN"];
 
 static BAIDU_GID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -37,11 +39,21 @@ pub(crate) async fn start_baidu_qr(
         "https://passport.baidu.com/v2/api/getqrcode?lp=pc&qrloginfrom=pc&gid={}&tpl=netdisk&apiver=v3&tt={tt}",
         url_encode(&gid)
     );
-    let resp = send_baidu_get(fetcher, &url, &[], true, BAIDU_HTTP_TIMEOUT_MS, cancel)
-        .await?
-        .ok_or_else(|| IrisError::Network(format!("{}: request timed out", safe_url_label(&url))))?;
+    let resp = send_baidu_get(
+        fetcher,
+        &url,
+        &[("Referer", BAIDU_REFERER)],
+        true,
+        BAIDU_HTTP_TIMEOUT_MS,
+        cancel,
+    )
+    .await?
+    .ok_or_else(|| IrisError::Network(format!("{}: request timed out", safe_url_label(&url))))?;
     let label = safe_url_label(&url);
     ensure_status_range(&resp, &label, 200, 300)?;
+
+    let mut init_jar = BTreeMap::new();
+    collect_set_cookies(&resp, &mut init_jar);
 
     let json = parse_json_or_jsonp(&resp.body, &label)?;
     let errno = extract_i64(json.get("errno"))
@@ -59,7 +71,11 @@ pub(crate) async fn start_baidu_qr(
         qr_url,
         expires_in_sec: DEFAULT_EXPIRES_IN_SEC,
         tip: BAIDU_TIP.to_string(),
-        data: ProviderSessionData::Baidu { sign, gid },
+        data: ProviderSessionData::Baidu {
+            sign,
+            gid,
+            cookie: format_cookie_jar(&init_jar),
+        },
     })
 }
 
@@ -68,16 +84,21 @@ pub(crate) async fn poll_baidu_qr(
     fetcher: &dyn HttpFetcher,
     sign: &str,
     gid: &str,
+    init_cookie: &str,
     cancel: CancellationToken,
 ) -> Result<PanQrPollOutcome, IrisError> {
     let tt = now_millis();
     let url = format!(
-        "https://passport.baidu.com/channel/unicast?channel_id={}&gid={}&tpl=netdisk&apiver=v3&tt={tt}",
+        "https://passport.baidu.com/channel/unicast?channel_id={}&gid={}&tpl=netdisk&apiver=v3&tt={tt}&callback=tangram_guid_{tt}",
         url_encode(sign),
         url_encode(gid)
     );
+    let mut headers = vec![("Referer", BAIDU_REFERER)];
+    if !init_cookie.is_empty() {
+        headers.push(("Cookie", init_cookie));
+    }
     let Some(resp) =
-        send_baidu_get(fetcher, &url, &[], true, BAIDU_POLL_TIMEOUT_MS, cancel.clone()).await?
+        send_baidu_get(fetcher, &url, &headers, false, BAIDU_POLL_TIMEOUT_MS, cancel.clone()).await?
     else {
         return Ok(outcome_state(PanQrLoginState::Waiting, None));
     };
@@ -91,7 +112,7 @@ pub(crate) async fn poll_baidu_qr(
     match errno {
         1 => Ok(outcome_state(PanQrLoginState::Waiting, None)),
         2 => Ok(expired_outcome()),
-        0 => handle_channel_v(fetcher, &json, cancel).await,
+        0 => handle_channel_v(fetcher, &json, init_cookie, cancel).await,
         other => Ok(outcome_state(
             PanQrLoginState::Failed,
             Some(format!("unexpected baidu QR errno {other}")),
@@ -102,6 +123,7 @@ pub(crate) async fn poll_baidu_qr(
 async fn handle_channel_v(
     fetcher: &dyn HttpFetcher,
     json: &Value,
+    init_cookie: &str,
     cancel: CancellationToken,
 ) -> Result<PanQrPollOutcome, IrisError> {
     let channel_v = match json.get("channel_v") {
@@ -119,7 +141,7 @@ async fn handle_channel_v(
         3 => Ok(outcome_state(PanQrLoginState::Cancelled, Some("已取消扫码登录".to_string()))),
         0 => {
             let v = extract_non_empty_str(&channel_v, "v", "baidu")?;
-            exchange_baidu_login(fetcher, &v, cancel).await
+            exchange_baidu_login(fetcher, &v, init_cookie, cancel).await
         }
         other => Ok(outcome_state(PanQrLoginState::Failed, Some(format!("unexpected baidu QR status {other}")))),
     }
@@ -128,6 +150,7 @@ async fn handle_channel_v(
 async fn exchange_baidu_login(
     fetcher: &dyn HttpFetcher,
     v: &str,
+    init_cookie: &str,
     cancel: CancellationToken,
 ) -> Result<PanQrPollOutcome, IrisError> {
     let tt = now_millis();
@@ -135,46 +158,101 @@ async fn exchange_baidu_login(
         "https://passport.baidu.com/v3/login/main/qrbdusslogin?v={tt}&bduss={}&u=https%3A%2F%2Fpan.baidu.com%2Fdisk%2Fmain&loginVersion=v4&qrcode=1&tpl=netdisk&apiver=v3&tt={tt}",
         url_encode(v)
     );
-    let label = safe_url_label(&login_url);
-    let login_resp =
-        send_baidu_get(fetcher, &login_url, &[], true, BAIDU_HTTP_TIMEOUT_MS, cancel.clone())
-            .await?
-            .ok_or_else(|| IrisError::Network(format!("{label}: request timed out")))?;
-    ensure_status_range(&login_resp, &label, 200, 400)?;
-
-    let mut cookie_jar = BTreeMap::new();
-    collect_set_cookies(&login_resp, &mut cookie_jar);
+    let mut cookie_jar = parse_cookie_header_into_jar(init_cookie);
+    // Walk redirects manually (follow_redirects=false) so BDUSS set on 302 hops is never dropped.
+    let login_resp = follow_collecting_cookies(fetcher, &login_url, &mut cookie_jar, cancel.clone()).await?;
     let mut nickname = extract_qrbdusslogin_fallback(&login_resp.body, &mut cookie_jar);
 
-    let Some(bduss) = cookie_jar.get("BDUSS").filter(|s| !s.is_empty()).cloned() else {
+    if !cookie_jar.get("BDUSS").is_some_and(|s| !s.is_empty()) {
         return Ok(outcome_state(
             PanQrLoginState::Failed,
             Some("百度登录未获取到 BDUSS 凭证".to_string()),
         ));
-    };
+    }
 
     if !cookie_jar.get("STOKEN").is_some_and(|s| !s.is_empty()) {
-        let cookie_header = format!("BDUSS={bduss}");
-        let disk_resp = send_baidu_get(
+        let auth_url = "https://passport.baidu.com/v3/login/api/auth/?return_type=5&tpl=netdisk&u=https%3A%2F%2Fpan.baidu.com%2Fdisk%2Fmain";
+        let _ = follow_collecting_cookies(fetcher, auth_url, &mut cookie_jar, cancel.clone()).await;
+    }
+    if !cookie_jar.get("STOKEN").is_some_and(|s| !s.is_empty()) {
+        let _ = follow_collecting_cookies(
             fetcher,
             "https://pan.baidu.com/disk/main",
-            &[("Cookie", cookie_header.as_str())],
-            false,
-            BAIDU_HTTP_TIMEOUT_MS,
+            &mut cookie_jar,
             cancel.clone(),
         )
         .await;
-        match disk_resp {
-            Ok(Some(r)) if (200..400).contains(&r.status) => collect_set_cookies(&r, &mut cookie_jar),
-            Err(IrisError::Cancelled) => return Err(IrisError::Cancelled),
-            _ => {}
-        }
     }
 
     if nickname.is_none() {
         nickname = fetch_baidu_uinfo_nickname(fetcher, &cookie_jar, cancel).await?;
     }
     Ok(outcome_confirmed("cookie", format_baidu_cookie(&cookie_jar), nickname))
+}
+
+async fn follow_collecting_cookies(
+    fetcher: &dyn HttpFetcher,
+    start_url: &str,
+    cookie_jar: &mut BTreeMap<String, String>,
+    cancel: CancellationToken,
+) -> Result<RichHttpResponse, IrisError> {
+    let mut current_url = start_url.to_string();
+    for _ in 0..MAX_REDIRECT_HOPS {
+        let cookie_header = format_cookie_jar(cookie_jar);
+        let mut headers = vec![("Referer", BAIDU_REFERER)];
+        if !cookie_header.is_empty() {
+            headers.push(("Cookie", cookie_header.as_str()));
+        }
+        let label = safe_url_label(&current_url);
+        let resp = send_baidu_get(
+            fetcher,
+            &current_url,
+            &headers,
+            false,
+            BAIDU_HTTP_TIMEOUT_MS,
+            cancel.clone(),
+        )
+        .await?
+        .ok_or_else(|| IrisError::Network(format!("{label}: request timed out")))?;
+        ensure_status_range(&resp, &label, 200, 400)?;
+        collect_set_cookies(&resp, cookie_jar);
+
+        if !(300..400).contains(&resp.status) {
+            return Ok(resp);
+        }
+        let Some(next_loc) = extract_redirect_location(&current_url, &resp) else {
+            return Ok(resp);
+        };
+        current_url = next_loc;
+    }
+    Err(IrisError::Network("baidu login redirect limit exceeded".to_string()))
+}
+
+fn extract_redirect_location(base_url: &str, resp: &RichHttpResponse) -> Option<String> {
+    let raw = resp
+        .headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("location"))
+        .map(|h| h.value.trim())
+        .filter(|s| !s.is_empty())?;
+    url::Url::parse(base_url)
+        .and_then(|base| base.join(raw))
+        .map(|u| u.to_string())
+        .ok()
+}
+
+fn parse_cookie_header_into_jar(cookie: &str) -> BTreeMap<String, String> {
+    let mut jar = BTreeMap::new();
+    for part in cookie.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() {
+                jar.insert(key.to_string(), val.to_string());
+            }
+        }
+    }
+    jar
 }
 
 fn extract_qrbdusslogin_fallback(body: &[u8], cookie_jar: &mut BTreeMap<String, String>) -> Option<String> {
@@ -206,24 +284,37 @@ async fn fetch_baidu_uinfo_nickname(
     cancel: CancellationToken,
 ) -> Result<Option<String>, IrisError> {
     let cookie_header = format_cookie_jar(cookie_jar);
-    let resp = match send_baidu_get(
-        fetcher,
+    for url in [
+        "https://pan.baidu.com/api/loginStatus?clienttype=0&app_id=250528&web=1",
         "https://pan.baidu.com/rest/2.0/xpan/nas?method=uinfo",
-        &[("Cookie", cookie_header.as_str())],
-        true,
-        BAIDU_HTTP_TIMEOUT_MS,
-        cancel,
-    )
-    .await
-    {
-        Ok(Some(r)) if (200..300).contains(&r.status) => r,
-        Err(IrisError::Cancelled) => return Err(IrisError::Cancelled),
-        _ => return Ok(None),
-    };
-    let Ok(json) = parse_json_or_jsonp(&resp.body, "baidu uinfo") else {
-        return Ok(None);
-    };
-    Ok(extract_optional_str(json.get("baidu_name").or_else(|| json.get("netdisk_name"))))
+    ] {
+        let resp = match send_baidu_get(
+            fetcher,
+            url,
+            &[("Cookie", cookie_header.as_str()), ("Referer", BAIDU_REFERER)],
+            true,
+            BAIDU_HTTP_TIMEOUT_MS,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(Some(r)) if (200..300).contains(&r.status) => r,
+            Err(IrisError::Cancelled) => return Err(IrisError::Cancelled),
+            _ => continue,
+        };
+        let Ok(json) = parse_json_or_jsonp(&resp.body, "baidu uinfo") else {
+            continue;
+        };
+        let nick = extract_optional_str(
+            json.pointer("/login_info/username")
+                .or_else(|| json.get("baidu_name"))
+                .or_else(|| json.get("netdisk_name")),
+        );
+        if nick.is_some() {
+            return Ok(nick);
+        }
+    }
+    Ok(None)
 }
 
 fn format_baidu_cookie(cookie_jar: &BTreeMap<String, String>) -> String {
@@ -404,17 +495,24 @@ mod tests {
     fn ok_resp(url: &str, status: u16, body: &str, set_cookies: Vec<&str>) -> RichHttpResponse { make_resp(url, status, body, set_cookies, None) }
     fn timeout_resp(url: &str) -> RichHttpResponse { make_resp(url, 0, "", vec![], Some(HttpErrorKind::Timeout)) }
 
+    fn redirect_resp(url: &str, location: &str, set_cookies: Vec<&str>) -> RichHttpResponse {
+        let mut resp = ok_resp(url, 302, "", set_cookies);
+        resp.headers.push(HeaderEntry { name: "Location".into(), value: location.into() });
+        resp
+    }
+
     #[tokio::test]
     async fn baidu_start_waiting_timeout_scanned_and_confirmed_flow() {
         let fetcher = MockFetcher::new(vec![
-            ok_resp("https://passport.baidu.com/v2/api/getqrcode", 200, r#"{"errno":0,"sign":"bd-sign-1"}"#, vec![]),
-            ok_resp("https://passport.baidu.com/channel/unicast", 200, r#"callback({"errno":1})"#, vec![]),
+            ok_resp("https://passport.baidu.com/v2/api/getqrcode", 200, r#"{"errno":0,"sign":"bd-sign-1"}"#, vec!["BAIDUID=init-id; Path=/"]),
+            ok_resp("https://passport.baidu.com/channel/unicast", 200, r#"tangram_guid_1({"errno":1})"#, vec![]),
             timeout_resp("https://passport.baidu.com/channel/unicast"),
             ok_resp("https://passport.baidu.com/channel/unicast", 200, r#"{"errno":0,"channel_v":"{\"status\":1}"}"#, vec![]),
             ok_resp("https://passport.baidu.com/channel/unicast", 200, r#"{"errno":0,"channel_v":{"status":0,"v":"secret-v"}}"#, vec![]),
-            ok_resp("https://passport.baidu.com/v3/login/main/qrbdusslogin", 200, r#"{"code":0}"#, vec!["BDUSS=bduss-val; Path=/; HttpOnly"]),
-            ok_resp("https://pan.baidu.com/disk/main", 302, "", vec!["STOKEN=stoken-val; Path=/", "PANPSC=psc-1; Path=/"]),
-            ok_resp("https://pan.baidu.com/rest/2.0/xpan/nas?method=uinfo", 200, r#"{"errno":0,"baidu_name":"百度用户"}"#, vec![]),
+            redirect_resp("https://passport.baidu.com/v3/login/main/qrbdusslogin", "https://pan.baidu.com/disk/main", vec!["BDUSS=bduss-val; Path=/; HttpOnly"]),
+            ok_resp("https://pan.baidu.com/disk/main", 200, "", vec!["PANPSC=psc-1; Path=/"]),
+            ok_resp("https://passport.baidu.com/v3/login/api/auth/", 200, "", vec!["STOKEN=stoken-val; Path=/"]),
+            ok_resp("https://pan.baidu.com/api/loginStatus", 200, r#"{"errno":0,"login_info":{"username":"百度用户"}}"#, vec![]),
         ]);
         let mgr = PanQrLoginManager::new();
         let cancel = CancellationToken::new();
@@ -436,12 +534,15 @@ mod tests {
         assert!(!format!("{done:?}").contains("bduss-val") && !format!("{done:?}").contains("stoken-val"));
 
         let reqs = fetcher.take_requests();
-        assert_eq!(reqs.len(), 8);
+        assert_eq!(reqs.len(), 9);
         assert!(reqs[0].url.starts_with("https://passport.baidu.com/v2/api/getqrcode?"));
-        assert_eq!(reqs[1].timeout_ms, Some(4_000));
+        assert_eq!(reqs[1].timeout_ms, Some(8_000));
+        assert!(reqs[1].url.contains("callback=tangram_guid_"));
+        assert_eq!(reqs[1].headers.iter().find(|h| h.name == "Cookie").unwrap().value, "BAIDUID=init-id");
         assert!(reqs[5].url.contains("bduss=secret-v"));
+        assert!(!reqs[5].follow_redirects);
         assert!(!reqs[6].follow_redirects);
-        assert_eq!(reqs[6].headers.iter().find(|h| h.name == "Cookie").unwrap().value, "BDUSS=bduss-val");
+        assert!(reqs[7].url.starts_with("https://passport.baidu.com/v3/login/api/auth/"));
     }
 
     #[tokio::test]

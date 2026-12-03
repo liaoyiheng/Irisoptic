@@ -5,6 +5,7 @@ use iris_model::{HeaderEntry, PanCapability, PanVerifyResult};
 use serde_json::Value;
 use url::form_urlencoded::Serializer;
 
+use crate::cache;
 use crate::cleanup::{TempDirOps, TempEntry, prepare_temp_and_save};
 use crate::detect::is_video_filename;
 use crate::driver::{
@@ -18,7 +19,7 @@ const PAN_ID: &str = "baidu";
 const REFERER: &str = "https://pan.baidu.com/";
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const NETDISK_UA: &str = "netdisk";
-const DLINK_UA: &str = "pan.baidu.com";
+const DLINK_UA: &str = "netdisk;P2SP;3.0.0.8";
 const TEMP_DIR_PATH: &str = "/IrisopticTemp";
 const STREAM_TTL_SECS: u64 = 1800;
 
@@ -42,9 +43,34 @@ impl PanDriver for BaiduDriver {
         let cookie = require_cookie(ctx)?;
         let url = "https://pan.baidu.com/rest/2.0/xpan/nas?method=uinfo";
         let (status, _, uinfo) = call_json(ctx, "GET", url, &cookie, CHROME_UA, None).await?;
-        check_baidu_resp(status, &uinfo, "校验账号失败")?;
-        let nickname = json_str(&uinfo, "baidu_name").or_else(|| json_str(&uinfo, "netdisk_name")).map(str::to_string);
-        let is_vip = uinfo.get("vip_type").and_then(json_i64).map(|vip| vip > 0);
+        let (mut nickname, mut is_vip) = match check_baidu_resp(status, &uinfo, "校验账号失败") {
+            Ok(()) => (
+                json_str(&uinfo, "baidu_name").or_else(|| json_str(&uinfo, "netdisk_name")).map(str::to_string),
+                uinfo.get("vip_type").and_then(json_i64).map(|vip| vip > 0),
+            ),
+            Err(err @ PanError::AuthExpired { .. }) => return Err(err),
+            Err(primary_err) => {
+                let status_url = "https://pan.baidu.com/api/loginStatus?clienttype=0&app_id=250528&web=1";
+                let (s2, _, login_json) = call_json(ctx, "GET", status_url, &cookie, CHROME_UA, None).await?;
+                if check_baidu_resp(s2, &login_json, "校验账号失败").is_err() {
+                    return Err(primary_err);
+                }
+                let info = login_json.get("login_info").unwrap_or(&Value::Null);
+                if json_str(info, "username").is_none() && json_str(info, "uk").is_none() && info.get("uk").and_then(json_i64).is_none() {
+                    return Err(PanError::AuthExpired { pan: PAN_ID.into(), message: "百度网盘登录已过期，请重新扫码登录".into() });
+                }
+                (
+                    json_str(info, "username").or_else(|| json_str(info, "displayname")).map(str::to_string),
+                    info.get("vip_identity").and_then(json_i64).map(|v| v > 0),
+                )
+            }
+        };
+        if nickname.is_none() {
+            nickname = json_str(&uinfo, "uk").map(str::to_string);
+        }
+        if is_vip.is_none() {
+            is_vip = uinfo.get("vip_type").and_then(json_i64).map(|vip| vip > 0);
+        }
         let (used_bytes, total_bytes) = fetch_quota(ctx, &cookie).await;
         Ok(PanVerifyOutcome {
             result: PanVerifyResult {
@@ -144,6 +170,9 @@ struct BaiduTempOps<'a> {
 #[async_trait::async_trait]
 impl TempDirOps for BaiduTempOps<'_> {
     async fn ensure_temp_dir(&self) -> Result<String, PanError> {
+        if let Some(cached) = cache::get_temp_dir(PAN_ID, self.cookie) {
+            return Ok(cached);
+        }
         let url = format!("https://pan.baidu.com/api/list?dir={}&num=100&page=1", encode_param(TEMP_DIR_PATH));
         let (status, _, json) = call_json(self.ctx, "GET", &url, self.cookie, CHROME_UA, None).await?;
         if status == 200 && json.get("errno").and_then(json_i64) == Some(-9) {
@@ -151,10 +180,15 @@ impl TempDirOps for BaiduTempOps<'_> {
             let body = encode_form(&[("path", TEMP_DIR_PATH), ("isdir", "1"), ("block_list", "[]")]);
             let (cs, _, cj) = call_json(self.ctx, "POST", &create_url, self.cookie, CHROME_UA, Some(body)).await?;
             check_baidu_resp(cs, &cj, "创建临时目录失败")?;
-            return Ok(TEMP_DIR_PATH.to_string());
+        } else {
+            check_baidu_resp(status, &json, "检查临时目录失败")?;
         }
-        check_baidu_resp(status, &json, "检查临时目录失败")?;
+        cache::put_temp_dir(PAN_ID, self.cookie, TEMP_DIR_PATH.to_string());
         Ok(TEMP_DIR_PATH.to_string())
+    }
+
+    fn invalidate_temp_dir(&self) {
+        cache::invalidate_temp_dir(PAN_ID, self.cookie);
     }
 
     async fn list_temp_dir(&self, dir_fid: &str) -> Result<Vec<TempEntry>, PanError> {
@@ -345,12 +379,26 @@ fn map_share_items(items: &[Value], dir_fid: Option<&str>, shareid: &str, uk: &s
 }
 
 async fn fetch_bdstoken(ctx: &PanContext<'_>, cookie: &str) -> Result<String, PanError> {
+    if let Some(cached) = cache::get_baidu_bdstoken(cookie) {
+        return Ok(cached);
+    }
     let url = "https://pan.baidu.com/api/gettemplatevariable?fields=%5B%22bdstoken%22%5D";
     let (status, _, json) = call_json(ctx, "GET", url, cookie, CHROME_UA, None).await?;
     if status == 401 || status == 403 || json.get("errno").and_then(json_i64) == Some(-6) {
+        cache::invalidate_baidu_bdstoken(cookie);
         return Err(PanError::AuthExpired { pan: PAN_ID.into(), message: "百度网盘登录已过期".into() });
     }
-    Ok(json.pointer("/result/bdstoken").and_then(Value::as_str).or_else(|| json_str(&json, "bdstoken")).unwrap_or("").to_string())
+    let mut token = json.pointer("/result/bdstoken").and_then(Value::as_str).or_else(|| json_str(&json, "bdstoken")).unwrap_or("").to_string();
+    if token.is_empty() {
+        let status_url = "https://pan.baidu.com/api/loginStatus?clienttype=0&app_id=250528&web=1";
+        if let Ok((200, _, status_json)) = call_json(ctx, "GET", status_url, cookie, CHROME_UA, None).await {
+            if let Some(t) = status_json.pointer("/login_info/bdstoken").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                token = t.to_string();
+            }
+        }
+    }
+    cache::put_baidu_bdstoken(cookie, token.clone());
+    Ok(token)
 }
 
 async fn build_streams(ctx: &PanContext<'_>, cookie: &str, saved_fid: &str, saved_path: Option<&str>) -> Result<Vec<PanResolvedStream>, PanError> {

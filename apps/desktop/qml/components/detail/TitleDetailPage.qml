@@ -7,6 +7,7 @@ import QtQuick.Effects
 import QtQuick.Window
 import Irisoptic.Desktop
 import Irisoptic.Core 1.0
+import "../shared/SiteCapabilityUtils.js" as SiteCap
 
 // 1:1 Desktop Full-Screen Cinema Detail Page (Search -> Detail -> Back without Destroying SearchPage)
 Item {
@@ -33,7 +34,7 @@ Item {
     property var lineProbeMap: ({})
     property bool userSelectedLine: false
     property string probeDetailTag: ""
-    property var pending: ({ lineKey: "", epKey: "", epName: "", cast: false, fallbackTried: false, sniffHeaders: [] })
+    property var pending: ({ lineKey: "", epKey: "", epName: "", cast: false, fallbackTried: false, sniffHeaders: [], sniffPageUrl: "" })
     property var resume: ({ posMs: 0, durMs: 0, lineKey: "", epKey: "", epName: "" })
     property var discoveredCastDevices: []
     property var activePanNotice: null
@@ -55,6 +56,8 @@ Item {
     readonly property string displayArea: liveDetail && liveDetail.area ? String(liveDetail.area) : ""
     readonly property string displaySynopsis: liveDetail && liveDetail.description ? String(liveDetail.description) : String(baseItem.synopsis || "暂无剧情简介。")
     readonly property string displaySite: String(baseItem.site || resolveSiteName(activeSiteKey))
+    readonly property string activeSitePlayCapability: resolveSitePlayCapability(activeSiteKey)
+    readonly property bool siteUnplayable: activeSitePlayCapability === "none"
     readonly property string displayScore: {
         var raw = (liveDetail && liveDetail.score !== undefined && liveDetail.score !== null) ? String(liveDetail.score).trim() : ((baseItem.score !== undefined && baseItem.score !== null) ? String(baseItem.score).trim() : "")
         if (raw.length > 0) return raw
@@ -97,6 +100,26 @@ Item {
     }
     function toImageUrl(raw) { return (!raw || raw.length === 0) ? "" : ((raw.indexOf("qrc:/") === 0 || raw.indexOf("file:/") === 0) ? raw : CoreBridge.posterImageUrl(raw)) }
     function resolveSiteName(siteKey) { var key = String(siteKey || "").trim(), sites = CoreBridge.activeSites || []; for (var i = 0; i < sites.length; ++i) if (String(sites[i].key || "") === key) return String(sites[i].name || key); return key }
+    function resolveSitePlayCapability(siteKey) {
+        return SiteCap.resolveSitePlayCapability(CoreBridge.activeSites, siteKey)
+    }
+    function extractUrlOrigin(rawUrl) {
+        var m = String(rawUrl || "").trim().match(/^(https?):\/\/([^\/?#]+)/i)
+        return m ? (m[1].toLowerCase() + "://" + m[2] + "/") : ""
+    }
+    function isLocalProxyUrl(rawUrl) {
+        return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(rawUrl || "").trim())
+    }
+    function ensurePlayReferer(headers, playUrl, pageUrl) {
+        var out = mergeHeaders(headers, [])
+        for (var i = 0; i < out.length; ++i) {
+            if (String(out[i].name || "").toLowerCase() === "referer") return out
+        }
+        var fallbackRef = extractUrlOrigin(pageUrl)
+        if (fallbackRef.length === 0 && !isLocalProxyUrl(playUrl)) fallbackRef = extractUrlOrigin(playUrl)
+        if (fallbackRef.length > 0) out.push({ name: "Referer", value: fallbackRef })
+        return out
+    }
     function formatMs(ms) { var s = Math.max(0, Math.floor(Number(ms || 0) / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60, mm = (m < 10 ? "0" : "") + m, ss = (sec < 10 ? "0" : "") + sec; return h > 0 ? (h + ":" + mm + ":" + ss) : (mm + ":" + ss) }
     function lineQualityHint(lineObj) {
         if (!lineObj) return "标准线路"; if (lineObj.specHint) return String(lineObj.specHint)
@@ -116,7 +139,7 @@ Item {
         var lbl = episodeLabelAt(selectedEpisodeIndex)
         return ((lbl.indexOf("第") === 0 || lbl.indexOf("集") >= 0) ? ((resume.posMs > 0 ? "续播 " : "播放 ") + lbl) : ((resume.posMs > 0 ? "续播第 " : "播放第 ") + lbl + " 集")) + lineSuffix
     }
-    function resetTransientState() { lineProbeMap = ({}); userSelectedLine = false; sniffingMedia = false; probingLines = false; probeDetailTag = ""; pending = ({ lineKey: "", epKey: "", epName: "", cast: false, fallbackTried: false, sniffHeaders: [] }); CoreBridge.cancelSniff() }
+    function resetTransientState() { lineProbeMap = ({}); userSelectedLine = false; sniffingMedia = false; probingLines = false; probeDetailTag = ""; pending = ({ lineKey: "", epKey: "", epName: "", cast: false, fallbackTried: false, sniffHeaders: [], sniffPageUrl: "" }); CoreBridge.cancelSniff() }
     function loadItemState(item) {
         currentItem = item; selectedLineIndex = 0; selectedEpisodeIndex = 0; routeFilter = "all"; statusHint = ""; liveDetail = null
         resolvingEpisode = false; resolvedCastUrl = ""; resolvedCastTitle = ""; activePanNotice = null; castPopoverOpen = false
@@ -236,20 +259,22 @@ Item {
         }
         return null
     }
-    function triggerPlayEpisode(realIdx, isFallback, forCast) {
+    function triggerPlayEpisode(realIdx, isFallback, forCast, customHint) {
+        if (siteUnplayable) { statusHint = "该站暂不可用，请切换其他片源站"; return }
         if (!currentLine || episodeCount === 0) return
         selectedEpisodeIndex = Math.max(0, Math.min(episodeCount - 1, realIdx)); episodeMatrix.syncChunkForEpisode(selectedEpisodeIndex)
         var ep = currentEpisodes[selectedEpisodeIndex]; if (!ep) return; var epName = episodeLabelAt(selectedEpisodeIndex)
         var lk = String(currentLine.key || currentLine.name || "default"), ek = String(ep.key || ep.name || "ep-1"), en = String(ep.name || epName)
-        pending = ({ lineKey: lk, epKey: ek, epName: en, cast: Boolean(forCast), fallbackTried: Boolean(isFallback), sniffHeaders: [] })
-        if (activeSiteKey.length > 0 && activeItemId.length > 0) { resolvingEpisode = true; statusHint = pending.cast ? ("正在解析「" + en + "」投屏流地址...") : (isFallback ? ("已自动切换直连线路，正在解析「" + en + "」...") : ("正在解析「" + en + "」播放地址...")); CoreBridge.resolveEpisodeAsync(activeSiteKey, activeItemId, lk, ek, en, String(ep.token || "")); return }
+        pending = ({ lineKey: lk, epKey: ek, epName: en, cast: Boolean(forCast), fallbackTried: Boolean(isFallback), sniffHeaders: [], sniffPageUrl: "" })
+        if (activeSiteKey.length > 0 && activeItemId.length > 0) { resolvingEpisode = true; statusHint = customHint && customHint.length > 0 ? customHint : (pending.cast ? ("正在解析「" + en + "」投屏流地址...") : (isFallback ? ("已自动切换直连线路，正在解析「" + en + "」...") : ("正在解析「" + en + "」播放地址..."))); CoreBridge.resolveEpisodeAsync(activeSiteKey, activeItemId, lk, ek, en, String(ep.token || "")); return }
         var targetUrl = baseItem.url ? String(baseItem.url) : String(ep.token || ""); if (targetUrl.length === 0) return
         if (pending.cast) { pending = Object.assign({}, pending, { cast: false }); resolvedCastUrl = targetUrl; resolvedCastTitle = displayTitle + (epName ? (" · " + epName) : ""); castPanel.open(); return }
         closePage(); playEpisode(displayTitle, targetUrl, epName, "", "", { configId: activeConfigId, siteKey: activeSiteKey, itemId: activeItemId, title: displayTitle, posterUrl: displayPoster, lineKey: "", episodeKey: "", episodeName: epName, headers: [], lines: [], lineIndex: 0, episodeIndex: 0, activeLineIdx: 0, activeEpIdx: 0, startPositionMs: resume.posMs, incognitoMode: isIncognitoActive })
     }
-    function launchResolvedMedia(playUrl, headers, startPos, qualityOptions, panId) {
+    function launchResolvedMedia(playUrl, headers, startPos, qualityOptions, panId, fallbackPageUrl) {
         if (pending.cast) { pending = Object.assign({}, pending, { cast: false }); resolvedCastUrl = playUrl; resolvedCastTitle = displayTitle + (pending.epName.length > 0 ? (" · " + pending.epName) : ""); statusHint = "已获取投屏流地址，请选择局域网 DLNA 设备"; castPanel.open(); return }
-        var ua = "", ref = "", hdrs = headers || []; for (var i = 0; i < hdrs.length; ++i) { var hn = String(hdrs[i].name || hdrs[i].key || "").toLowerCase(), hv = String(hdrs[i].value || ""); if (hn === "user-agent") ua = hv; else if (hn === "referer") ref = hv }
+        var hdrs = ensurePlayReferer(headers, playUrl, fallbackPageUrl || pending.sniffPageUrl || "")
+        var ua = "", ref = ""; for (var i = 0; i < hdrs.length; ++i) { var hn = String(hdrs[i].name || hdrs[i].key || "").toLowerCase(), hv = String(hdrs[i].value || ""); if (hn === "user-agent") ua = hv; else if (hn === "referer") ref = hv }
         var fromResolver = Math.max(0, Number(startPos || 0)), sameEp = (resume.epKey.length > 0 && resume.epKey === pending.epKey) || (resume.epName.length > 0 && resume.epName === pending.epName) || (episodeCount <= 1), effectiveStartPos = fromResolver > 0 ? fromResolver : (sameEp ? resume.posMs : 0)
         var watchMeta = { configId: activeConfigId, siteKey: activeSiteKey, itemId: activeItemId, title: displayTitle, posterUrl: displayPoster, lineKey: pending.lineKey, episodeKey: pending.epKey, episodeName: pending.epName, headers: hdrs, lines: activeLines, lineIndex: selectedLineIndex, episodeIndex: selectedEpisodeIndex, activeLineIdx: selectedLineIndex, activeEpIdx: selectedEpisodeIndex, startPositionMs: effectiveStartPos, incognitoMode: isIncognitoActive, qualityOptions: qualityOptions || [], panId: String(panId || "") }
         if (!isIncognitoActive) CoreBridge.saveWatchHistory({ configId: watchMeta.configId, siteKey: watchMeta.siteKey, itemId: watchMeta.itemId, title: watchMeta.title, posterUrl: watchMeta.posterUrl, lineKey: watchMeta.lineKey, episodeKey: watchMeta.episodeKey, episodeName: watchMeta.episodeName, position_ms: effectiveStartPos, duration_ms: 0 })
@@ -303,7 +328,7 @@ Item {
             for (var li = 0; li < lines.length; ++li) { var ln = lines[li], eps = ln ? (ln.episodes || []) : []; if (pageRoot.isDirectLineOrEpisode(ln, eps.length > 0 ? eps[0] : null)) { bestLine = li; break } }
             pageRoot.selectedLineIndex = bestLine; pageRoot.lineProbeMap = ({}); pageRoot.userSelectedLine = false; pageRoot.statusHint = ""
             pageRoot.applyResumeSelection(); pageRoot.syncFavoriteState()
-            if (pageRoot.activeLines && pageRoot.activeLines.length > 0) { pageRoot.probingLines = true; pageRoot.probeDetailTag = pageRoot.activeSiteKey + "::" + pageRoot.activeItemId; CoreBridge.probePlayLinesAsync(pageRoot.activeLines, Math.min(pageRoot.activeLines.length, 12)) }
+            if (!pageRoot.siteUnplayable && pageRoot.activeLines && pageRoot.activeLines.length > 0) { pageRoot.probingLines = true; pageRoot.probeDetailTag = pageRoot.activeSiteKey + "::" + pageRoot.activeItemId; CoreBridge.probePlayLinesAsync(pageRoot.activeLines, Math.min(pageRoot.activeLines.length, 12)) }
             else { pageRoot.probingLines = false; pageRoot.probeDetailTag = "" }
         }
         function onPlayLinesProbed(ok, statuses, error) {
@@ -325,21 +350,35 @@ Item {
             if (kind === "direct") {
                 var pr = outcome.play_request || {}, playUrl = String(pr.url || outcome.url || "")
                 if (playUrl.length === 0) { pageRoot.pending = Object.assign({}, pageRoot.pending, { cast: false }); pageRoot.statusHint = "选集解析未返回有效播放地址"; return }
-                pageRoot.launchResolvedMedia(playUrl, pr.headers || outcome.headers || [], Number(pr.start_position_ms || outcome.start_position_ms || 0), outcome.quality_options || [], outcome.pan || "")
+                pageRoot.launchResolvedMedia(playUrl, pr.headers || outcome.headers || [], Number(pr.start_position_ms || outcome.start_position_ms || 0), outcome.quality_options || [], outcome.pan || "", "")
             } else if (kind === "needs_parser") {
                 var fb = pageRoot.pending.fallbackTried ? null : pageRoot.findDirectFallbackLine(pageRoot.selectedLineIndex, pageRoot.pending.epName, pageRoot.selectedEpisodeIndex)
-                if (fb !== null) { var keepCast = pageRoot.pending.cast; pageRoot.selectedLineIndex = fb.lineIndex; pageRoot.statusHint = "当前线路需网页解析，已自动切换直连线路「" + fb.lineName + "」..."; pageRoot.triggerPlayEpisode(fb.realIndex, true, keepCast) }
+                if (fb !== null) { var keepCast = pageRoot.pending.cast; pageRoot.selectedLineIndex = fb.lineIndex; pageRoot.triggerPlayEpisode(fb.realIndex, true, keepCast, "当前线路需网页解析，已自动切换直连线路「" + fb.lineName + "」...") }
                 else {
                     var rawUrl = String(outcome.raw_url || "").trim(), rawLower = rawUrl.toLowerCase()
-                    if (rawLower.indexOf("http://") === 0 || rawLower.indexOf("https://") === 0) { pageRoot.sniffingMedia = true; pageRoot.pending = Object.assign({}, pageRoot.pending, { sniffHeaders: outcome.headers || [] }); pageRoot.statusHint = pageRoot.pending.cast ? "正在后台嗅探可投屏真实流地址..." : "正在后台极速嗅探真实播放地址..."; CoreBridge.sniffMediaUrlAsync(rawUrl, pageRoot.pending.sniffHeaders, 10000) }
+                    if (rawLower.indexOf("http://") === 0 || rawLower.indexOf("https://") === 0) { pageRoot.sniffingMedia = true; pageRoot.pending = Object.assign({}, pageRoot.pending, { sniffHeaders: outcome.headers || [], sniffPageUrl: rawUrl }); pageRoot.statusHint = pageRoot.pending.cast ? "正在后台嗅探可投屏真实流地址..." : "正在后台极速嗅探真实播放地址..."; CoreBridge.sniffMediaUrlAsync(rawUrl, pageRoot.pending.sniffHeaders, 10000) }
                     else { pageRoot.pending = Object.assign({}, pageRoot.pending, { cast: false }); pageRoot.statusHint = "该资源需要解析器或嗅探：" + rawUrl }
                 }
-            } else { pageRoot.pending = Object.assign({}, pageRoot.pending, { cast: false }); pageRoot.statusHint = "暂不支持直接播放：" + String(outcome.reason || "未知协议") }
+            } else {
+                var isSiteUnavailable = Boolean(outcome && outcome.pan_notice && String(outcome.pan_notice.error_code || "") === "SITE_UNAVAILABLE")
+                if (isSiteUnavailable && !pageRoot.siteUnplayable && !pageRoot.pending.fallbackTried) {
+                    var unavailFb = pageRoot.findDirectFallbackLine(pageRoot.selectedLineIndex, pageRoot.pending.epName, pageRoot.selectedEpisodeIndex)
+                    if (unavailFb !== null) {
+                        var keepCastUnavail = pageRoot.pending.cast
+                        pageRoot.selectedLineIndex = unavailFb.lineIndex
+                        pageRoot.triggerPlayEpisode(unavailFb.realIndex, true, keepCastUnavail, "该源暂不可用，已切换")
+                        return
+                    }
+                }
+                pageRoot.pending = Object.assign({}, pageRoot.pending, { cast: false })
+                pageRoot.statusHint = isSiteUnavailable ? "该源暂不可用，请切换其他片源站或线路" : ("暂不支持直接播放：" + String(outcome.reason || "未知协议"))
+            }
         }
         function onMediaSniffed(ok, mediaUrl, sniffHeaders, formatHint, error) {
             if (!pageRoot.opened || !pageRoot.sniffingMedia) return; pageRoot.sniffingMedia = false
-            var merged = pageRoot.mergeHeaders(sniffHeaders, pageRoot.pending.sniffHeaders); pageRoot.pending = Object.assign({}, pageRoot.pending, { sniffHeaders: [] })
-            if (ok && mediaUrl && String(mediaUrl).length > 0) pageRoot.launchResolvedMedia(String(mediaUrl), merged, 0, [], "")
+            var pageUrl = String(pageRoot.pending.sniffPageUrl || "")
+            var merged = pageRoot.mergeHeaders(sniffHeaders, pageRoot.pending.sniffHeaders); pageRoot.pending = Object.assign({}, pageRoot.pending, { sniffHeaders: [], sniffPageUrl: "" })
+            if (ok && mediaUrl && String(mediaUrl).length > 0) pageRoot.launchResolvedMedia(String(mediaUrl), merged, 0, [], "", pageUrl)
             else { pageRoot.pending = Object.assign({}, pageRoot.pending, { cast: false }); pageRoot.statusHint = "网页解析/嗅探未命中可用流：" + (error || "未知错误") }
         }
     }
@@ -414,10 +453,14 @@ Item {
                             Text { Layout.fillWidth: true; Layout.maximumWidth: 760; text: pageRoot.displaySynopsis; color: "#D9FFFFFF"; font.pixelSize: 15; lineHeight: 1.5; maximumLineCount: 2; wrapMode: Text.WordWrap; elide: Text.ElideRight }
                             RowLayout {
                                 Layout.topMargin: 6; spacing: 12
-                                CinemaPillButton { variant: "cinema"; buttonHeight: 44; fontSize: 14; iconName: "play"; iconSize: 15; leftPadding: 24; rightPadding: 24; text: pageRoot.primaryPlayLabel(); enabled: pageRoot.episodeCount > 0 && !pageRoot.resolvingEpisode && !pageRoot.sniffingMedia; onClicked: pageRoot.triggerPlayEpisode(pageRoot.selectedEpisodeIndex, false, false) }
+                                CinemaPillButton { visible: !pageRoot.siteUnplayable; variant: "cinema"; buttonHeight: 44; fontSize: 14; iconName: "play"; iconSize: 15; leftPadding: 24; rightPadding: 24; text: pageRoot.primaryPlayLabel(); enabled: pageRoot.episodeCount > 0 && !pageRoot.resolvingEpisode && !pageRoot.sniffingMedia; onClicked: pageRoot.triggerPlayEpisode(pageRoot.selectedEpisodeIndex, false, false) }
+                                Rectangle {
+                                    visible: pageRoot.siteUnplayable; implicitHeight: 44; implicitWidth: unavailBadgeRow.implicitWidth + 28; radius: 22; color: "#52000000"; border.width: 1; border.color: "#4DFFFFFF"
+                                    RowLayout { id: unavailBadgeRow; anchors.centerIn: parent; spacing: 8; IrisIcon { name: "info"; size: 14; color: Theme.warn } Text { text: "该站暂不可用"; color: "#FFFFFF"; font.pixelSize: 14; font.weight: Font.DemiBold } }
+                                }
                                 CinemaPillButton { visible: pageRoot.activeItemId.length > 0; variant: "frosted"; buttonHeight: 44; fontSize: 14; backdropSource: heroBackdrop; leftPadding: 18; rightPadding: 18; iconName: "heart"; iconSize: 15; active: pageRoot.favorited; text: pageRoot.favorited ? "已在片单" : "加入片单"; onClicked: pageRoot.favorited = CoreBridge.toggleFavorite({ configId: pageRoot.activeConfigId, siteKey: pageRoot.activeSiteKey, itemId: pageRoot.activeItemId, title: pageRoot.displayTitle, posterUrl: pageRoot.displayPoster, remarks: pageRoot.displayRemarks }) }
                                 Rectangle {
-                                    visible: pageRoot.heroResumeText.length > 0; implicitHeight: 34; implicitWidth: resRow.implicitWidth + 20; radius: 17; color: "#52000000"; border.width: 1; border.color: "#38FFFFFF"
+                                    visible: !pageRoot.siteUnplayable && pageRoot.heroResumeText.length > 0; implicitHeight: 34; implicitWidth: resRow.implicitWidth + 20; radius: 17; color: "#52000000"; border.width: 1; border.color: "#38FFFFFF"
                                     RowLayout { id: resRow; anchors.centerIn: parent; spacing: 6; IrisIcon { name: "clock"; size: 13; color: "#7AE2EC" } Text { text: pageRoot.heroResumeText; color: "#FFFFFF"; font.pixelSize: 12; font.features: ({ "tnum": 1 }) } }
                                 }
                             }
@@ -468,7 +511,32 @@ Item {
                     }
                     Rectangle { visible: pageRoot.statusHint.length > 0; Layout.fillWidth: true; implicitHeight: hintLbl.implicitHeight + 16; radius: Theme.radiusMd; color: Theme.accentSoft; border.width: 1; border.color: Theme.accentLine; Text { id: hintLbl; anchors.fill: parent; anchors.margins: 8; text: pageRoot.statusHint; color: Theme.accent; font.pixelSize: Theme.fontCaption; wrapMode: Text.WordWrap } }
 
+                    Rectangle {
+                        visible: pageRoot.siteUnplayable
+                        Layout.fillWidth: true
+                        implicitHeight: unavailCardRow.implicitHeight + 28
+                        radius: Theme.radiusLg
+                        color: Theme.bgElev
+                        border.width: 1
+                        border.color: Theme.line
+                        RowLayout {
+                            id: unavailCardRow
+                            anchors.fill: parent
+                            anchors.margins: 14
+                            spacing: 12
+                            IrisIcon { name: "info"; size: 18; color: Theme.warn }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "该站当前暂不可用（无有效可播线路），请从上方切换其他片源站或点击「全站比源」。"
+                                color: Theme.tx2
+                                font.pixelSize: 14
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+                    }
+
                     RowLayout {
+                        visible: !pageRoot.siteUnplayable
                         Layout.fillWidth: true; spacing: 32
                         ColumnLayout {
                             Layout.preferredWidth: Math.max(280, Math.floor((mainCol.width - 112) * 0.34)); Layout.alignment: Qt.AlignTop; spacing: 14
@@ -602,7 +670,7 @@ Item {
                     Behavior on color { ColorAnimation { duration: Motion.reduced ? 0 : Theme.durFastMs; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve } }
                 }
                 CinemaPillButton { visible: !pageRoot.fromSearch; variant: pageRoot.useLightChrome ? "frosted" : "glass"; buttonHeight: 36; fontSize: 13; iconName: "layers"; iconSize: 14; backdropSource: pageRoot.useLightChrome ? heroBackdrop : pageScroll; text: "全站比源"; onClicked: { var t = pageRoot.displayTitle, it = pageRoot.baseItem; pageRoot.closePage(); pageRoot.compareSourcesRequested(t, it) } }
-                CinemaPillButton { variant: pageRoot.useLightChrome ? "frosted" : "glass"; buttonHeight: 36; fontSize: 13; iconName: "cast"; iconSize: 14; backdropSource: pageRoot.useLightChrome ? heroBackdrop : pageScroll; text: "投屏推送"; onClicked: pageRoot.castPopoverOpen = !pageRoot.castPopoverOpen }
+                CinemaPillButton { visible: !pageRoot.siteUnplayable; variant: pageRoot.useLightChrome ? "frosted" : "glass"; buttonHeight: 36; fontSize: 13; iconName: "cast"; iconSize: 14; backdropSource: pageRoot.useLightChrome ? heroBackdrop : pageScroll; text: "投屏推送"; onClicked: pageRoot.castPopoverOpen = !pageRoot.castPopoverOpen }
             }
         }
 

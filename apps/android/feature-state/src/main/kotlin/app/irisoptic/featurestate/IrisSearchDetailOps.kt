@@ -1,5 +1,6 @@
 package app.irisoptic.featurestate
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -7,8 +8,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.iris_ffi.FfiFavoriteRecord
 import uniffi.iris_ffi.FfiIrisCoreInterface
@@ -46,7 +45,14 @@ internal class IrisSearchDetailOps(
 
     private suspend fun runSearch(activeCore: FfiIrisCoreInterface, trimmed: String) {
         val job = currentCoroutineContext().job
-        val searchableSites = host.currentState.activeSites.filter { it.enabled && it.searchable }
+        val searchableSites = host.currentState.activeSites
+            .filter { site ->
+                site.enabled &&
+                    site.searchable &&
+                    !site.isUnplayableSite() &&
+                    !host.sessionFailedSiteKeys.contains(site.key)
+            }
+            .sortedBy { it.searchSortRank() }
         if (searchableSites.isEmpty()) {
             updateSearchState(job) {
                 it.copy(
@@ -58,27 +64,31 @@ internal class IrisSearchDetailOps(
             return
         }
         val initialGroups = searchableSites.map { site ->
-            SiteSearchGroup(siteKey = site.key, siteName = site.name, status = SiteSearchState.Loading)
+            SiteSearchGroup(
+                siteKey = site.key,
+                siteName = site.name,
+                status = SiteSearchState.Loading,
+                playCapability = site.playCapability(),
+            )
         }
         updateSearchState(job) { it.copy(isSearching = true, searchResults = initialGroups) }
 
-        val semaphore = Semaphore(permits = MAX_CONCURRENT_SITE_SEARCHES)
+        val arrivalCounter = AtomicInteger(0)
         coroutineScope {
             for (group in initialGroups) {
                 launch {
-                    val result = semaphore.withPermit {
-                        val started = host.clockMs()
-                        withTimeoutOrNull(SITE_SEARCH_TIMEOUT_MS) {
-                            searchSite(activeCore, trimmed, group)
-                        } ?: group.copy(
-                            status = SiteSearchState.Error,
-                            error = "站点搜索超时",
-                            elapsedMs = (host.clockMs() - started).coerceAtLeast(0L),
-                        )
-                    }
+                    val started = host.clockMs()
+                    val finished = withTimeoutOrNull(SITE_SEARCH_TIMEOUT_MS) {
+                        searchSite(activeCore, trimmed, group)
+                    } ?: group.copy(
+                        status = SiteSearchState.Error,
+                        error = "站点搜索超时",
+                        elapsedMs = (host.clockMs() - started).coerceAtLeast(0L),
+                    )
+                    val stamped = finished.copy(arrivalOrder = arrivalCounter.incrementAndGet())
                     updateSearchState(job) { state ->
                         state.copy(searchResults = state.searchResults.map { current ->
-                            if (current.siteKey == result.siteKey) result else current
+                            if (current.siteKey == stamped.siteKey) stamped else current
                         })
                     }
                 }
@@ -120,6 +130,7 @@ internal class IrisSearchDetailOps(
                 )
             },
             onFailure = { error ->
+                host.sessionFailedSiteKeys.add(group.siteKey)
                 group.copy(
                     status = SiteSearchState.Error,
                     error = error.message ?: error.javaClass.simpleName,
@@ -376,7 +387,6 @@ internal class IrisSearchDetailOps(
     }
 
     private companion object {
-        const val MAX_CONCURRENT_SITE_SEARCHES = 8
         const val SITE_SEARCH_TIMEOUT_MS = 25_000L
     }
 }

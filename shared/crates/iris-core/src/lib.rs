@@ -12,12 +12,15 @@ mod playback_health;
 mod playback_ops;
 mod plugin_cache;
 mod plugin_ops;
+mod site_meta_ops;
 mod source_pack_adapter;
 mod source_pack_ops;
 mod store_ops;
 mod tmdb_ops;
 mod update_ops;
 mod vod_ops;
+mod vod_resolve;
+mod vod_search;
 
 pub use config_ops::ImportConfigOrPackResult;
 pub use danmaku_ops::{
@@ -64,6 +67,8 @@ mod tests_e2e;
 mod update_tests;
 #[cfg(all(test, feature = "js-runtime"))]
 mod source_pack_tests;
+#[cfg(test)]
+mod vod_ops_tests;
 
 use std::collections::HashMap;
 use std::path::Path;

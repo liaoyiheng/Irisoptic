@@ -1,95 +1,15 @@
 #include "NativeHdrPlayer.h"
+#include "HistoryThumbStore.h"
+#include "MpvHeaderUtils.h"
 #include "MpvTrackHelper.h"
 
 #include <QList>
 #include <QMetaObject>
-#include <QSet>
 #include <QVariantMap>
 
 #include <clocale>
 #include <cmath>
 #include <cstdint>
-#include <vector>
-
-namespace {
-
-QString sanitizeHeaderToken(const QString &raw)
-{
-    QString out = raw.trimmed();
-    out.remove(QLatin1Char('\r'));
-    out.remove(QLatin1Char('\n'));
-    return out;
-}
-
-void setHttpHeaderFieldsArray(mpv_handle *mpv, const QList<QByteArray> &fields)
-{
-    std::vector<mpv_node> nodes;
-    nodes.reserve(static_cast<size_t>(fields.size()));
-    for (const QByteArray &field : fields) {
-        mpv_node item{};
-        item.format = MPV_FORMAT_STRING;
-        item.u.string = const_cast<char *>(field.constData());
-        nodes.push_back(item);
-    }
-
-    mpv_node_list list{};
-    list.num = static_cast<int>(nodes.size());
-    list.values = nodes.empty() ? nullptr : nodes.data();
-    list.keys = nullptr;
-
-    mpv_node arrayNode{};
-    arrayNode.format = MPV_FORMAT_NODE_ARRAY;
-    arrayNode.u.list = &list;
-
-    mpv_set_property(mpv, "http-header-fields", MPV_FORMAT_NODE, &arrayNode);
-}
-
-void parseRequestHeaders(
-    const QVariantList &headers,
-    QString &outUserAgent,
-    QList<QByteArray> &outHeaderFields)
-{
-    QSet<QString> seenNames;
-    auto appendHeader = [&](const QString &rawName, const QString &rawValue) {
-        const QString name = sanitizeHeaderToken(rawName);
-        const QString value = sanitizeHeaderToken(rawValue);
-        if (name.isEmpty() || value.isEmpty()) {
-            return;
-        }
-        const QString lower = name.toLower();
-        if (seenNames.contains(lower)) {
-            return;
-        }
-        seenNames.insert(lower);
-        if (lower == QStringLiteral("user-agent")) {
-            outUserAgent = value;
-        } else {
-            outHeaderFields.append(QStringLiteral("%1: %2").arg(name, value).toUtf8());
-        }
-    };
-
-    for (const QVariant &entry : headers) {
-        if (entry.typeId() == QMetaType::QString) {
-            const QString line = entry.toString();
-            const qsizetype colon = line.indexOf(QLatin1Char(':'));
-            if (colon > 0) {
-                appendHeader(line.left(colon), line.mid(colon + 1));
-            }
-            continue;
-        }
-        const QVariantMap map = entry.toMap();
-        if (map.isEmpty()) {
-            continue;
-        }
-        QString name = map.value(QStringLiteral("name")).toString();
-        if (name.isEmpty()) {
-            name = map.value(QStringLiteral("key")).toString();
-        }
-        appendHeader(name, map.value(QStringLiteral("value")).toString());
-    }
-}
-
-} // namespace
 
 NativeHdrPlayer::NativeHdrPlayer(QObject *parent)
     : QObject(parent)
@@ -274,14 +194,14 @@ bool NativeHdrPlayer::openNativeHdrEx(
     if (isHttp) {
         QString userAgent;
         QList<QByteArray> headerFields;
-        parseRequestHeaders(headers, userAgent, headerFields);
+        MpvHeaderUtils::parseRequestHeaders(headers, userAgent, headerFields);
         const QByteArray uaBytes = (userAgent.isEmpty()
             ? QStringLiteral("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             : userAgent).toUtf8();
         mpv_set_property_string(m_mpv, "user-agent", uaBytes.constData());
-        setHttpHeaderFieldsArray(m_mpv, headerFields);
+        MpvHeaderUtils::setHttpHeaderFieldsArray(m_mpv, headerFields);
     } else {
-        setHttpHeaderFieldsArray(m_mpv, {});
+        MpvHeaderUtils::setHttpHeaderFieldsArray(m_mpv, {});
     }
 
     const QByteArray targetBytes = target.toUtf8();
@@ -316,10 +236,16 @@ void NativeHdrPlayer::closeNativeHdrInternal(bool emitClosed)
             && std::isfinite(currentPos) && currentPos >= 0.0) {
             setLastPosition(currentPos);
         }
+        if (emitClosed && m_lastPosition >= 5.0
+            && !m_historySiteKey.isEmpty() && !m_historyItemId.isEmpty()) {
+            HistoryThumbStore::captureFromMpvSync(m_mpv, m_historySiteKey, m_historyItemId);
+        }
         mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
     }
+    m_historySiteKey.clear();
+    m_historyItemId.clear();
     if (m_window) {
         m_window->disconnect(this);
         m_window->close();
@@ -341,6 +267,12 @@ void NativeHdrPlayer::togglePause()
     }
     const char *cmd[] = {"cycle", "pause", nullptr};
     mpv_command_async(m_mpv, 0, cmd);
+}
+
+void NativeHdrPlayer::setHistoryTarget(const QString &siteKey, const QString &itemId)
+{
+    m_historySiteKey = siteKey.trimmed();
+    m_historyItemId = itemId.trimmed();
 }
 
 void NativeHdrPlayer::wakeupCallback(void *ctx)

@@ -1,4 +1,5 @@
 #include "CoreBridge.h"
+#include "DesktopWindowController.h"
 #include "MpvVideoItem.h"
 #include "NativeHdrPlayer.h"
 #include "PosterImageProvider.h"
@@ -238,7 +239,7 @@ int main(int argc, char *argv[])
     app.setOrganizationName(QStringLiteral("Irisoptic"));
     app.setApplicationName(QStringLiteral("Irisoptic"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
-    app.setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon_dark.ico")));
+    app.setWindowIcon(DesktopWindowController::iconForTheme(true));
 
     const QString logDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (!logDir.isEmpty()) {
@@ -405,6 +406,12 @@ int main(int argc, char *argv[])
     if (engine.rootObjects().isEmpty()) {
         std::cerr << "Failed to load QML module Irisoptic.Desktop / Main" << std::endl;
         return 1;
+    }
+
+    if (auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        QObject *themeObj = engine.singletonInstance<QObject *>(
+            QStringLiteral("Irisoptic.Desktop"), QStringLiteral("Theme"));
+        new DesktopWindowController(mainWindow, themeObj, mainWindow);
     }
 
     if (captureScreens) {

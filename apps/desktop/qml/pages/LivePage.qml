@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import Irisoptic.Core 1.0
 import Irisoptic.Desktop
+import "../components/live/LiveChannelUtils.js" as LiveUtils
 
 Item {
     id: livePage
@@ -27,7 +28,7 @@ Item {
     property string rawStatusError: ""
     property bool errorDetailsOpen: false
     property bool addDrawerOpen: false
-    property string addMode: "playlist" // "playlist" | "channel"
+    property string addMode: "playlist"
     property string inputError: ""
     property string channelSearchQuery: ""
 
@@ -37,14 +38,10 @@ Item {
         for (var i = 0; i < playlistGroups.length; ++i) {
             var g = playlistGroups[i]
             if (g && g.channels && g.channels.length > 0) {
-                for (var j = 0; j < g.channels.length; ++j) {
-                    list.push(g.channels[j])
-                }
+                for (var j = 0; j < g.channels.length; ++j) list.push(g.channels[j])
             }
         }
-        for (var k = 0; k < customChannels.length; ++k) {
-            list.push(customChannels[k])
-        }
+        for (var k = 0; k < customChannels.length; ++k) list.push(customChannels[k])
         return list
     }
     readonly property int totalChannelCount: allChannels.length
@@ -57,9 +54,7 @@ Item {
                 list.push({
                     key: "grp_" + i,
                     name: String(g.name || ("分组 " + (i + 1))),
-                    isAll: false,
-                    isCustom: false,
-                    channels: g.channels
+                    isAll: false, isCustom: false, channels: g.channels
                 })
             }
         }
@@ -104,127 +99,32 @@ Item {
 
     function notifyHost(msg) { invokeHostToast(Window.window, String(msg || "")) }
 
-    function isSameChannel(a, b) {
-        if (!a || !b) return false
-        if (a === b) return true
-        var ua = (a.urls && a.urls.length > 0) ? String(a.urls[0] || "") : String(a.url || "")
-        var ub = (b.urls && b.urls.length > 0) ? String(b.urls[0] || "") : String(b.url || "")
-        return String(a.name || "") === String(b.name || "") && ua === ub
-    }
-
-    function isCustomChannel(channelObj) {
-        if (!channelObj) return false
-        if (activeGroupObj && activeGroupObj.isCustom) return true
-        for (var i = 0; i < customChannels.length; ++i) {
-            if (isSameChannel(customChannels[i], channelObj)) return true
-        }
-        return false
-    }
-
-    function channelUrls(channelObj) {
-        if (!channelObj) return []
-        if (channelObj.urls && channelObj.urls.length > 0) return channelObj.urls
-        return channelObj.url ? [String(channelObj.url)] : []
-    }
-
-    function channelKey(channelObj) {
-        if (!channelObj) return ""
-        var urls = channelUrls(channelObj)
-        return String(channelObj.name || "") + "::" + (urls.length > 0 ? String(urls[0] || "") : "")
-    }
-
-    function selectedLineFor(channelObj) {
-        var urls = channelUrls(channelObj)
-        if (urls.length <= 1) return 0
-        var idx = Number(channelLineMap[channelKey(channelObj)] || 0)
-        return Math.max(0, Math.min(idx, urls.length - 1))
-    }
-
     function setLineFor(channelObj, lineIdx) {
-        var urls = channelUrls(channelObj)
+        var urls = LiveUtils.channelUrls(channelObj)
         if (urls.length === 0) return
         var safeIdx = Math.max(0, Math.min(Number(lineIdx || 0), urls.length - 1))
         var nextMap = Object.assign({}, channelLineMap)
-        nextMap[channelKey(channelObj)] = safeIdx
+        nextMap[LiveUtils.channelKey(channelObj)] = safeIdx
         channelLineMap = nextMap
         selectedChannelData = channelObj
         selectedStreamLineIndex = safeIdx
-    }
-
-    function detectProto(urlStr) {
-        var lower = String(urlStr || "").toLowerCase()
-        if (lower.indexOf(".m3u8") >= 0) return "HLS"
-        if (lower.indexOf(".flv") >= 0) return "FLV"
-        if (lower.indexOf("rtmp://") === 0) return "RTMP"
-        if (lower.indexOf("rtsp://") === 0) return "RTSP"
-        return "LIVE"
-    }
-
-    function formatChannelNo(idx) {
-        var n = Math.max(0, idx) + 1
-        return n < 10 ? ("0" + n) : String(n)
-    }
-
-    function formatLiveError(rawErr) {
-        var raw = String(rawErr || "").trim()
-        if (raw.length === 0) return "当前直播源无法连接，请检查网络或切换其他直播源"
-        var lower = raw.toLowerCase()
-        if (lower.indexOf("timeout") >= 0 || lower.indexOf("timed out") >= 0) return "直播源连接超时，请检查网络或切换其他直播源"
-        if (lower.indexOf("404") >= 0 || lower.indexOf("not found") >= 0) return "直播源地址无效或已失效（404），请更换订阅链接"
-        if (lower.indexOf("401") >= 0 || lower.indexOf("403") >= 0 || lower.indexOf("unauthorized") >= 0 || lower.indexOf("forbidden") >= 0) {
-            return "直播源拒绝访问，请检查订阅权限或切换其他直播源"
-        }
-        if (lower.indexOf("network error") >= 0 || lower.indexOf("request failed") >= 0
-                || lower.indexOf("http://") >= 0 || lower.indexOf("https://") >= 0
-                || lower.indexOf("connect") >= 0 || lower.indexOf("dns") >= 0
-                || lower.indexOf("tls") >= 0 || lower.indexOf("ssl") >= 0
-                || lower.indexOf("socket") >= 0 || lower.indexOf("eof") >= 0
-                || /^[A-Za-z0-9\s:_\-\/\.\?\=&%]+$/.test(raw)) {
-            return "当前直播源无法连接，请检查网络或切换其他直播源"
-        }
-        return raw.length > 72 ? (raw.slice(0, 72) + "…") : raw
-    }
-
-    function findEpgInfo(channelObj) {
-        if (!channelObj || !xmltvGuide || !xmltvGuide.programs || xmltvGuide.programs.length === 0) return { now: "", next: "" }
-        var epgId = String(channelObj.epg_id || "").trim().toLowerCase()
-        var chName = String(channelObj.name || "").trim().toLowerCase()
-        var matchedIds = {}
-        if (epgId.length > 0) matchedIds[epgId] = true
-        var chs = xmltvGuide.channels || []
-        for (var c = 0; c < chs.length; ++c) {
-            var ec = chs[c] || {}, cid = String(ec.id || "").trim().toLowerCase()
-            if (cid === epgId || cid === chName) matchedIds[cid] = true
-            var names = ec.display_names || []
-            for (var n = 0; n < names.length; ++n) {
-                var dn = String(names[n] || "").trim().toLowerCase()
-                if (dn === chName || (epgId.length > 0 && dn === epgId)) matchedIds[cid] = true
-            }
-        }
-        var nowMs = Date.now(), nowProg = "", nextProg = "", earliestNext = 0, progs = xmltvGuide.programs || []
-        for (var p = 0; p < progs.length; ++p) {
-            var pr = progs[p] || {}, pCid = String(pr.channel_id || "").trim().toLowerCase()
-            if (!matchedIds[pCid] && pCid !== chName) continue
-            var s = Number(pr.start_ms || 0), e = Number(pr.end_ms || 0)
-            if (s <= nowMs && e > nowMs) nowProg = String(pr.title || "")
-            else if (s > nowMs && (earliestNext === 0 || s < earliestNext)) { earliestNext = s; nextProg = String(pr.title || "") }
-        }
-        return { now: nowProg, next: nextProg }
     }
 
     function openAddPanel(mode) {
         addMode = mode === "channel" ? "channel" : "playlist"
         inputError = ""
         addDrawerOpen = true
-        if (addMode === "playlist") playlistUrlField.forceActiveFocus()
-        else streamTitleField.forceActiveFocus()
+        addDrawer.focusActiveField(addMode)
     }
 
     function loadPersistedCustomChannels() {
         try {
             var parsed = JSON.parse(CoreBridge.getSetting("desktop_custom_lives_v1", "[]"))
             if (Array.isArray(parsed)) customChannels = parsed
-        } catch (e) { customChannels = [] }
+        } catch (e) {
+            console.debug("[LivePage] ignored malformed custom channels JSON:", e)
+            customChannels = []
+        }
     }
 
     function saveCustomChannels(nextList) {
@@ -270,7 +170,7 @@ Item {
         inputError = ""
         var title = String(nameText || "").trim()
         if (title.length === 0) title = "自定义直播流"
-        var entry = { name: title, url: trimmedUrl, urls: [trimmedUrl], group: "自建直连", proto: detectProto(trimmedUrl), logo: "", epg_id: "" }
+        var entry = { name: title, url: trimmedUrl, urls: [trimmedUrl], group: "自建直连", proto: LiveUtils.detectProto(trimmedUrl), logo: "", epg_id: "" }
         var next = [entry]
         for (var i = 0; i < customChannels.length && next.length < 40; ++i) {
             if (String(customChannels[i].url || "") !== trimmedUrl) next.push(customChannels[i])
@@ -287,13 +187,13 @@ Item {
         if (!channelObj) return
         var targetUrl = String(channelObj.url || ""), next = [], removed = false
         for (var i = 0; i < customChannels.length; ++i) {
-            if (!removed && isSameChannel(customChannels[i], channelObj) && String(customChannels[i].url || "") === targetUrl) {
+            if (!removed && LiveUtils.isSameChannel(customChannels[i], channelObj) && String(customChannels[i].url || "") === targetUrl) {
                 removed = true; continue
             }
             next.push(customChannels[i])
         }
         saveCustomChannels(next)
-        if (selectedChannelData && isSameChannel(selectedChannelData, channelObj)) {
+        if (selectedChannelData && LiveUtils.isSameChannel(selectedChannelData, channelObj)) {
             selectedChannelData = next.length > 0 ? next[0] : null
             selectedStreamLineIndex = 0
         }
@@ -302,7 +202,7 @@ Item {
 
     function launchChannel(channelObj, lineIdx) {
         if (!channelObj) return
-        var urls = channelUrls(channelObj)
+        var urls = LiveUtils.channelUrls(channelObj)
         if (urls.length === 0) return
         var safeIdx = Math.max(0, Math.min(Number(lineIdx || 0), urls.length - 1))
         var targetUrl = String(urls[safeIdx] || "")
@@ -324,7 +224,7 @@ Item {
         }
         var savedUrl = String(CoreBridge.getSetting("desktop_custom_live_playlist_v1", "") || "").trim()
         if (savedUrl.length > 0) {
-            if (savedUrl.indexOf("\n") < 0 && savedUrl.length < 300) playlistUrlField.text = savedUrl
+            if (savedUrl.indexOf("\n") < 0 && savedUrl.length < 300) addDrawer.setPlaylistUrl(savedUrl)
             activeSourceIndex = -1; activeSourceUrl = savedUrl; loadingPlaylist = true
             CoreBridge.loadLivePlaylistAsync(savedUrl)
         } else {
@@ -342,7 +242,7 @@ Item {
             livePage.loadingPlaylist = false
             if (!ok) {
                 livePage.rawStatusError = String(error || "未知错误")
-                livePage.statusError = livePage.formatLiveError(error)
+                livePage.statusError = LiveUtils.formatLiveError(error)
                 return
             }
             livePage.statusError = ""; livePage.rawStatusError = ""; livePage.errorDetailsOpen = false
@@ -361,7 +261,6 @@ Item {
         anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; bottom: parent.bottom; topMargin: 28 }
         spacing: 16
 
-        // 1. Workbench Header Row
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
@@ -412,7 +311,6 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            // Real-time search box (only shown when channels exist)
             TextField {
                 id: channelSearchField
                 visible: livePage.totalChannelCount > 0
@@ -460,80 +358,17 @@ Item {
             }
         }
 
-        // 2. Collapsible Optical Glass Add Drawer
-        Item {
-            visible: livePage.addDrawerOpen
-            Layout.fillWidth: true
-            Layout.preferredHeight: livePage.addDrawerOpen ? addBox.implicitHeight + 28 : 0
-
-            GlassSurface { anchors.fill: parent; variant: "surface"; radius: Theme.radiusXl; backdropSource: livePage.backdropSource }
-
-            ColumnLayout {
-                id: addBox
-                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 18; rightMargin: 18 }
-                spacing: 12
-
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    CinemaPillButton {
-                        variant: livePage.addMode === "playlist" ? "primary" : "glass"
-                        buttonHeight: 32; fontSize: Theme.fontCaption; backdropSource: livePage.backdropSource
-                        text: "导入 M3U / TXT 订阅"
-                        onClicked: livePage.openAddPanel("playlist")
-                    }
-                    CinemaPillButton {
-                        variant: livePage.addMode === "channel" ? "primary" : "glass"
-                        buttonHeight: 32; fontSize: Theme.fontCaption; backdropSource: livePage.backdropSource
-                        text: "添加直连频道"
-                        onClicked: livePage.openAddPanel("channel")
-                    }
-                    Item { Layout.fillWidth: true }
-                    Text {
-                        text: livePage.addMode === "playlist" ? "解析后按分组展示在下方工作台" : "自动持久化至本地「自建直连」"
-                        color: Theme.tx3; font.pixelSize: Theme.fontMicro
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 10; visible: livePage.addMode === "playlist"
-                    LiveInput {
-                        id: playlistUrlField
-                        Layout.fillWidth: true
-                        placeholderText: "粘贴 M3U / TXT 直播源 URL（如 https://.../iptv.m3u）"
-                        onAccepted: livePage.loadCustomPlaylist(playlistUrlField.text)
-                    }
-                    CinemaPillButton {
-                        variant: "primary"; buttonHeight: 36; fontSize: Theme.fontLabel
-                        iconName: "download"; iconSize: 13; text: "解析订阅"
-                        onClicked: livePage.loadCustomPlaylist(playlistUrlField.text)
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 10; visible: livePage.addMode === "channel"
-                    LiveInput { id: streamTitleField; Layout.preferredWidth: 190; placeholderText: "频道名称（如 CCTV-1）" }
-                    LiveInput {
-                        id: streamUrlField
-                        Layout.fillWidth: true
-                        placeholderText: "直播流地址（https://.../live.m3u8 / .flv / rtmp://）"
-                        onAccepted: livePage.addCustomChannel(streamTitleField.text, streamUrlField.text, true)
-                    }
-                    CinemaPillButton {
-                        variant: "primary"; buttonHeight: 36; fontSize: Theme.fontLabel
-                        iconName: "play"; iconSize: 13; text: "保存并放映"
-                        onClicked: livePage.addCustomChannel(streamTitleField.text, streamUrlField.text, true)
-                    }
-                }
-
-                Text {
-                    visible: livePage.inputError.length > 0
-                    Layout.fillWidth: true; text: livePage.inputError
-                    color: Theme.err; font.pixelSize: Theme.fontCaption; wrapMode: Text.WordWrap
-                }
-            }
+        LiveAddDrawer {
+            id: addDrawer
+            backdropSource: livePage.backdropSource
+            drawerOpen: livePage.addDrawerOpen
+            addMode: livePage.addMode
+            inputError: livePage.inputError
+            onModeSelected: function(mode) { livePage.openAddPanel(mode) }
+            onPlaylistSubmitted: function(urlText) { livePage.loadCustomPlaylist(urlText) }
+            onChannelSubmitted: function(nameText, urlText) { livePage.addCustomChannel(nameText, urlText, true) }
         }
 
-        // 3. Friendly Chinese Error Banner
         Rectangle {
             visible: livePage.statusError.length > 0
             Layout.fillWidth: true
@@ -570,7 +405,6 @@ Item {
             }
         }
 
-        // 4. Centered Empty State (when 0 channels are configured)
         Item {
             visible: livePage.totalChannelCount === 0
             Layout.fillWidth: true
@@ -590,14 +424,8 @@ Item {
                         color: Theme.accentSoft; opacity: 0.55
                         border.width: 1; border.color: Theme.accentLine
                     }
-                    IrisIcon {
-                        anchors.centerIn: parent; visible: !livePage.loadingPlaylist
-                        name: "live"; size: 26; color: Theme.accent
-                    }
-                    SearchSpinner {
-                        anchors.centerIn: parent; visible: livePage.loadingPlaylist
-                        implicitWidth: 22; implicitHeight: 22
-                    }
+                    IrisIcon { anchors.centerIn: parent; visible: !livePage.loadingPlaylist; name: "live"; size: 26; color: Theme.accent }
+                    SearchSpinner { anchors.centerIn: parent; visible: livePage.loadingPlaylist; implicitWidth: 22; implicitHeight: 22 }
                 }
 
                 Text {
@@ -607,8 +435,7 @@ Item {
                 }
 
                 Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                     text: livePage.loadingPlaylist
                         ? "正在拉取并解析直播源订阅与节目单，请稍候"
                         : "导入 M3U / TXT 直播源订阅链接，或添加单条 HLS / FLV / RTMP 直连流"
@@ -617,26 +444,13 @@ Item {
 
                 RowLayout {
                     visible: !livePage.loadingPlaylist
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 4
-                    spacing: 12
-
-                    CinemaPillButton {
-                        variant: "primary"; buttonHeight: 38; fontSize: Theme.fontLabel
-                        iconName: "download"; iconSize: 14; text: "导入 M3U 订阅"
-                        onClicked: livePage.openAddPanel("playlist")
-                    }
-
-                    CinemaPillButton {
-                        variant: "glass"; buttonHeight: 38; fontSize: Theme.fontLabel; backdropSource: livePage.backdropSource
-                        iconName: "plus"; iconSize: 14; text: "添加直连频道"
-                        onClicked: livePage.openAddPanel("channel")
-                    }
+                    Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 4; spacing: 12
+                    CinemaPillButton { variant: "primary"; buttonHeight: 38; fontSize: Theme.fontLabel; iconName: "download"; iconSize: 14; text: "导入 M3U 订阅"; onClicked: livePage.openAddPanel("playlist") }
+                    CinemaPillButton { variant: "glass"; buttonHeight: 38; fontSize: Theme.fontLabel; backdropSource: livePage.backdropSource; iconName: "plus"; iconSize: 14; text: "添加直连频道"; onClicked: livePage.openAddPanel("channel") }
                 }
             }
         }
 
-        // 5. Horizontal Group Tabs (shown when channels exist)
         Item {
             visible: livePage.totalChannelCount > 0
             Layout.fillWidth: true
@@ -646,21 +460,16 @@ Item {
 
             Flickable {
                 anchors.fill: parent
-                contentWidth: groupTabsContainer.width
-                contentHeight: 38
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
+                contentWidth: groupTabsContainer.width; contentHeight: 38
+                clip: true; boundsBehavior: Flickable.StopAtBounds
 
                 Item {
                     id: groupTabsContainer
-                    width: groupTabsRow.implicitWidth
-                    height: 38
+                    width: groupTabsRow.implicitWidth; height: 38
 
                     Row {
                         id: groupTabsRow
-                        height: 38
-                        spacing: 24
-
+                        height: 38; spacing: 24
                         Repeater {
                             id: groupRepeater
                             model: livePage.combinedGroups
@@ -681,8 +490,7 @@ Item {
                                 contentItem: Text {
                                     text: grpBtn.modelData.name
                                     color: grpBtn.active ? Theme.tx : (grpBtn.hovered ? Theme.tx : Theme.tx3)
-                                    font.pixelSize: Theme.fontBody
-                                    font.weight: grpBtn.active ? Font.DemiBold : Font.Medium
+                                    font.pixelSize: Theme.fontBody; font.weight: grpBtn.active ? Font.DemiBold : Font.Medium
                                     verticalAlignment: Text.AlignVCenter
                                     Behavior on color { ColorAnimation { duration: Motion.reduced ? 0 : Theme.durPressMs; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve } }
                                 }
@@ -699,10 +507,7 @@ Item {
                             return (idx >= 0 && idx < count) ? groupRepeater.itemAt(idx) : null
                         }
                         visible: targetTab !== null
-                        anchors.bottom: parent.bottom
-                        height: 2
-                        radius: 1
-                        color: Theme.accent
+                        anchors.bottom: parent.bottom; height: 2; radius: 1; color: Theme.accent
                         x: targetTab ? targetTab.x : 0
                         width: targetTab ? targetTab.width : 0
                         Behavior on x { enabled: activeTabIndicator.targetTab !== null && !Motion.reduced; SpringAnimation { spring: 5.4; damping: 0.33; epsilon: 0.5 } }
@@ -712,232 +517,21 @@ Item {
             }
         }
 
-        // 6. Adaptive 3-4 Column Channel Card Grid
-        Item {
+        LiveChannelGrid {
             visible: livePage.totalChannelCount > 0
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            GridView {
-                id: channelGrid
-                anchors { fill: parent; rightMargin: -gap }
-                topMargin: 2
-                bottomMargin: 28
-                clip: true
-                cacheBuffer: 420
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: CatalogScrollBar {}
-
-                readonly property int gap: 14
-                readonly property int columns: width >= 1040 ? 4 : (width >= 720 ? 3 : (width >= 440 ? 2 : 1))
-                cellWidth: Math.floor(width / columns)
-                cellHeight: 92 + gap
-                model: livePage.filteredChannels
-
-                delegate: Item {
-                    id: cardItem
-                    required property var modelData
-                    required property int index
-
-                    readonly property bool cardHovered: cardHover.hovered || cardMouse.containsMouse
-                    readonly property var urls: livePage.channelUrls(modelData)
-                    readonly property int activeLineIdx: livePage.selectedLineFor(modelData)
-                    readonly property string activeLineUrl: urls.length > 0 ? String(urls[Math.min(activeLineIdx, urls.length - 1)] || "") : ""
-                    readonly property string protoLabel: modelData.quality ? String(modelData.quality) : livePage.detectProto(activeLineUrl)
-                    readonly property string logoUrl: modelData.logo ? String(modelData.logo) : ""
-                    readonly property var epgInfo: livePage.findEpgInfo(modelData)
-                    readonly property bool isCustomItem: livePage.isCustomChannel(modelData)
-                    readonly property string groupBadge: (livePage.activeGroupObj && livePage.activeGroupObj.isAll && modelData.group) ? String(modelData.group) : ""
-
-                    width: Math.max(0, channelGrid.cellWidth - channelGrid.gap)
-                    height: 92
-
-                    PressScale { target: cardSurfaceWrap; pressed: cardMouse.pressed; hoverScale: 1.014; pressScale: 0.986 }
-
-                    Item {
-                        id: cardSurfaceWrap
-                        anchors.fill: parent
-
-                        GlassSurface { anchors.fill: parent; variant: "surface"; radius: Theme.radiusLg; backdropSource: livePage.backdropSource }
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: Theme.radiusLg
-                            color: cardItem.cardHovered ? Theme.fill : "transparent"
-                            border.width: 1
-                            border.color: cardItem.cardHovered ? Theme.accentLine : "transparent"
-                            Behavior on color { ColorAnimation { duration: Motion.reduced ? 0 : Theme.durPressMs; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve } }
-                            Behavior on border.color { ColorAnimation { duration: Motion.reduced ? 0 : Theme.durPressMs; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve } }
-                        }
-
-                        HoverHandler { id: cardHover }
-
-                        MouseArea {
-                            id: cardMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: livePage.launchChannel(cardItem.modelData, cardItem.activeLineIdx)
-                        }
-
-                        RowLayout {
-                            anchors { fill: parent; leftMargin: 14; rightMargin: 14; topMargin: 12; bottomMargin: 12 }
-                            spacing: 12
-
-                            // Left: Channel Number Badge or Rounded Channel Logo
-                            Rectangle {
-                                Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: Theme.radiusMd
-                                color: cardItem.cardHovered ? Theme.accentSoft : Theme.surfaceWell
-                                border.width: 1; border.color: cardItem.cardHovered ? Theme.accentLine : Theme.line
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    visible: logoImg.status !== Image.Ready
-                                    text: livePage.formatChannelNo(cardItem.index)
-                                    color: cardItem.cardHovered ? Theme.accent : Theme.tx2
-                                    font.pixelSize: Theme.fontLabel; font.weight: Font.Bold; font.features: ({ "tnum": 1 })
-                                }
-
-                                Image {
-                                    id: logoImg
-                                    anchors { fill: parent; margins: 5 }
-                                    visible: cardItem.logoUrl.length > 0 && status === Image.Ready
-                                    source: cardItem.logoUrl.length > 0 ? CoreBridge.posterImageUrl(cardItem.logoUrl) : ""
-                                    fillMode: Image.PreserveAspectFit; asynchronous: true
-                                }
-                            }
-
-                            // Center: Channel Title + EPG / Protocol + Quick Line Switcher
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 3
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: String(cardItem.modelData.name || "未命名频道")
-                                    color: Theme.tx; font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold; elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    color: cardItem.epgInfo.now.length > 0 ? Theme.tx2 : Theme.tx3
-                                    font.pixelSize: Theme.fontCaption; font.features: ({ "tnum": 1 }); elide: Text.ElideRight
-                                    text: {
-                                        if (cardItem.epgInfo.now.length > 0) return "正在播出 · " + cardItem.epgInfo.now
-                                        var parts = [cardItem.protoLabel]
-                                        if (cardItem.urls.length > 1) parts.push(cardItem.urls.length + " 条线路")
-                                        else if (cardItem.groupBadge.length > 0) parts.push(cardItem.groupBadge)
-                                        return parts.join(" · ")
-                                    }
-                                }
-
-                                Row {
-                                    visible: cardItem.urls.length > 1
-                                    Layout.topMargin: 2
-                                    spacing: 5
-                                    Repeater {
-                                        model: Math.min(cardItem.urls.length, 4)
-                                        delegate: Rectangle {
-                                            id: lineChip
-                                            required property int index
-                                            readonly property bool lineSelected: cardItem.activeLineIdx === index
-                                            width: lineLabel.implicitWidth + 12; height: 20; radius: 6
-                                            color: lineSelected ? Theme.accentSoft : (lineHover.hovered ? Theme.fill2 : Theme.fill)
-                                            border.width: 1; border.color: lineSelected ? Theme.accentLine : Theme.line
-                                            Text {
-                                                id: lineLabel
-                                                anchors.centerIn: parent
-                                                text: "线" + (lineChip.index + 1)
-                                                color: lineChip.lineSelected ? Theme.accent : Theme.tx3
-                                                font.pixelSize: Theme.fontMicro; font.weight: lineChip.lineSelected ? Font.DemiBold : Font.Medium; font.features: ({ "tnum": 1 })
-                                            }
-                                            HoverHandler { id: lineHover }
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: livePage.setLineFor(cardItem.modelData, lineChip.index)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Right: Optional Delete (Custom) + Play Indicator
-                            RowLayout {
-                                spacing: 6
-
-                                CinemaPillButton {
-                                    visible: cardItem.isCustomItem
-                                    variant: "circle"; buttonHeight: 28; iconName: "trash"; iconSize: 13
-                                    backdropSource: livePage.backdropSource
-                                    opacity: (cardItem.cardHovered || hovered) ? 0.95 : 0.45
-                                    ToolTip.visible: hovered; ToolTip.text: "删除自建频道"; Accessible.name: "删除自建频道"
-                                    Behavior on opacity { NumberAnimation { duration: Motion.reduced ? 0 : Theme.durPressMs } }
-                                    onClicked: livePage.removeCustomChannelByItem(cardItem.modelData)
-                                }
-
-                                Rectangle {
-                                    Layout.preferredWidth: 30; Layout.preferredHeight: 30; radius: 15
-                                    color: cardItem.cardHovered ? Theme.accent : Theme.fill
-                                    border.width: 1; border.color: cardItem.cardHovered ? Theme.accent : Theme.line
-                                    Behavior on color { ColorAnimation { duration: Motion.reduced ? 0 : Theme.durPressMs; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve } }
-                                    IrisIcon {
-                                        anchors { centerIn: parent; horizontalCenterOffset: 1 }
-                                        name: "play"; size: 11
-                                        color: cardItem.cardHovered ? Theme.accentTx : Theme.tx2
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Empty Search Result Overlay inside populated state
-            ColumnLayout {
-                anchors.centerIn: parent
-                width: Math.min(360, parent.width - 32)
-                visible: channelGrid.count === 0
-                spacing: 10
-
-                IrisIcon { Layout.alignment: Qt.AlignHCenter; name: "search"; size: 24; color: Theme.tx3 }
-                Text {
-                    Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                    color: Theme.tx2; font.pixelSize: Theme.fontLabel
-                    text: livePage.channelSearchQuery.trim().length > 0
-                        ? ("未找到匹配「" + livePage.channelSearchQuery.trim() + "」的频道")
-                        : "当前分组暂无可用频道"
-                }
-                RowLayout {
-                    visible: livePage.channelSearchQuery.trim().length > 0
-                    Layout.alignment: Qt.AlignHCenter
-                    spacing: 8
-                    CinemaPillButton {
-                        visible: livePage.activeGroupKey !== "all"
-                        variant: "primary"; buttonHeight: 32; fontSize: Theme.fontCaption
-                        text: "在全部频道中搜索"
-                        onClicked: livePage.activeGroupKey = "all"
-                    }
-                    CinemaPillButton {
-                        variant: "glass"; buttonHeight: 32; fontSize: Theme.fontCaption; backdropSource: livePage.backdropSource
-                        text: "清空搜索"
-                        onClicked: channelSearchField.text = ""
-                    }
-                }
-            }
-        }
-    }
-
-    component LiveInput: TextField {
-        id: inputCtrl
-        implicitHeight: 36
-        leftPadding: 12; rightPadding: 12; topPadding: 0; bottomPadding: 0
-        verticalAlignment: TextInput.AlignVCenter
-        color: Theme.tx; placeholderTextColor: Theme.tx3; font.pixelSize: Theme.fontLabel
-        selectionColor: Theme.accentSoft; selectedTextColor: Theme.tx; selectByMouse: true
-        background: Rectangle {
-            implicitHeight: 36; radius: Theme.radiusMd; color: Theme.surfaceWell
-            border.width: 1; border.color: inputCtrl.activeFocus ? Theme.accentLine : Theme.line
+            backdropSource: livePage.backdropSource
+            channels: livePage.filteredChannels
+            customChannels: livePage.customChannels
+            xmltvGuide: livePage.xmltvGuide
+            channelLineMap: livePage.channelLineMap
+            activeGroupObj: livePage.activeGroupObj
+            activeGroupKey: livePage.activeGroupKey
+            channelSearchQuery: livePage.channelSearchQuery
+            onChannelLaunched: function(ch, idx) { livePage.launchChannel(ch, idx) }
+            onChannelLineSelected: function(ch, idx) { livePage.setLineFor(ch, idx) }
+            onCustomChannelRemoved: function(ch) { livePage.removeCustomChannelByItem(ch) }
+            onSearchAllGroupsRequested: livePage.activeGroupKey = "all"
+            onClearSearchRequested: channelSearchField.text = ""
         }
     }
 }

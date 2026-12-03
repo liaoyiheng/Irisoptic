@@ -22,6 +22,16 @@ class IrisMpvView @JvmOverloads constructor(
         mpv.setOptionString("ao", "audiotrack,opensles")
         mpv.setOptionString("keep-open", "yes")
         mpv.setOptionString("cache", "yes")
+        mpv.setOptionString("cache-secs", "30")
+        mpv.setOptionString("demuxer-max-bytes", "96MiB")
+        mpv.setOptionString("demuxer-max-back-bytes", "24MiB")
+        mpv.setOptionString("demuxer-readahead-secs", "30")
+        mpv.setOptionString("network-timeout", "20")
+        mpv.setOptionString("tls-verify", "no")
+        mpv.setOptionString(
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
+        )
     }
 
     fun setHardwareDecodeEnabled(enabled: Boolean) {

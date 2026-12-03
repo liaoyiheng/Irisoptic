@@ -15,8 +15,9 @@ use crate::tmdb::{
     normalize_tmdb_region, tmdb_get_json, tmdb_image_url, tmdb_list_item_to_card,
 };
 use crate::tmdb_detail_schema::{
-    RawBrand, RawCastMember, RawCollectionDetail, RawCredits, RawDetail, RawImage,
-    RawSeasonDetail, RawVideos, RawWatchProviders,
+    RawBrand, RawCastMember, RawCollectionDetail, RawCollectionRef, RawCredits, RawDetail,
+    RawEpisodeRef, RawImage, RawImages, RawSeasonDetail, RawSeasonSummary, RawVideos,
+    RawWatchProviders,
 };
 
 fn map_tmdb_status(raw: &str) -> String {
@@ -248,6 +249,107 @@ fn extract_videos(raw: Option<&RawVideos>) -> Vec<TmdbVideoAsset> {
         .collect()
 }
 
+fn extract_detail_seasons(config: &TmdbConfig, raw_seasons: &[RawSeasonSummary]) -> Vec<TmdbSeasonSummary> {
+    let mut seasons: Vec<TmdbSeasonSummary> = raw_seasons
+        .iter()
+        .map(|s| TmdbSeasonSummary {
+            season_number: s.season_number,
+            name: s.name.trim().to_string(),
+            overview: s.overview.trim().to_string(),
+            air_date: non_empty_trimmed(s.air_date.as_deref()),
+            episode_count: s.episode_count,
+            poster_url: tmdb_image_url(config, "w780", s.poster_path.as_deref()),
+            vote_average: s.vote_average,
+        })
+        .collect();
+    seasons.sort_by_key(|s| (s.season_number == 0, s.season_number));
+    seasons
+}
+
+fn extract_detail_backdrops(config: &TmdbConfig, images: Option<&RawImages>) -> Vec<TmdbImageAsset> {
+    images
+        .map(|imgs| {
+            imgs.backdrops
+                .iter()
+                .filter(|b| !b.file_path.trim().is_empty())
+                .take(12)
+                .filter_map(|b| {
+                    Some(TmdbImageAsset {
+                        thumb_url: tmdb_image_url(config, "w780", Some(&b.file_path))?,
+                        full_url: tmdb_image_url(config, "original", Some(&b.file_path))?,
+                        width: b.width,
+                        height: b.height,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extract_detail_recommendations(
+    config: &TmdbConfig,
+    raw: &RawDetail,
+    norm_type: &str,
+) -> Vec<MediaCard> {
+    let mut recommendations: Vec<MediaCard> = Vec::new();
+    let mut seen_rec = HashSet::new();
+    for item in raw
+        .recommendations
+        .iter()
+        .flat_map(|r| r.results.iter())
+        .chain(raw.similar.iter().flat_map(|s| s.results.iter()))
+    {
+        if let Some(card) = tmdb_list_item_to_card(config, item, Some(norm_type))
+            && seen_rec.insert(card.media_key.item_id.clone())
+        {
+            recommendations.push(card);
+            if recommendations.len() == 12 {
+                break;
+            }
+        }
+    }
+    recommendations
+}
+
+fn extract_next_episode_info(ep: Option<&RawEpisodeRef>) -> (Option<String>, Option<String>) {
+    let Some(ep) = ep else {
+        return (None, None);
+    };
+    let ep_name = ep.name.trim();
+    let prefix = format!("S{:02}E{:02}", ep.season_number, ep.episode_number);
+    let label = if ep_name.is_empty() {
+        prefix
+    } else {
+        format!("{prefix} · {ep_name}")
+    };
+    (non_empty_trimmed(ep.air_date.as_deref()), Some(label))
+}
+
+fn extract_collection_info(
+    config: &TmdbConfig,
+    col: Option<&RawCollectionRef>,
+) -> (Option<u64>, Option<String>, Option<String>) {
+    match col {
+        Some(c) if c.id > 0 => (
+            Some(c.id),
+            non_empty_trimmed(Some(&c.name)),
+            tmdb_image_url(config, "original", c.backdrop_path.as_deref()),
+        ),
+        _ => (None, None, None),
+    }
+}
+
+fn map_brand_badges(config: &TmdbConfig, items: &[RawBrand]) -> Vec<TmdbBrandBadge> {
+    items
+        .iter()
+        .filter(|b| !b.name.trim().is_empty())
+        .map(|b| TmdbBrandBadge {
+            name: b.name.trim().to_string(),
+            logo_url: tmdb_image_url(config, "w154", b.logo_path.as_deref()),
+        })
+        .collect()
+}
+
 /// Fetches full movie or TV detail in a single `append_to_response` request.
 pub async fn fetch_tmdb_detail(
     fetcher: &dyn HttpFetcher,
@@ -290,6 +392,16 @@ pub async fn fetch_tmdb_detail(
     )
     .await?;
 
+    Ok(assemble_tmdb_detail(config, norm_type, tmdb_id, raw))
+}
+
+fn assemble_tmdb_detail(
+    config: &TmdbConfig,
+    norm_type: &str,
+    tmdb_id: u64,
+    raw: RawDetail,
+) -> TmdbDetail {
+    let is_tv = norm_type == "tv";
     let preferred_region =
         normalize_tmdb_region(&config.region).unwrap_or_else(|| TMDB_DEFAULT_REGION.to_string());
     let title = if is_tv {
@@ -332,97 +444,16 @@ pub async fn fetch_tmdb_detail(
             raw.credits.as_ref()
         },
     );
-
-    let mut seasons: Vec<TmdbSeasonSummary> = raw
-        .seasons
-        .iter()
-        .map(|s| TmdbSeasonSummary {
-            season_number: s.season_number,
-            name: s.name.trim().to_string(),
-            overview: s.overview.trim().to_string(),
-            air_date: non_empty_trimmed(s.air_date.as_deref()),
-            episode_count: s.episode_count,
-            poster_url: tmdb_image_url(config, "w780", s.poster_path.as_deref()),
-            vote_average: s.vote_average,
-        })
-        .collect();
-    seasons.sort_by_key(|s| (s.season_number == 0, s.season_number));
-
-    let backdrops = raw
-        .images
-        .as_ref()
-        .map(|imgs| {
-            imgs.backdrops
-                .iter()
-                .filter(|b| !b.file_path.trim().is_empty())
-                .take(12)
-                .filter_map(|b| {
-                    Some(TmdbImageAsset {
-                        thumb_url: tmdb_image_url(config, "w780", Some(&b.file_path))?,
-                        full_url: tmdb_image_url(config, "original", Some(&b.file_path))?,
-                        width: b.width,
-                        height: b.height,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut recommendations: Vec<MediaCard> = Vec::new();
-    let mut seen_rec = HashSet::new();
-    for item in raw
-        .recommendations
-        .iter()
-        .flat_map(|r| r.results.iter())
-        .chain(raw.similar.iter().flat_map(|s| s.results.iter()))
-    {
-        if let Some(card) = tmdb_list_item_to_card(config, item, Some(norm_type))
-            && seen_rec.insert(card.media_key.item_id.clone())
-        {
-            recommendations.push(card);
-            if recommendations.len() == 12 {
-                break;
-            }
-        }
-    }
-
-    let (next_episode_air_date, next_episode_label) = match raw.next_episode_to_air.as_ref() {
-        Some(ep) => {
-            let ep_name = ep.name.trim();
-            let prefix = format!("S{:02}E{:02}", ep.season_number, ep.episode_number);
-            let label = if ep_name.is_empty() {
-                prefix
-            } else {
-                format!("{prefix} · {ep_name}")
-            };
-            (non_empty_trimmed(ep.air_date.as_deref()), Some(label))
-        }
-        None => (None, None),
-    };
-
+    let seasons = extract_detail_seasons(config, &raw.seasons);
+    let backdrops = extract_detail_backdrops(config, raw.images.as_ref());
+    let recommendations = extract_detail_recommendations(config, &raw, norm_type);
+    let (next_episode_air_date, next_episode_label) =
+        extract_next_episode_info(raw.next_episode_to_air.as_ref());
     let (collection_id, collection_name, collection_backdrop_url) =
-        match raw.belongs_to_collection.as_ref() {
-            Some(c) if c.id > 0 => (
-                Some(c.id),
-                non_empty_trimmed(Some(&c.name)),
-                tmdb_image_url(config, "original", c.backdrop_path.as_deref()),
-            ),
-            _ => (None, None, None),
-        };
-
-    let map_brands = |items: &[RawBrand]| -> Vec<TmdbBrandBadge> {
-        items
-            .iter()
-            .filter(|b| !b.name.trim().is_empty())
-            .map(|b| TmdbBrandBadge {
-                name: b.name.trim().to_string(),
-                logo_url: tmdb_image_url(config, "w154", b.logo_path.as_deref()),
-            })
-            .collect()
-    };
+        extract_collection_info(config, raw.belongs_to_collection.as_ref());
 
     let id_val = if raw.id > 0 { raw.id } else { tmdb_id };
-    Ok(TmdbDetail {
+    TmdbDetail {
         media_type: norm_type.to_string(),
         tmdb_id: id_val,
         item_id: format!("{norm_type}:{id_val}"),
@@ -491,8 +522,8 @@ pub async fn fetch_tmdb_detail(
             .collect(),
         directors,
         writers,
-        networks: map_brands(&raw.networks),
-        production_companies: map_brands(&raw.production_companies),
+        networks: map_brand_badges(config, &raw.networks),
+        production_companies: map_brand_badges(config, &raw.production_companies),
         watch_providers: extract_watch_providers(
             config,
             raw.watch_providers.as_ref(),
@@ -507,7 +538,7 @@ pub async fn fetch_tmdb_detail(
         backdrops,
         videos: extract_videos(raw.videos.as_ref()),
         recommendations,
-    })
+    }
 }
 
 /// Fetches full episode list and metadata for a TV series season.

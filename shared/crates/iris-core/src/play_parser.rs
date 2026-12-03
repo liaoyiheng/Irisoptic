@@ -22,7 +22,7 @@ use html_sniffer::{decode_base64_utf8, percent_decode_unescape};
 const CHROME_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MAX_JSON_PARSERS: usize = 5;
 const JSON_PARSER_TIMEOUT: Duration = Duration::from_secs(5);
-const HTML_SNIFF_TIMEOUT: Duration = Duration::from_secs(6);
+const HTML_SNIFF_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_WEB_PARSERS: usize = 3;
 const WEB_PARSER_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -83,31 +83,17 @@ pub(super) async fn resolve_needs_parser(
         return None;
     }
 
-    // Step 3: Direct page HTML / MacCMS / 1-hop iframe sniffing.
-    if let Some((url, sniffed_headers)) = try_sniff_html_media_url(
-        fetcher.as_ref(),
+    // Step 3 & 4: Race direct page HTML/MacCMS/iframe sniffing against Type 0 Web parsers concurrently.
+    let (url, sniffed_headers) = race_sniff_and_web_parsers(
+        fetcher,
         raw_url,
         headers,
-        HTML_SNIFF_TIMEOUT,
-        cancel.clone(),
+        parses,
+        play_flag,
+        config_flags,
+        cancel,
     )
-    .await
-    {
-        return Some(ParsedPlayResult {
-            url,
-            headers: sniffed_headers,
-            subtitles: Vec::new(),
-            danmaku_url: None,
-            format_hint_override: None,
-        });
-    }
-    if cancel.is_cancelled() {
-        return None;
-    }
-
-    // Step 4: Type 0 Web parser sniffing fallback.
-    let (url, sniffed_headers) =
-        try_web_parsers(fetcher.as_ref(), raw_url, headers, parses, play_flag, cancel).await?;
+    .await?;
     Some(ParsedPlayResult {
         url,
         headers: sniffed_headers,
@@ -247,35 +233,75 @@ async fn try_json_parsers_parallel(
     winner
 }
 
-async fn try_web_parsers(
-    fetcher: &dyn HttpFetcher,
+async fn race_sniff_and_web_parsers(
+    fetcher: Arc<dyn HttpFetcher>,
     raw_url: &str,
     original_headers: &[HeaderEntry],
     parses: &[ParseEntry],
     play_flag: &str,
+    config_flags: &[String],
     cancel: CancellationToken,
 ) -> Option<(String, Vec<HeaderEntry>)> {
-    let selected = select_parsers_for_flag(parses, 0, play_flag, &[], MAX_WEB_PARSERS);
+    let selected = select_parsers_for_flag(parses, 0, play_flag, config_flags, MAX_WEB_PARSERS);
+    if selected.is_empty() {
+        return try_sniff_html_media_url(
+            fetcher.as_ref(),
+            raw_url,
+            original_headers,
+            HTML_SNIFF_TIMEOUT,
+            cancel,
+        )
+        .await;
+    }
+
+    let race_cancel = cancel.child_token();
+    let mut join_set = JoinSet::new();
+
+    {
+        let f = Arc::clone(&fetcher);
+        let page_url = raw_url.to_string();
+        let headers = original_headers.to_vec();
+        let attempt_cancel = race_cancel.child_token();
+        join_set.spawn(async move {
+            try_sniff_html_media_url(
+                f.as_ref(),
+                &page_url,
+                &headers,
+                HTML_SNIFF_TIMEOUT,
+                attempt_cancel,
+            )
+            .await
+        });
+    }
+
     for parser in selected {
-        if cancel.is_cancelled() {
-            return None;
-        }
+        let f = Arc::clone(&fetcher);
         let req_url = build_parser_request_url(&parser.url, raw_url);
         let mut req_headers = original_headers.to_vec();
         merge_headers(&mut req_headers, parser.ext_headers.clone());
-        if let Some(resolved) = try_sniff_html_media_url(
-            fetcher,
-            &req_url,
-            &req_headers,
-            WEB_PARSER_TIMEOUT,
-            cancel.clone(),
-        )
-        .await
-        {
-            return Some(resolved);
+        let attempt_cancel = race_cancel.child_token();
+        join_set.spawn(async move {
+            try_sniff_html_media_url(
+                f.as_ref(),
+                &req_url,
+                &req_headers,
+                WEB_PARSER_TIMEOUT,
+                attempt_cancel,
+            )
+            .await
+        });
+    }
+
+    let mut winner = None;
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(Some(resolved)) = joined {
+            race_cancel.cancel();
+            winner = Some(resolved);
+            break;
         }
     }
-    None
+    join_set.abort_all();
+    winner
 }
 
 pub(super) async fn try_sniff_html_media_url(

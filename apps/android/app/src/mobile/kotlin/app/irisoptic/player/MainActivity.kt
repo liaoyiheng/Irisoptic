@@ -20,7 +20,9 @@ import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     private val appViewModel: IrisAppViewModel by viewModels {
-        IrisAppViewModel.factory {
+        IrisAppViewModel.factory(
+            webSnifferHandle = IrisCoreProvider.createAndroidWebSniffer(applicationContext),
+        ) {
             IrisCoreProvider.createAndroidCore(
                 context = applicationContext,
                 isTv = false,

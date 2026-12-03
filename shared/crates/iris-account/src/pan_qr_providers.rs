@@ -32,11 +32,18 @@ pub(crate) enum ProviderSessionData {
         t: String,
         ck: String,
     },
-    Baidu { sign: String, gid: String },
+    Baidu {
+        sign: String,
+        gid: String,
+        cookie: String,
+    },
     P115 {
         uid: String,
         time: String,
         sign: String,
+    },
+    P189 {
+        uuid: String,
     },
 }
 
@@ -103,6 +110,7 @@ pub(crate) async fn start_qr_session(
         "aliyun" => start_aliyun_qr(fetcher, cancel).await,
         "baidu" => crate::pan_qr_baidu::start_baidu_qr(fetcher, cancel).await,
         "p115" => start_115_qr(fetcher, cancel).await,
+        "p189" => crate::pan_qr_p189::start_p189_qr(fetcher, cancel).await,
         other => Err(IrisError::NotSupported(format!(
             "QR login is not supported for pan '{other}'"
         ))),
@@ -122,9 +130,14 @@ pub(crate) async fn poll_qr_session(
             poll_cas_qr(fetcher, cfg, token, request_id, cancel).await
         }
         ProviderSessionData::Aliyun { t, ck } => poll_aliyun_qr(fetcher, t, ck, cancel).await,
-        ProviderSessionData::Baidu { sign, gid } => crate::pan_qr_baidu::poll_baidu_qr(fetcher, sign, gid, cancel).await,
+        ProviderSessionData::Baidu { sign, gid, cookie } => {
+            crate::pan_qr_baidu::poll_baidu_qr(fetcher, sign, gid, cookie, cancel).await
+        }
         ProviderSessionData::P115 { uid, time, sign } => {
             poll_115_qr(fetcher, uid, time, sign, cancel).await
+        }
+        ProviderSessionData::P189 { uuid } => {
+            crate::pan_qr_p189::poll_p189_qr(fetcher, uuid, cancel).await
         }
     }
 }
@@ -360,7 +373,8 @@ async fn start_115_qr(
     fetcher: &dyn HttpFetcher,
     cancel: CancellationToken,
 ) -> Result<StartedQrSession, IrisError> {
-    const URL: &str = "https://qrcodeapi.115.com/api/1.0/web/1.0/token/";
+    // Use TV login channel so scanning does not evict the user's 115 web browser session.
+    const URL: &str = "https://qrcodeapi.115.com/api/1.0/tv/1.0/token/";
     let (_, json) = send_http_and_parse_json(fetcher, "GET", URL, &[], None, cancel).await?;
     let data = json
         .get("data")
@@ -369,12 +383,13 @@ async fn start_115_qr(
     let uid = extract_non_empty_str(data, "uid", "p115")?;
     let time = extract_scalar_string(data, "time", "p115")?;
     let sign = extract_non_empty_str(data, "sign", "p115")?;
-    let qr_url = extract_non_empty_str(data, "qrcode", "p115")?;
+    let qr_url = extract_optional_str(data.get("qrcode"))
+        .unwrap_or_else(|| format!("https://115.com/scan/dg-{uid}"));
 
     Ok(StartedQrSession {
         qr_url,
         expires_in_sec: DEFAULT_EXPIRES_IN_SEC,
-        tip: "请使用 115 App 扫描二维码".to_string(),
+        tip: "请使用 115 App 扫描二维码（TV 通道不顶掉网页端）".to_string(),
         data: ProviderSessionData::P115 { uid, time, sign },
     })
 }
@@ -425,10 +440,10 @@ async fn exchange_115_login(
     uid: &str,
     cancel: CancellationToken,
 ) -> Result<PanQrPollOutcome, IrisError> {
-    const URL: &str = "https://passportapi.115.com/app/1.0/web/1.0/login/qrcode";
+    const URL: &str = "https://passportapi.115.com/app/1.0/tv/1.0/login/qrcode";
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("account", uid)
-        .append_pair("app", "web")
+        .append_pair("app", "tv")
         .finish();
 
     let (_, json) = send_http_and_parse_json(

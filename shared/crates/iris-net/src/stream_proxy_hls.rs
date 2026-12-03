@@ -101,15 +101,20 @@ pub(crate) fn parse_proxy_route(raw_path: &str) -> Option<(&str, Option<String>)
     Some((rest, None))
 }
 
-/// Rewrites relative/absolute segment, nested-playlist, and `URI="..."` attribute links
-/// inside an `#EXTM3U` playlist so every sub-request routes through `/proxy/stream/<token>/sub?u=...`
-/// with the parent stream's upstream headers intact.
-pub(crate) fn rewrite_hls_playlist(body: &str, base_url: &Url, token: &str) -> Option<String> {
+/// Rewrites an `#EXTM3U` playlist and also collects the ordered list of absolute media segment
+/// URLs (empty for master playlists containing `#EXT-X-STREAM-INF`) for concurrent prefetching.
+pub(crate) fn rewrite_hls_playlist_with_segments(
+    body: &str,
+    base_url: &Url,
+    token: &str,
+) -> Option<(String, Vec<String>)> {
     let trimmed = body.trim_start_matches('\u{feff}').trim_start();
     if !trimmed.starts_with("#EXTM3U") {
         return None;
     }
 
+    let is_master_playlist = body.contains("#EXT-X-STREAM-INF");
+    let mut segments = Vec::new();
     let mut out = String::with_capacity(body.len() + body.len() / 2);
     for raw_line in body.lines() {
         let line = raw_line.trim_end_matches('\r');
@@ -123,14 +128,19 @@ pub(crate) fn rewrite_hls_playlist(body: &str, base_url: &Url, token: &str) -> O
             out.push('\n');
             continue;
         }
-        if let Some(proxied) = build_sub_proxy_path(line_trimmed, base_url, token) {
+        if let Some((proxied, resolved_abs)) =
+            build_sub_proxy_path_with_url(line_trimmed, base_url, token)
+        {
+            if !is_master_playlist && !resolved_abs.to_ascii_lowercase().contains(".m3u8") {
+                segments.push(resolved_abs);
+            }
             out.push_str(&proxied);
         } else {
             out.push_str(line);
         }
         out.push('\n');
     }
-    Some(out)
+    Some((out, segments))
 }
 
 fn rewrite_tag_uris(line: &str, base_url: &Url, token: &str) -> String {
@@ -168,6 +178,14 @@ fn rewrite_tag_uris(line: &str, base_url: &Url, token: &str) -> String {
 }
 
 fn build_sub_proxy_path(raw_uri: &str, base_url: &Url, token: &str) -> Option<String> {
+    build_sub_proxy_path_with_url(raw_uri, base_url, token).map(|(p, _)| p)
+}
+
+fn build_sub_proxy_path_with_url(
+    raw_uri: &str,
+    base_url: &Url,
+    token: &str,
+) -> Option<(String, String)> {
     let trimmed = raw_uri.trim();
     if trimmed.is_empty() || trimmed.starts_with("data:") {
         return None;
@@ -176,5 +194,7 @@ fn build_sub_proxy_path(raw_uri: &str, base_url: &Url, token: &str) -> Option<St
     if resolved.scheme() != "http" && resolved.scheme() != "https" {
         return None;
     }
-    Some(format!("/proxy/stream/{token}/sub?u={}", encode_hex(resolved.as_str())))
+    let abs = resolved.to_string();
+    let proxied = format!("/proxy/stream/{token}/sub?u={}", encode_hex(&abs));
+    Some((proxied, abs))
 }

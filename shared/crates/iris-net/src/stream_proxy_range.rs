@@ -1,38 +1,48 @@
-//! Concurrent multi-range chunked streaming, bounded LRU block cache, and retry
-//! recovery for `StreamProxyServer`.
+//! Concurrent multi-range streaming, zero-wait initial probe streaming, and warm-up
+//! for `StreamProxyServer`.
 
-use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
+use tokio::sync::Mutex;
 use url::Url;
 
 use crate::stream_proxy::{
-    ProxyStreamSpec, StreamProxyInner, fetch_with_redirects, fetch_with_url,
-    write_passthrough_response, write_simple_response,
+    ProxyStreamSpec, StreamProxyInner, fetch_with_redirects, write_passthrough_response,
+    write_simple_response,
 };
+use crate::stream_proxy_scheduler::{SMALL_BLOCK_SIZE, adaptive_block_size};
 
-pub(crate) const BLOCK_SIZE: u64 = 512 * 1024;
+pub(crate) const BLOCK_SIZE: u64 = SMALL_BLOCK_SIZE;
 pub(crate) const MIN_CONCURRENT_FILE_SIZE: u64 = 1024 * 1024;
-const CONCURRENT_WORKERS: usize = 8;
-const CHANNEL_BUFFER_CHUNKS: usize = 4;
-const MAX_CHUNK_RETRIES: usize = 3;
-const GLOBAL_CACHE_MAX_BLOCKS: usize = 64;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProbeMeta {
     pub total_size: u64,
+    pub block_size: u64,
     pub content_type: Option<HeaderValue>,
     pub etag: Option<HeaderValue>,
     pub last_modified: Option<HeaderValue>,
-    pub resolved_url: Url,
+    resolved_url: Arc<StdMutex<Url>>,
+}
+
+impl ProbeMeta {
+    pub(crate) fn current_resolved_url(&self) -> Url {
+        self.resolved_url
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    pub(crate) fn update_resolved_url(&self, next: Url) {
+        if let Ok(mut guard) = self.resolved_url.lock() {
+            *guard = next;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -50,43 +60,6 @@ pub(crate) enum ParsedRange {
     From { start: u64 },
     /// `bytes=-suffix`
     Suffix { len: u64 },
-}
-
-#[derive(Default)]
-pub(crate) struct BlockCache {
-    entries: HashMap<(u64, u64), (u64, Bytes)>,
-    tick: u64,
-}
-
-impl BlockCache {
-    pub(crate) fn get(&mut self, stream_seq: u64, block_idx: u64) -> Option<Bytes> {
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        let entry = self.entries.get_mut(&(stream_seq, block_idx))?;
-        entry.0 = tick;
-        Some(entry.1.clone())
-    }
-
-    pub(crate) fn insert(&mut self, stream_seq: u64, block_idx: u64, data: Bytes) {
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        let key = (stream_seq, block_idx);
-        if self.entries.contains_key(&key) {
-            self.entries.insert(key, (tick, data));
-            return;
-        }
-        if self.entries.len() >= GLOBAL_CACHE_MAX_BLOCKS {
-            if let Some(oldest_key) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (t, _))| *t)
-                .map(|(k, _)| *k)
-            {
-                self.entries.remove(&oldest_key);
-            }
-        }
-        self.entries.insert(key, (tick, data));
-    }
 }
 
 pub(crate) fn parse_single_range_header(raw: &str) -> Option<ParsedRange> {
@@ -195,42 +168,27 @@ pub(crate) fn extract_probe_meta_from_response(resp: &reqwest::Response) -> Opti
         .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
     Some(ProbeMeta {
         total_size,
+        block_size: adaptive_block_size(total_size),
         content_type,
         etag,
         last_modified,
-        resolved_url: resp.url().clone(),
+        resolved_url: Arc::new(StdMutex::new(resp.url().clone())),
     })
 }
 
-/// Streams a range-capable file over `socket` using concurrent 512 KB range workers,
-/// returning `Ok(true)` if the connection can stay alive for keep-alive reuse.
-pub(crate) async fn write_concurrent_range_response(
-    socket: &mut TcpStream,
-    state: Arc<StreamProxyInner>,
-    stream_seq: u64,
-    spec: ProxyStreamSpec,
-    meta: ProbeMeta,
-    parsed_range: Option<ParsedRange>,
-    is_head: bool,
+fn build_range_response_head(
+    meta: &ProbeMeta,
+    start: u64,
+    end: u64,
+    is_partial: bool,
     keep_alive: bool,
-    prefetched_block: Option<(u64, Bytes)>,
-) -> io::Result<bool> {
-    let (start, end, is_partial) = match resolve_range_bounds(parsed_range, meta.total_size) {
-        Ok(v) => v,
-        Err(status) => {
-            let extra = format!("Content-Range: bytes */{}\r\n", meta.total_size);
-            write_simple_response(socket, status, "", Some(&extra), keep_alive).await?;
-            return Ok(keep_alive);
-        }
-    };
-
+) -> String {
     let content_len = end - start + 1;
     let status = if is_partial {
         StatusCode::PARTIAL_CONTENT
     } else {
         StatusCode::OK
     };
-
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n",
         status.as_u16(),
@@ -257,82 +215,54 @@ pub(crate) async fn write_concurrent_range_response(
     } else {
         "Connection: close\r\n\r\n"
     });
+    head
+}
 
+/// Streams a range-capable file over `socket` backed by the shared `RangeScheduler`
+/// (singleflight + decoupled background readahead + hedged tail-latency racing).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_concurrent_range_response(
+    socket: &mut TcpStream,
+    state: Arc<StreamProxyInner>,
+    stream_seq: u64,
+    spec: ProxyStreamSpec,
+    meta: ProbeMeta,
+    parsed_range: Option<ParsedRange>,
+    is_head: bool,
+    keep_alive: bool,
+) -> io::Result<bool> {
+    let (start, end, is_partial) = match resolve_range_bounds(parsed_range, meta.total_size) {
+        Ok(v) => v,
+        Err(status) => {
+            let extra = format!("Content-Range: bytes */{}\r\n", meta.total_size);
+            write_simple_response(socket, status, "", Some(&extra), keep_alive).await?;
+            return Ok(keep_alive);
+        }
+    };
+
+    let head = build_range_response_head(&meta, start, end, is_partial, keep_alive);
     socket.write_all(head.as_bytes()).await?;
     if is_head {
         socket.flush().await?;
         return Ok(keep_alive);
     }
 
-    if let Some((blk_idx, bytes)) = prefetched_block {
-        cache_insert(&state.block_cache, stream_seq, blk_idx, bytes);
-    }
-
-    let cancel = state.shutdown.child_token();
-    let (tx, mut rx) = mpsc::channel::<Result<Bytes, io::Error>>(CHANNEL_BUFFER_CHUNKS);
-    spawn_range_producer(state, stream_seq, spec, meta, start, end, tx, cancel.clone());
-
-    let mut written: u64 = 0;
-    loop {
-        let item = tokio::select! {
-            biased;
-            _ = socket.readable() => {
-                let mut peek = [0u8; 1];
-                match socket.try_read(&mut peek) {
-                    Ok(0) => {
-                        cancel.cancel();
-                        return Ok(false);
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        continue;
-                    }
-                    Err(_) => {
-                        cancel.cancel();
-                        return Ok(false);
-                    }
-                    Ok(_) => {
-                        // Unexpected pipelined bytes; keep draining until rx yields.
-                        match rx.recv().await {
-                            Some(v) => v,
-                            None => break,
-                        }
-                    }
-                }
-            }
-            next = rx.recv() => match next {
-                Some(v) => v,
-                None => break,
-            }
-        };
-        match item {
-            Ok(chunk) => {
-                if let Err(err) = socket.write_all(&chunk).await {
-                    cancel.cancel();
-                    return Err(err);
-                }
-                written += chunk.len() as u64;
-            }
-            Err(err) => {
-                cancel.cancel();
-                tracing::warn!(stream_seq, written, content_len, error = %err, "stream proxy aborted range response");
-                return Ok(false);
-            }
-        }
-    }
-    socket.flush().await?;
-    Ok(keep_alive && written == content_len)
+    let ok = stream_range_via_scheduler(socket, state, stream_seq, spec, meta, start, end).await?;
+    Ok(keep_alive && ok)
 }
 
-/// Handles the first open-ended `GET` when `ProbeState::Unknown` by requesting the first
-/// aligned block (`BLOCK_SIZE`). If upstream returns `206` for a large range-capable file,
-/// caches `ProbeMeta` + that first block and streams the rest concurrently with zero wasted RTT.
+/// Handles the first open-ended `GET` when `ProbeState::Unknown` with zero-wait first-byte
+/// streaming: sends response headers immediately upon receiving upstream `206` headers,
+/// launches parallel background workers right away, and streams the initial 512 KiB chunks
+/// directly to the player while buffering them into cache.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_initial_probe_get(
     socket: &mut TcpStream,
     state: Arc<StreamProxyInner>,
     token: &str,
     stream_seq: u64,
     spec: ProxyStreamSpec,
-    probe_cell: Arc<tokio::sync::Mutex<ProbeState>>,
+    probe_cell: Arc<Mutex<ProbeState>>,
     parsed_range: Option<ParsedRange>,
     downstream_headers: &HeaderMap,
     keep_alive: bool,
@@ -342,20 +272,19 @@ pub(crate) async fn handle_initial_probe_get(
         Some(ParsedRange::From { start }) => start,
         Some(ParsedRange::Bounded { start, .. }) => start,
         Some(ParsedRange::Suffix { .. }) => {
-            return direct_passthrough(socket, &state, token, &spec, downstream_headers, keep_alive).await;
+            return direct_passthrough(socket, &state, token, &spec, downstream_headers, keep_alive)
+                .await;
         }
     };
-    let first_block_idx = start_offset / BLOCK_SIZE;
-    let blk_start = first_block_idx * BLOCK_SIZE;
-    let blk_end = blk_start + BLOCK_SIZE - 1;
 
+    let probe_end = start_offset + SMALL_BLOCK_SIZE - 1;
     let mut probe_headers = HeaderMap::new();
-    if let Ok(v) = HeaderValue::from_str(&format!("bytes={blk_start}-{blk_end}")) {
+    if let Ok(v) = HeaderValue::from_str(&format!("bytes={start_offset}-{probe_end}")) {
         probe_headers.insert(header::RANGE, v);
     }
 
-    let upstream = match fetch_with_redirects(
-        &state.upstream,
+    let mut upstream = match fetch_with_redirects(
+        &state.range_upstream,
         &spec,
         reqwest::Method::GET,
         &probe_headers,
@@ -377,44 +306,271 @@ pub(crate) async fn handle_initial_probe_get(
         }
         if is_small_206 {
             drop(upstream);
-            return direct_passthrough(socket, &state, token, &spec, downstream_headers, keep_alive).await;
+            return direct_passthrough(socket, &state, token, &spec, downstream_headers, keep_alive)
+                .await;
         }
         return write_passthrough_response(socket, upstream, false, token, keep_alive).await;
     };
 
-    let expected_end = blk_end.min(meta.total_size - 1);
-    let expected_len = (expected_end - blk_start + 1) as usize;
-    let prefetched = match upstream.bytes().await {
-        Ok(bytes) if bytes.len() == expected_len => Some((first_block_idx, bytes)),
-        Ok(bytes) => {
-            tracing::warn!(
-                stream_seq,
-                first_block_idx,
-                got = bytes.len(),
-                expected = expected_len,
-                "stream proxy initial block truncated; will retry via chunk workers"
-            );
-            None
-        }
-        Err(err) => {
-            tracing::warn!(stream_seq, first_block_idx, error = %err, "stream proxy initial block read error");
-            None
+    *probe_cell.lock().await = ProbeState::RangeCapable(meta.clone());
+
+    let (req_start, req_end, is_partial) = match resolve_range_bounds(parsed_range, meta.total_size)
+    {
+        Ok(v) => v,
+        Err(status) => {
+            let extra = format!("Content-Range: bytes */{}\r\n", meta.total_size);
+            write_simple_response(socket, status, "", Some(&extra), keep_alive).await?;
+            return Ok(keep_alive);
         }
     };
 
-    *probe_cell.lock().await = ProbeState::RangeCapable(meta.clone());
-    write_concurrent_range_response(
+    // Write HTTP headers to the player immediately without waiting for the 512 KiB body.
+    let head = build_range_response_head(&meta, req_start, req_end, is_partial, keep_alive);
+    socket.write_all(head.as_bytes()).await?;
+
+    let expected_probe_end = probe_end.min(meta.total_size - 1);
+    let expected_probe_len = (expected_probe_end - start_offset + 1) as usize;
+    let is_aligned_full_block =
+        start_offset % meta.block_size == 0 && expected_probe_len as u64 == meta.block_size.min(meta.total_size - start_offset);
+
+    // Kick off parallel background workers immediately while block 0 streams to the player!
+    let last_block = req_end / meta.block_size;
+    let prefetch_start = if is_aligned_full_block {
+        (start_offset / meta.block_size) + 1
+    } else {
+        start_offset / meta.block_size
+    };
+    state.scheduler.schedule_readahead(
+        &state,
+        stream_seq,
+        &spec,
+        &meta,
+        prefetch_start,
+        last_block,
+    );
+
+    let max_to_send = req_end - req_start + 1;
+    let mut streamed: u64 = 0;
+    let mut cache_buf = if is_aligned_full_block {
+        Some(Vec::with_capacity(expected_probe_len))
+    } else {
+        None
+    };
+
+    while streamed < max_to_send {
+        match upstream.chunk().await {
+            Ok(Some(chunk)) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                if let Some(ref mut buf) = cache_buf {
+                    buf.extend_from_slice(&chunk);
+                }
+                let remaining = (max_to_send - streamed) as usize;
+                let take = chunk.len().min(remaining);
+                socket.write_all(&chunk[..take]).await?;
+                streamed += take as u64;
+            }
+            Ok(None) => break,
+            Err(err) => {
+                tracing::warn!(
+                    stream_seq,
+                    streamed,
+                    error = %err,
+                    "initial probe stream interrupted; seamlessly continuing via RangeScheduler"
+                );
+                cache_buf = None;
+                break;
+            }
+        }
+    }
+
+    if let Some(buf) = cache_buf {
+        if buf.len() == expected_probe_len {
+            let blk_idx = start_offset / meta.block_size;
+            state
+                .scheduler
+                .insert_cached(stream_seq, blk_idx, Bytes::from(buf));
+        }
+    }
+
+    let next_offset = req_start + streamed;
+    if next_offset > req_end {
+        socket.flush().await?;
+        return Ok(keep_alive);
+    }
+
+    let ok = stream_range_via_scheduler(
         socket,
         state,
         stream_seq,
         spec,
         meta,
-        parsed_range,
-        false,
-        keep_alive,
-        prefetched,
+        next_offset,
+        req_end,
+    )
+    .await?;
+    Ok(keep_alive && ok)
+}
+
+/// Proactively probes a newly registered non-HLS stream in the background, resolving 302
+/// redirects, caching block 0, and launching initial parallel readahead before the player connects.
+pub(crate) async fn warm_range_stream(
+    state: Arc<StreamProxyInner>,
+    stream_seq: u64,
+    spec: ProxyStreamSpec,
+    probe_cell: Arc<Mutex<ProbeState>>,
+) {
+    if state.shutdown.is_cancelled() {
+        return;
+    }
+    if !matches!(*probe_cell.lock().await, ProbeState::Unknown) {
+        return;
+    }
+
+    let mut probe_headers = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(&format!("bytes=0-{}", SMALL_BLOCK_SIZE - 1)) {
+        probe_headers.insert(header::RANGE, v);
+    }
+
+    let Ok(resp) = fetch_with_redirects(
+        &state.range_upstream,
+        &spec,
+        reqwest::Method::GET,
+        &probe_headers,
     )
     .await
+    else {
+        return;
+    };
+
+    let Some(meta) = extract_probe_meta_from_response(&resp) else {
+        return;
+    };
+
+    {
+        let mut guard = probe_cell.lock().await;
+        if matches!(*guard, ProbeState::Unknown) {
+            *guard = ProbeState::RangeCapable(meta.clone());
+        } else {
+            return;
+        }
+    }
+
+    let expected_len = SMALL_BLOCK_SIZE.min(meta.total_size) as usize;
+    let is_block0_aligned = meta.block_size == SMALL_BLOCK_SIZE;
+    let last_block = (meta.total_size - 1) / meta.block_size;
+
+    // Immediately start parallel readahead ahead of block 0.
+    state.scheduler.schedule_readahead(
+        &state,
+        stream_seq,
+        &spec,
+        &meta,
+        if is_block0_aligned { 1 } else { 0 },
+        last_block,
+    );
+
+    if is_block0_aligned {
+        if let Ok(bytes) = resp.bytes().await {
+            if bytes.len() == expected_len {
+                state.scheduler.insert_cached(stream_seq, 0, bytes);
+            }
+        }
+    }
+}
+
+async fn stream_range_via_scheduler(
+    socket: &mut TcpStream,
+    state: Arc<StreamProxyInner>,
+    stream_seq: u64,
+    spec: ProxyStreamSpec,
+    meta: ProbeMeta,
+    req_start: u64,
+    req_end: u64,
+) -> io::Result<bool> {
+    let cancel = state.shutdown.child_token();
+    let first_block = req_start / meta.block_size;
+    let last_block = req_end / meta.block_size;
+
+    for blk_idx in first_block..=last_block {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+
+        // Keep the decoupled background sliding window filled ahead of current playback cursor.
+        state.scheduler.schedule_readahead(
+            &state,
+            stream_seq,
+            &spec,
+            &meta,
+            blk_idx + 1,
+            last_block,
+        );
+
+        let block_res = tokio::select! {
+            biased;
+            _ = wait_for_client_disconnect(socket) => {
+                cancel.cancel();
+                return Ok(false);
+            }
+            res = state.scheduler.fetch_block_for_reader(
+                &state,
+                stream_seq,
+                &spec,
+                &meta,
+                blk_idx,
+                &cancel,
+            ) => res,
+        };
+
+        let block_bytes = match block_res {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!(
+                    stream_seq,
+                    blk_idx,
+                    error = %err,
+                    "stream proxy aborted range response"
+                );
+                return Ok(false);
+            }
+        };
+
+        let blk_start = blk_idx * meta.block_size;
+        let slice_start = req_start.saturating_sub(blk_start) as usize;
+        let blk_end = (blk_start + block_bytes.len() as u64).saturating_sub(1);
+        let slice_end = (req_end.min(blk_end) - blk_start + 1) as usize;
+        if slice_start >= slice_end || slice_end > block_bytes.len() {
+            return Ok(false);
+        }
+
+        if let Err(err) = socket.write_all(&block_bytes[slice_start..slice_end]).await {
+            cancel.cancel();
+            return Err(err);
+        }
+    }
+
+    socket.flush().await?;
+    Ok(true)
+}
+
+async fn wait_for_client_disconnect(socket: &TcpStream) {
+    loop {
+        if socket.readable().await.is_err() {
+            return;
+        }
+        let mut peek = [0u8; 1];
+        match socket.peek(&mut peek).await {
+            Ok(0) => return,
+            Ok(_) => {
+                // Keep-alive pipelined bytes waiting; do not treat as disconnect.
+                std::future::pending::<()>().await;
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(_) => return,
+        }
+    }
 }
 
 async fn direct_passthrough(
@@ -425,213 +581,18 @@ async fn direct_passthrough(
     downstream_headers: &HeaderMap,
     keep_alive: bool,
 ) -> io::Result<bool> {
-    match fetch_with_redirects(&state.upstream, spec, reqwest::Method::GET, downstream_headers).await
+    match fetch_with_redirects(
+        &state.upstream,
+        spec,
+        reqwest::Method::GET,
+        downstream_headers,
+    )
+    .await
     {
         Ok(resp) => write_passthrough_response(socket, resp, false, token, keep_alive).await,
         Err((status, msg)) => {
             write_simple_response(socket, status, &msg, None, false).await?;
             Ok(false)
         }
-    }
-}
-
-fn spawn_range_producer(
-    state: Arc<StreamProxyInner>,
-    stream_seq: u64,
-    spec: ProxyStreamSpec,
-    meta: ProbeMeta,
-    req_start: u64,
-    req_end: u64,
-    tx: mpsc::Sender<Result<Bytes, io::Error>>,
-    cancel: CancellationToken,
-) {
-    tokio::spawn(async move {
-        let first_block = req_start / BLOCK_SIZE;
-        let last_block = req_end / BLOCK_SIZE;
-        let mut next_to_spawn = first_block;
-        let mut inflight: VecDeque<(u64, tokio::task::JoinHandle<Result<Bytes, io::Error>>)> =
-            VecDeque::with_capacity(CONCURRENT_WORKERS);
-
-        loop {
-            while inflight.len() < CONCURRENT_WORKERS && next_to_spawn <= last_block {
-                let blk_idx = next_to_spawn;
-                next_to_spawn += 1;
-                let handle = spawn_block_task(
-                    Arc::clone(&state),
-                    stream_seq,
-                    spec.clone(),
-                    meta.clone(),
-                    blk_idx,
-                    cancel.clone(),
-                );
-                inflight.push_back((blk_idx, handle));
-            }
-
-            let Some((blk_idx, mut handle)) = inflight.pop_front() else {
-                break;
-            };
-
-            let block_res = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    handle.abort();
-                    break;
-                }
-                joined = &mut handle => match joined {
-                    Ok(res) => res,
-                    Err(err) => Err(io::Error::other(format!("chunk task join error: {err}"))),
-                }
-            };
-
-            let block_bytes = match block_res {
-                Ok(b) => b,
-                Err(err) => {
-                    let _ = tx.send(Err(err)).await;
-                    break;
-                }
-            };
-
-            let blk_start = blk_idx * BLOCK_SIZE;
-            let slice_start = req_start.saturating_sub(blk_start) as usize;
-            let blk_end = (blk_start + block_bytes.len() as u64).saturating_sub(1);
-            let slice_end = (req_end.min(blk_end) - blk_start + 1) as usize;
-            let slice = block_bytes.slice(slice_start..slice_end);
-
-            let send_ok = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => false,
-                res = tx.send(Ok(slice)) => res.is_ok(),
-            };
-            if !send_ok {
-                break;
-            }
-        }
-
-        cancel.cancel();
-        for (_, h) in inflight {
-            h.abort();
-        }
-    });
-}
-
-fn spawn_block_task(
-    state: Arc<StreamProxyInner>,
-    stream_seq: u64,
-    spec: ProxyStreamSpec,
-    meta: ProbeMeta,
-    block_idx: u64,
-    cancel: CancellationToken,
-) -> tokio::task::JoinHandle<Result<Bytes, io::Error>> {
-    tokio::spawn(async move {
-        if let Some(cached) = cache_get(&state.block_cache, stream_seq, block_idx) {
-            return Ok(cached);
-        }
-
-        let blk_start = block_idx * BLOCK_SIZE;
-        let blk_end = (blk_start + BLOCK_SIZE - 1).min(meta.total_size - 1);
-        let expected_len = (blk_end - blk_start + 1) as usize;
-        let mut range_hdrs = HeaderMap::new();
-        range_hdrs.insert(
-            header::RANGE,
-            HeaderValue::from_str(&format!("bytes={blk_start}-{blk_end}"))
-                .expect("valid range header"),
-        );
-
-        let mut last_err = String::new();
-        for attempt in 0..MAX_CHUNK_RETRIES {
-            if cancel.is_cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "stream cancelled"));
-            }
-            if attempt > 0 {
-                let backoff = Duration::from_millis(250 * (1u64 << (attempt - 1)));
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {
-                        return Err(io::Error::new(io::ErrorKind::Interrupted, "stream cancelled"));
-                    }
-                    _ = tokio::time::sleep(backoff) => {}
-                }
-            }
-
-            let resp_res = if attempt == 0 {
-                fetch_with_url(
-                    &state.upstream,
-                    &spec,
-                    &meta.resolved_url,
-                    reqwest::Method::GET,
-                    &range_hdrs,
-                )
-                .await
-            } else {
-                fetch_with_redirects(&state.upstream, &spec, reqwest::Method::GET, &range_hdrs)
-                    .await
-            };
-
-            let resp = match resp_res {
-                Ok(r) => r,
-                Err((status, msg)) => {
-                    last_err = format!("upstream {status}: {msg}");
-                    tracing::warn!(stream_seq, block_idx, attempt, err = %last_err, "chunk request failed, retrying");
-                    continue;
-                }
-            };
-
-            let status = resp.status().as_u16();
-            if status != 206
-                && !(status == 200 && blk_start == 0 && expected_len as u64 == meta.total_size)
-            {
-                last_err = format!("unexpected upstream HTTP {status} for block {block_idx}");
-                tracing::warn!(stream_seq, block_idx, attempt, status, "chunk unexpected status, retrying");
-                continue;
-            }
-
-            let body_res = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    return Err(io::Error::new(io::ErrorKind::Interrupted, "stream cancelled"));
-                }
-                b = resp.bytes() => b,
-            };
-
-            match body_res {
-                Ok(bytes) if bytes.len() == expected_len => {
-                    cache_insert(&state.block_cache, stream_seq, block_idx, bytes.clone());
-                    return Ok(bytes);
-                }
-                Ok(bytes) => {
-                    last_err = format!(
-                        "truncated upstream chunk {block_idx}: got {} of {expected_len} bytes",
-                        bytes.len()
-                    );
-                    tracing::warn!(
-                        stream_seq,
-                        block_idx,
-                        attempt,
-                        got = bytes.len(),
-                        expected = expected_len,
-                        "truncated chunk, retrying"
-                    );
-                }
-                Err(err) => {
-                    last_err = format!("chunk {block_idx} stream read error: {err}");
-                    tracing::warn!(stream_seq, block_idx, attempt, error = %err, "chunk body read error, retrying");
-                }
-            }
-        }
-
-        Err(io::Error::new(io::ErrorKind::UnexpectedEof, last_err))
-    })
-}
-
-fn cache_get(cache: &StdMutex<BlockCache>, stream_seq: u64, block_idx: u64) -> Option<Bytes> {
-    cache
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.get(stream_seq, block_idx))
-}
-
-fn cache_insert(cache: &StdMutex<BlockCache>, stream_seq: u64, block_idx: u64, data: Bytes) {
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(stream_seq, block_idx, data);
     }
 }

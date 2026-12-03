@@ -76,6 +76,7 @@ fun MobileTitleDetailPage(
     onCleanupPanTemp: (String) -> Unit = {},
     onRetryPanNotice: (() -> Unit)? = null,
     onDismissPanNotice: () -> Unit = {},
+    siteUnplayable: Boolean = false,
 ) {
     BackHandler(onBack = onBack)
     val palette = IrisTheme.palette
@@ -122,6 +123,7 @@ fun MobileTitleDetailPage(
                     isLoading && detail == null -> LoadingBlock("正在加载详情…")
                     error != null -> EmptyStateCard("加载详情失败", error)
                     detail == null -> EmptyStateCard("暂无详情数据", "请返回重试或切换其他站点")
+                    siteUnplayable -> EmptyStateCard("该站暂不可用", "当前站点暂不支持播放，请切换其他片源站")
                     else -> {
                         PhoneRouteSelectorSection(detail.lines, safeLineIdx, historyLineIndex, lineProbeMap, isProbingLines, routesExpanded, { routesExpanded = !routesExpanded }, onReprobeLines, onSelectLine)
                         if (activeLine != null) {
@@ -138,7 +140,9 @@ fun MobileTitleDetailPage(
             }
         }
         DetailTopActionBar(fromSearch, isFavorite, !fromSearch && onOpenMultiSite != null && detail != null, onBack, { detail?.title?.let { onOpenMultiSite?.invoke(it) } }, { detail?.let(onToggleFavorite) }, Modifier.align(Alignment.TopCenter))
-        DetailBottomPlayBar(detail, activeLine, currentEpisode, isResolvingEpisode, { if (detail != null && activeLine != null && currentEpisode != null) onPlayEpisode(detail, activeLine, currentEpisode) }, Modifier.align(Alignment.BottomCenter))
+        if (!siteUnplayable) {
+            DetailBottomPlayBar(detail, activeLine, currentEpisode, isResolvingEpisode, { if (detail != null && activeLine != null && currentEpisode != null) onPlayEpisode(detail, activeLine, currentEpisode) }, Modifier.align(Alignment.BottomCenter))
+        }
     }
 }
 

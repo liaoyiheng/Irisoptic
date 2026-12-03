@@ -78,6 +78,26 @@ function extractUaRef(headersList) {
     return { ua: ua, ref: ref }
 }
 
+function extractUrlOrigin(rawUrl) {
+    var m = String(rawUrl || "").trim().match(/^(https?):\/\/([^\/?#]+)/i)
+    return m ? (m[1].toLowerCase() + "://" + m[2] + "/") : ""
+}
+
+function isLocalProxyUrl(rawUrl) {
+    return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(rawUrl || "").trim())
+}
+
+function ensurePlayReferer(headersList, playUrl, pageUrl) {
+    var out = buildFullHeaders(headersList, "", "")
+    for (var i = 0; i < out.length; ++i) {
+        if (String(out[i].name || "").toLowerCase() === "referer") return out
+    }
+    var fallbackRef = extractUrlOrigin(pageUrl)
+    if (fallbackRef.length === 0 && !isLocalProxyUrl(playUrl)) fallbackRef = extractUrlOrigin(playUrl)
+    if (fallbackRef.length > 0) out.push({ name: "Referer", value: fallbackRef })
+    return out
+}
+
 function parsePlayTargetArgs(argCount, arg0, arg1, arg2, arg3, arg4, arg5) {
     var urlPattern = /^(https?:\/\/|ffmpeg:\/\/|file:\/\/|[a-zA-Z]:[\\/])/i
     var isCompactSig = argCount <= 4

@@ -25,11 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.irisoptic.designsystem.IrisGlassVariant
+import app.irisoptic.designsystem.IrisHistoryThumbStore
 import app.irisoptic.designsystem.IrisTheme
 import app.irisoptic.designsystem.irisGlass
 import app.irisoptic.designsystem.irisPrismFocusRing
@@ -39,6 +41,7 @@ import app.irisoptic.featurestate.IrisUiState
 import app.irisoptic.featurestate.NavTab
 import app.irisoptic.featurestate.SiteSearchGroup
 import app.irisoptic.featurestate.SiteSearchState
+import app.irisoptic.featurestate.isUnplayableSite
 import uniffi.iris_ffi.FfiDlnaDevice
 import uniffi.iris_ffi.FfiEpisodeItem
 import uniffi.iris_ffi.FfiMediaCard
@@ -103,14 +106,21 @@ internal fun TvWorkspace(
             onBack = onBackFromSearch,
         )
         NavTab.Mine -> Box(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+            val context = LocalContext.current
             TvMineScreen(
                 state = state,
                 section = mineSection,
                 onOpenDetail = onOpenDetail,
                 onRemoveFavorite = viewModel::removeFavorite,
                 onResumeWatchHistory = viewModel::resumeWatchHistory,
-                onDeleteWatchHistoryItem = viewModel::deleteWatchHistoryItem,
-                onClearWatchHistory = viewModel::clearWatchHistory,
+                onDeleteWatchHistoryItem = { siteKey, itemId ->
+                    IrisHistoryThumbStore.deleteThumb(context, siteKey, itemId)
+                    viewModel.deleteWatchHistoryItem(siteKey, itemId)
+                },
+                onClearWatchHistory = {
+                    IrisHistoryThumbStore.clearAll(context)
+                    viewModel.clearWatchHistory()
+                },
                 onOpenLocalPlayer = onOpenLocalPlayer,
             )
         }
@@ -252,6 +262,7 @@ internal fun TvRootDetail(
         onOpenPanSettings = onOpenPanSettings,
         onCleanupPanTemp = viewModel::cleanupPanTemp,
         onDismissPanNotice = viewModel::dismissPanNotice,
+        siteUnplayable = state.activeSites.firstOrNull { it.key == activeSiteKey }?.isUnplayableSite() == true,
     )
 }
 
@@ -337,6 +348,8 @@ internal fun TvRootPlayback(
             onCastCurrent = viewModel::castCurrent,
             playbackPrefs = state.playbackPrefs,
             isLive = req.isLive,
+            historySiteKey = req.siteKey,
+            historyItemId = req.itemId,
             skipIntroMs = req.skipIntroMs,
             skipOutroMs = req.skipOutroMs,
             effectiveStartMs = req.effectiveStartMs,

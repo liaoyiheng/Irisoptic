@@ -1,6 +1,7 @@
 package app.irisoptic.featurestate
 
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.iris_ffi.FfiEpisodeItem
 import uniffi.iris_ffi.FfiIrisCoreInterface
 import uniffi.iris_ffi.FfiMediaDetail
@@ -59,13 +60,10 @@ internal class IrisPlaybackRecoveryOps(
             return true
         }
 
-        if (!state.playbackPrefs.autoFallbackLine) {
-            host.updateState { it.copy(playerSwitchNotice = null) }
-            return false
-        }
-        if (lines.size <= 1) return false
-        if (host.autoSwitchAttempts >= IrisAppViewModel.MAX_AUTO_SWITCH_ATTEMPTS) {
-            host.updateState { it.copy(playerSwitchNotice = null) }
+        if (!state.playbackPrefs.autoFallbackLine || lines.size <= 1 || host.autoSwitchAttempts >= IrisAppViewModel.MAX_AUTO_SWITCH_ATTEMPTS) {
+            if (!state.playbackPrefs.autoFallbackLine || host.autoSwitchAttempts >= IrisAppViewModel.MAX_AUTO_SWITCH_ATTEMPTS) {
+                host.updateState { it.copy(playerSwitchNotice = null) }
+            }
             return false
         }
 
@@ -100,6 +98,31 @@ internal class IrisPlaybackRecoveryOps(
             )
         }
 
+        launchFallbackLineSequence(
+            activeCore = activeCore,
+            detail = detail,
+            lines = lines,
+            targetEpisodeName = state.activePlayerEpisodeName,
+            autoFallbackEnabled = state.playbackPrefs.autoFallbackLine,
+            errorKind = errorKind,
+            safePositionMs = safePositionMs,
+            firstCandidate = firstCandidate,
+            firstNotice = firstNotice,
+        )
+        return true
+    }
+
+    private fun launchFallbackLineSequence(
+        activeCore: FfiIrisCoreInterface,
+        detail: FfiMediaDetail,
+        lines: List<FfiPlayLine>,
+        targetEpisodeName: String,
+        autoFallbackEnabled: Boolean,
+        errorKind: FfiPlayerErrorKind,
+        safePositionMs: Long,
+        firstCandidate: LineEpisodeCandidate,
+        firstNotice: String,
+    ) {
         host.playbackJob?.cancel()
         host.playbackJob = host.scope.launch(host.ioDispatcher) {
             var candidate = firstCandidate
@@ -142,12 +165,7 @@ internal class IrisPlaybackRecoveryOps(
                 }
 
                 if (host.autoSwitchAttempts >= IrisAppViewModel.MAX_AUTO_SWITCH_ATTEMPTS) {
-                    host.updateState {
-                        it.copy(
-                            isResolvingEpisode = false,
-                            playerSwitchNotice = null,
-                        )
-                    }
+                    clearResolvingNotice()
                     return@launch
                 }
 
@@ -155,18 +173,13 @@ internal class IrisPlaybackRecoveryOps(
                     activeCore = activeCore,
                     lines = lines,
                     currentLineIndex = candidate.lineIndex,
-                    targetEpisodeName = state.activePlayerEpisodeName,
+                    targetEpisodeName = targetEpisodeName,
                     fallbackEpisodeIndex = host.activePlayerEpisodeIndex,
                     errorKind = errorKind,
-                    autoSwitchEnabled = state.playbackPrefs.autoFallbackLine,
+                    autoSwitchEnabled = autoFallbackEnabled,
                 )
                 if (next == null) {
-                    host.updateState {
-                        it.copy(
-                            isResolvingEpisode = false,
-                            playerSwitchNotice = null,
-                        )
-                    }
+                    clearResolvingNotice()
                     return@launch
                 }
 
@@ -180,7 +193,15 @@ internal class IrisPlaybackRecoveryOps(
                 host.updateState { it.copy(playerSwitchNotice = notice) }
             }
         }
-        return true
+    }
+
+    private fun clearResolvingNotice() {
+        host.updateState {
+            it.copy(
+                isResolvingEpisode = false,
+                playerSwitchNotice = null,
+            )
+        }
     }
 
     private fun tryStartupQualityFallback(
@@ -337,6 +358,8 @@ internal class IrisPlaybackRecoveryOps(
     private companion object {
         const val STARTUP_POSITION_THRESHOLD_MS = 2_000L
         const val MAX_MID_PLAYBACK_REFRESH_ATTEMPTS = 2
+        const val MAX_FALLBACK_LINE_PROBES = 4
+        const val FALLBACK_LINE_RESOLVE_TIMEOUT_MS = 4_000L
         val EXPIRED_LINK_HTTP_CODES = setOf(403, 404, 410)
         val EXPIRED_LINK_ERROR_KEYWORDS = listOf(
             "403", "410", "forbidden", "expired", "expire", "过期", "失效", "签名", "token", "source error", "unexpectedendofinput",
@@ -447,22 +470,27 @@ internal class IrisPlaybackRecoveryOps(
         episode: FfiEpisodeItem,
     ): ResolvedFallbackLine? {
         val epIdx = failedLine.episodes.indexOfFirst { it.key == episode.key || it.name == episode.name }
+        var probed = 0
         for ((idx, otherLine) in detail.lines.withIndex()) {
             if (otherLine.key == failedLine.key) continue
+            if (probed >= MAX_FALLBACK_LINE_PROBES) break
             val matchedIdx = IrisViewModelHelpers.matchEpisodeIndexForLine(
                 line = otherLine,
                 targetEpisodeName = episode.name,
                 fallbackIndex = epIdx.coerceAtLeast(0),
             )
             val matchedEp = otherLine.episodes.getOrNull(matchedIdx) ?: continue
-            val outcome = runCatching {
-                activeCore.resolveEpisode(
-                    siteKey = detail.mediaKey.siteKey,
-                    itemId = detail.mediaKey.itemId,
-                    lineKey = otherLine.key,
-                    episode = matchedEp,
-                )
-            }.getOrNull()
+            probed += 1
+            val outcome = withTimeoutOrNull(FALLBACK_LINE_RESOLVE_TIMEOUT_MS) {
+                runCatching {
+                    activeCore.resolveEpisode(
+                        siteKey = detail.mediaKey.siteKey,
+                        itemId = detail.mediaKey.itemId,
+                        lineKey = otherLine.key,
+                        episode = matchedEp,
+                    )
+                }.getOrNull()
+            }
             if (outcome is FfiResolveOutcome.Direct) {
                 return ResolvedFallbackLine(
                     lineIndex = idx,

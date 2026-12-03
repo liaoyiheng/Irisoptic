@@ -9,6 +9,7 @@ use crate::driver::{
     PanContext, PanDriver, PanEpisodeToken, PanError, PanPlayResolved, PanResolvedStream,
     PanShareFile, PanShareListOutcome, PanShareRef, PanVerifyOutcome, cred_str, http_text_request,
 };
+use crate::drivers::p189_tv::{TvSession, tv_get_download_url, verify_tv_session};
 use crate::drivers::{capability, field};
 
 const P189_API_BASE: &str = "https://cloud.189.cn/api";
@@ -40,7 +41,7 @@ impl PanDriver for P189Driver {
             self.display_name(),
             vec![field(
                 "cookie", "Cookie", "password", false,
-                "公开分享免登直播；需登录的分享请粘贴 cloud.189.cn Cookie",
+                "支持扫码登录（推荐）；公开分享免登直链，也可手动粘贴 cloud.189.cn Cookie",
             )],
         )
     }
@@ -48,8 +49,11 @@ impl PanDriver for P189Driver {
     fn requires_auth_for_list(&self) -> bool { false }
 
     async fn verify(&self, ctx: &PanContext<'_>) -> Result<PanVerifyOutcome, PanError> {
+        if let Some(tv) = TvSession::from_creds(ctx.creds) {
+            return verify_tv_session(ctx, tv).await;
+        }
         let cookie = cred_str(ctx.creds, &["cookie"])
-            .ok_or_else(|| PanError::AuthRequired { pan: "p189".into(), message: "未配置天翼云盘 Cookie".into() })?;
+            .ok_or_else(|| PanError::AuthRequired { pan: "p189".into(), message: "未配置天翼云盘登录凭证，请扫码或填写 Cookie".into() })?;
 
         let brief_url = format!("{P189_API_BASE}/portal/v2/getUserBriefInfo.action");
         let brief = p189_get_json(ctx, &brief_url, Some(cookie)).await?;
@@ -118,15 +122,30 @@ impl PanDriver for P189Driver {
         token: &PanEpisodeToken,
     ) -> Result<PanPlayResolved, PanError> {
         let cookie = cred_str(ctx.creds, &["cookie"]);
+        let mut tv = TvSession::from_creds(ctx.creds);
         let (fid, name, share_id) = self.ensure_play_target(ctx, token).await?;
 
-        let dl_url = build_url(
-            &format!("{P189_API_BASE}/open/file/getFileDownloadUrl.action"),
-            &[("fileId", &fid), ("dt", "1"), ("shareId", &share_id)],
-        )?;
-        let json = p189_get_json(ctx, &dl_url, cookie).await?;
+        let json = if cookie.is_none() && tv.is_some() {
+            let tv_ref = tv.as_mut().unwrap();
+            tv_get_download_url(ctx, tv_ref, &fid, &share_id).await?
+        } else {
+            let dl_url = build_url(
+                &format!("{P189_API_BASE}/open/file/getFileDownloadUrl.action"),
+                &[("fileId", &fid), ("dt", "1"), ("shareId", &share_id)],
+            )?;
+            let web_json = p189_get_json(ctx, &dl_url, cookie).await?;
+            if is_invalid_session(&web_json) {
+                if let Some(tv_ref) = tv.as_mut() {
+                    tv_get_download_url(ctx, tv_ref, &fid, &share_id).await?
+                } else {
+                    return Err(auth_error(cookie.is_some()));
+                }
+            } else {
+                web_json
+            }
+        };
         if is_invalid_session(&json) {
-            return Err(auth_error(cookie.is_some()));
+            return Err(auth_error(cookie.is_some() || tv.is_some()));
         }
         if !is_res_ok(&json) {
             return Err(share_err(api_err_msg(&json, "获取天翼云盘下载直链失败")));
@@ -142,7 +161,7 @@ impl PanDriver for P189Driver {
                 format: name.as_deref().and_then(video_ext), adaptive: false,
                 needs_proxy: true, ttl_seconds: 1800,
             }],
-            updated_creds: None,
+            updated_creds: tv.as_ref().and_then(|s| s.updated_creds(ctx.creds)),
         })
     }
 }
@@ -481,5 +500,37 @@ mod tests {
         assert_eq!(ok.result.nickname.as_deref(), Some("电信用户"));
         assert_eq!(ok.result.used_bytes, Some(1024));
         assert_eq!(ok.result.total_bytes, Some(1099511627776));
+    }
+
+    #[tokio::test]
+    async fn verify_tv_qr_session_and_refresh_on_expired() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let fetcher = MockFetcher(Box::new(move |req| {
+            if req.url.contains("getUserSizeInfo.action") {
+                assert!(req.headers.iter().any(|h| h.name == "Signature"));
+                if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return json_resp(200, r#"{"errorCode":"InvalidSessionKey"}"#);
+                }
+                return json_resp(200, r#"{"account":"189****0000","cloudCapacityInfo":{"usedSize":512,"totalSize":2048}}"#);
+            }
+            if req.url.contains("loginFamilyMerge.action") {
+                assert!(req.headers.iter().any(|h| h.name == "AppSignature"));
+                return json_resp(200, r#"{"sessionKey":"sk_new","sessionSecret":"ss_new"}"#);
+            }
+            json_resp(404, "{}")
+        }));
+        let creds = BTreeMap::from([
+            ("session_key".into(), "sk_old".into()),
+            ("session_secret".into(), "ss_old".into()),
+            ("access_token".into(), "at_189".into()),
+        ]);
+        let ctx = PanContext { fetcher: &fetcher, creds: &creds, cancel: CancellationToken::new() };
+        let out = P189Driver.verify(&ctx).await.unwrap();
+        assert!(out.result.valid);
+        assert_eq!(out.result.used_bytes, Some(512));
+        let updated = out.updated_creds.unwrap();
+        assert_eq!(updated.get("session_key").map(String::as_str), Some("sk_new"));
+        assert_eq!(updated.get("session_secret").map(String::as_str), Some("ss_new"));
     }
 }

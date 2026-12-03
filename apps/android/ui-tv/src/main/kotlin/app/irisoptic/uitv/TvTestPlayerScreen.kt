@@ -68,6 +68,8 @@ fun TvTestPlayerScreen(
     onCastCurrent: (FfiDlnaDevice, String) -> Unit = { _, _ -> },
     playbackPrefs: IrisPlaybackPrefs = IrisPlaybackPrefs(),
     isLive: Boolean = false,
+    historySiteKey: String = "",
+    historyItemId: String = "",
     skipIntroMs: Long = 0L,
     skipOutroMs: Long = 0L,
     effectiveStartMs: Long = initialStartPositionMs,
@@ -115,6 +117,9 @@ fun TvTestPlayerScreen(
     val feedback = remember(context) { TvPlayerFeedback(context.getSystemService(AudioManager::class.java)) }
     val latestReportProgress by rememberUpdatedState(onReportProgress)
     val latestIsLive by rememberUpdatedState(isLive)
+    val latestIncognito by rememberUpdatedState(playbackPrefs.incognitoMode)
+    val latestHistorySiteKey by rememberUpdatedState(historySiteKey)
+    val latestHistoryItemId by rememberUpdatedState(historyItemId)
 
     val mappedDanmakuItems = remember(danmakuItems) { mapTvDanmakuItems(danmakuItems) }
 
@@ -152,6 +157,13 @@ fun TvTestPlayerScreen(
         if (progress.durationMs > 0L) {
             val pos = (overridePositionMs ?: progress.positionMs).coerceIn(0L, progress.durationMs)
             latestReportProgress(pos, progress.durationMs, force)
+        }
+        if (!latestIncognito && latestHistorySiteKey.isNotBlank() && latestHistoryItemId.isNotBlank()) {
+            controller.captureHistoryThumbnail(
+                siteKey = latestHistorySiteKey,
+                itemId = latestHistoryItemId,
+                force = force,
+            )
         }
     }
 

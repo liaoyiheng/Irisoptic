@@ -42,6 +42,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import app.irisoptic.designsystem.IrisCinemaButton
 import app.irisoptic.designsystem.IrisCinemaButtonVariant
 import app.irisoptic.designsystem.IrisGlassVariant
+import app.irisoptic.designsystem.IrisHistoryThumbStore
 import app.irisoptic.designsystem.IrisMotionTokens
 import app.irisoptic.designsystem.IrisTheme
 import app.irisoptic.designsystem.IrisTypography
@@ -169,11 +171,18 @@ internal fun TvHomeScreen(
 
         if (state.watchHistory.isNotEmpty()) {
             item(key = "home-continue", contentType = "tv_home_continue") {
+                val context = LocalContext.current
                 TvHomeContinueRow(
                     state = state,
                     onResumeHistory = onResumeHistory,
                     onFocusRecord = { record ->
-                        focusedArtwork = record.posterUrl to record.title
+                        val preferred = IrisHistoryThumbStore.resolvePreferredArtworkUrl(
+                            context = context,
+                            siteKey = record.mediaKey.siteKey,
+                            itemId = record.mediaKey.itemId,
+                            fallbackPosterUrl = record.posterUrl,
+                        )
+                        focusedArtwork = preferred to record.title
                     },
                 )
             }
@@ -515,6 +524,8 @@ private fun TvHomeContinueRow(
     onResumeHistory: (FfiWatchHistoryRecord) -> Unit,
     onFocusRecord: (FfiWatchHistoryRecord) -> Unit,
 ) {
+    val context = LocalContext.current
+    val thumbRevision = IrisHistoryThumbStore.thumbRevision
     val siteNames = remember(state.activeSites) {
         state.activeSites.associate { it.key to it.name.ifBlank { it.key } }
     }
@@ -550,9 +561,23 @@ private fun TvHomeContinueRow(
                     val remaining = tvRemainingDurationLabel(record)
                     val siteLabel = siteNames[record.mediaKey.siteKey]
                     val badge = record.episodeName.takeIf(String::isNotBlank) ?: siteLabel
+                    val artworkUrl = remember(
+                        context,
+                        record.mediaKey.siteKey,
+                        record.mediaKey.itemId,
+                        record.posterUrl,
+                        thumbRevision,
+                    ) {
+                        IrisHistoryThumbStore.resolvePreferredArtworkUrl(
+                            context = context,
+                            siteKey = record.mediaKey.siteKey,
+                            itemId = record.mediaKey.itemId,
+                            fallbackPosterUrl = record.posterUrl,
+                        )
+                    }
                     TvCinemaThumbnail(
                         title = record.title,
-                        posterUrl = record.posterUrl,
+                        posterUrl = artworkUrl,
                         badge = badge,
                         subtitle = remaining,
                         progress = tvWatchProgress(record),

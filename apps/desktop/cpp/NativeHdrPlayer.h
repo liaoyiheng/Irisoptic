@@ -45,6 +45,7 @@ public:
     );
     Q_INVOKABLE void closeNativeHdr();
     Q_INVOKABLE void togglePause();
+    Q_INVOKABLE void setHistoryTarget(const QString &siteKey, const QString &itemId);
 
     bool verifySmokeInit(QString *detailOut = nullptr) const;
 
@@ -76,6 +77,8 @@ private:
     bool m_paused = false;
     double m_lastPosition = 0.0;
     QString m_statusText = QStringLiteral("Idle");
+    QString m_historySiteKey;
+    QString m_historyItemId;
     QRect m_windowGeometry;
     std::unique_ptr<QWindow> m_window;
     mpv_handle *m_mpv = nullptr;

@@ -8,6 +8,7 @@ use iris_model::{
 use iris_net::{HttpFetcher, ProxyStreamSpec, StreamProxyRegistrar};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) mod cache;
 pub mod cleanup;
 pub mod detect;
 pub mod driver;
@@ -187,6 +188,9 @@ impl PanEngine {
                     })
                     .await
                     .map_err(|err| map_iris_error(&token.pan, err))?;
+                if primary.is_none() {
+                    proxy.warm_stream(&proxied);
+                }
                 (proxied, Vec::new())
             } else {
                 (stream.url, stream.headers)

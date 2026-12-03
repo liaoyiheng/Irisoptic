@@ -6,6 +6,8 @@ import QtQuick.Layouts
 import QtQuick.Window
 import Irisoptic.Desktop
 import Irisoptic.Core 1.0
+import "SearchRanking.js" as SearchRanking
+import "../components/shared/SiteCapabilityUtils.js" as SiteCap
 
 Item {
     id: searchPage
@@ -34,12 +36,20 @@ Item {
         ? ["#141418", "#16171C", "#181517", "#141819", "#17161B", "#15171A"]
         : ["#EAEEF5", "#E6ECF5", "#ECEFF4", "#E5EBF2", "#E8ECF3", "#E9EDF4"]
     property var dismissedHistoryMap: ({})
+    property var sessionFailedSites: ({})
+    property int nextArrivalSeq: 0
     readonly property bool hasSources: demoCaptureMode || (CoreBridge.activeSites || []).length > 0
     readonly property var searchableSites: Array.from(CoreBridge.activeSites || []).filter(function(site) {
-        return site.enabled && site.searchable
+        if (!site.enabled || !site.searchable) return false
+        var key = String(site.key || "")
+        if (key.length > 0 && sessionFailedSites && sessionFailedSites[key]) return false
+        return SiteCap.parseSitePlayCapability(site) !== "none"
+    }).sort(function(a, b) {
+        return SiteCap.playCapabilityRank(SiteCap.parseSitePlayCapability(a))
+            - SiteCap.playCapabilityRank(SiteCap.parseSitePlayCapability(b))
     })
     readonly property var displayedSites: demoCaptureMode
-        ? sortSiteQueue(liveSiteStatuses)
+        ? SearchRanking.sortSiteQueue(liveSiteStatuses)
         : siteQueue(hasSearched ? requestedSites : searchableSites, liveSiteStatuses)
     readonly property var selectedSite: displayedSites.find(function(site) { return site.key === selectedSiteFilter })
     readonly property int resolvedCount: demoCaptureMode
@@ -49,7 +59,12 @@ Item {
         ? 1.0
         : (displayedSites.length > 0 ? resolvedCount / displayedSites.length : 0)
     property real animatedProgress: (hasSearched || demoCaptureMode) ? progress : 0
-    Behavior on animatedProgress { SearchEase { duration: Motion.reduced ? 0 : Theme.durProgressMs } }
+    Behavior on animatedProgress {
+        NumberAnimation {
+            duration: Motion.reduced ? 0 : Theme.durProgressMs
+            easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve
+        }
+    }
     readonly property bool awaitingResults: searching && (!selectedSite || isPending(selectedSite))
     readonly property int totalMatchedSourceCount: {
         if (demoCaptureMode) {
@@ -66,7 +81,7 @@ Item {
         if (hasSearched) return "已完成 " + resolvedCount + " 个子站并发检索 · 聚合 " + liveResults.length + " 个结果"
         return "已启用 " + searchableSites.length + " 个可检索子站"
     }
-    readonly property string statusHintText: "按匹配精度与延迟排序 · 点击封面直接进入详情与选集"
+    readonly property string statusHintText: "按标题匹配度与到达先后排序 · 点击封面直接进入详情与选集"
     readonly property string emptyTitle: {
         if (!hasSources) return "尚未导入配置站点"
         if (searchError) return searchError
@@ -98,11 +113,13 @@ Item {
 
     onDisplayedSitesChanged: syncQueue()
     onLiveResultsChanged: syncQueue()
+    onSearchingChanged: syncQueue()
+    onHasSearchedChanged: syncQueue()
     onSelectedSiteFilterChanged: {
         rebuildFilteredModel(false)
         searchGrid.positionViewAtBeginning()
         ambientHoverChanged("")
-        queue.syncSelectedRow()
+        queuePane.syncSelectedRow()
     }
     Component.onCompleted: { refreshHistory(); syncQueue() }
     onVisibleChanged: {
@@ -120,14 +137,15 @@ Item {
                 status: String(row.status || ""), count: Number(row.count || 0),
                 elapsed: String(row.elapsed || ""),
                 elapsedMs: (typeof row.elapsedMs === "number") ? row.elapsedMs : -1,
-                error: String(row.error || "")
+                error: String(row.error || ""),
+                caption: row.key ? siteCaption(row) : ""
             }
             if (i >= queueModel.count) queueModel.append(entry)
             else queueModel.set(i, entry)
         }
         if (queueModel.count > rows.length) queueModel.remove(rows.length, queueModel.count - rows.length)
-        queue.syncSelectedRow()
-        Qt.callLater(queue.syncSelectedRow)
+        queuePane.syncSelectedRow()
+        Qt.callLater(queuePane.syncSelectedRow)
     }
 
     function loadDismissedHistory() {
@@ -138,7 +156,9 @@ Item {
                 dismissedHistoryMap = parsed
                 return
             }
-        } catch (e) {}
+        } catch (e) {
+            console.debug("[SearchPage] ignored malformed dismissed search history:", e)
+        }
         dismissedHistoryMap = ({})
     }
 
@@ -146,13 +166,13 @@ Item {
         dismissedHistoryMap = nextMap || ({})
         try {
             CoreBridge.setSetting("desktop_search_history_dismissed", JSON.stringify(dismissedHistoryMap))
-        } catch (e) {}
+        } catch (e) {
+            console.debug("[SearchPage] failed to persist dismissed search history:", e)
+        }
     }
 
     function refreshHistory() {
-        if (Object.keys(dismissedHistoryMap || ({})).length === 0) {
-            loadDismissedHistory()
-        }
+        if (Object.keys(dismissedHistoryMap || ({})).length === 0) loadDismissedHistory()
         var dismissed = dismissedHistoryMap || ({})
         var raw = Array.from(CoreBridge.listSearchHistory(12) || [])
         historyTags = raw.map(function(value) { return String(value || "").trim() })
@@ -179,47 +199,19 @@ Item {
         refreshHistory()
     }
 
-    function siteSortRank(site) {
-        var st = String(site.status || "pending")
-        var cnt = Number(site.count || 0)
-        if (st === "results" && cnt > 0) return 0
-        if (st === "searching" || st === "pending") return 1
-        if (st === "failed") return 3
-        if (st === "cancelled") return 4
-        return 2
-    }
-
-    function validElapsedMs(site) {
-        var ms = site.elapsedMs
-        return (typeof ms === "number" && isFinite(ms) && ms >= 0) ? ms : Number.MAX_SAFE_INTEGER
-    }
-
-    function sortSiteQueue(rows) {
-        return rows.map(function(row, idx) {
-            return { row: row, idx: idx }
-        }).sort(function(a, b) {
-            var rankA = siteSortRank(a.row)
-            var rankB = siteSortRank(b.row)
-            if (rankA !== rankB) return rankA - rankB
-            if (rankA === 1) return a.idx - b.idx
-            var msA = validElapsedMs(a.row)
-            var msB = validElapsedMs(b.row)
-            if (msA !== msB) return msA - msB
-            return a.idx - b.idx
-        }).map(function(entry) {
-            return entry.row
-        })
-    }
-
     function siteQueue(sites, statuses) {
         var byKey = new Map(statuses.map(function(site) { return [site.key, site] }))
         var rows = sites.map(function(site) {
             var key = String(site.key || "")
             var row = byKey.get(key)
             byKey.delete(key)
-            return row || { key: key, name: String(site.name || key || "未命名站点"), status: "pending", count: 0, elapsedMs: -1 }
+            return row || {
+                key: key, name: String(site.name || key || "未命名站点"),
+                status: "pending", count: 0, elapsedMs: -1,
+                arrivalSeq: SearchRanking.UNSET_SEQ, hasRelevantMatch: false
+            }
         })
-        return sortSiteQueue(rows.concat(Array.from(byKey.values())))
+        return SearchRanking.sortSiteQueue(rows.concat(Array.from(byKey.values())))
     }
 
     function isPending(site) { return site.status === "pending" || site.status === "searching" }
@@ -251,27 +243,22 @@ Item {
         return typeof ms === "number" && isFinite(ms) && ms >= 0 ? (ms + " ms") : ""
     }
 
-    function isExactTitleMatch(title, query) {
-        var t = String(title || "").trim().toLowerCase()
-        var q = String(query || "").trim().toLowerCase()
-        return q.length > 0 && t === q
+    function markSessionFailedSite(siteKey) {
+        var key = String(siteKey || "").trim()
+        if (key.length === 0 || (sessionFailedSites && sessionFailedSites[key])) return
+        var next = Object.assign({}, sessionFailedSites || ({}))
+        next[key] = true
+        sessionFailedSites = next
     }
 
     function sortSearchResults(items) {
-        var q = searchPage.activeQuery
-        return items.slice().sort(function(a, b) {
-            var exactA = searchPage.isExactTitleMatch(a.title, q) ? 0 : 1
-            var exactB = searchPage.isExactTitleMatch(b.title, q) ? 0 : 1
-            if (exactA !== exactB) return exactA - exactB
-            var latA = (typeof a.elapsedMs === "number" && a.elapsedMs >= 0) ? a.elapsedMs : 999999
-            var latB = (typeof b.elapsedMs === "number" && b.elapsedMs >= 0) ? b.elapsedMs : 999999
-            return latA - latB
-        })
+        return SearchRanking.sortSearchResults(items, searchPage.activeQuery)
     }
 
     function rebuildFilteredModel(animateNew) {
         if (!animateNew) filteredModel.clear()
         var desired = sortSearchResults(liveResults.filter(function(item) {
+            if (!selectedSiteFilter && item.playCapability === "none") return false
             return !selectedSiteFilter || item.siteKey === selectedSiteFilter
         }))
         var keyOf = function(item) { return JSON.stringify([item.siteKey, item.itemId]) }
@@ -298,8 +285,7 @@ Item {
 
     function buildSiteMatches(m) {
         var targetTitle = String(m.title || "").trim().toLowerCase()
-        var matches = []
-        var seenSites = {}
+        var matches = [], seenSites = {}
         var clickedSite = String(m.siteKey || "")
         if (clickedSite.length > 0) {
             seenSites[clickedSite] = true
@@ -333,15 +319,22 @@ Item {
         }
     }
 
-    function mapSiteStatus(entry) {
+    function mapSiteStatus(entry, arrivalSeq) {
         var site = entry.site || {}
         var key = String(site.key || "")
+        var items = entry.items || []
+        var playCap = SiteCap.parseSitePlayCapability(site) || SiteCap.resolveSitePlayCapability(CoreBridge.activeSites, key)
+        var seq = (typeof arrivalSeq === "number" && isFinite(arrivalSeq) && arrivalSeq >= 0)
+            ? arrivalSeq : SearchRanking.UNSET_SEQ
         return {
             key: key, name: String(site.name || key || "未命名站点"),
-            status: String(entry.status || "empty"), count: (entry.items || []).length,
+            status: String(entry.status || "empty"), count: items.length,
             elapsed: elapsedLabel(entry),
             elapsedMs: typeof entry.elapsed_ms === "number" && isFinite(entry.elapsed_ms) ? entry.elapsed_ms : -1,
-            error: String(entry.error || "")
+            error: String(entry.error || ""),
+            playCapability: playCap,
+            arrivalSeq: seq,
+            hasRelevantMatch: SearchRanking.hasRelevantItem(items, activeQuery)
         }
     }
 
@@ -351,29 +344,33 @@ Item {
     }
 
     function mapSiteItems(entry, site, offset) {
-        if (site.status !== "results") return []
+        if (site.status !== "results" || site.playCapability === "none") return []
+        var seq = SearchRanking.validArrivalSeq(site)
         return Array.from(entry.items || []).map(function(result, index) {
             var key = result.media_key || {}
             var remarks = String(result.remarks || ""), year = String(result.year || "")
             var metaParts = []
             if (remarks.length > 0) metaParts.push(remarks)
             if (year.length > 0) metaParts.push(year)
+            var itemSiteKey = String(key.site_key || site.key)
             return {
-                itemId: String(key.item_id || ""), siteKey: String(key.site_key || site.key),
+                itemId: String(key.item_id || ""), siteKey: itemSiteKey,
                 configId: String(key.config_id || "desktop-active-config"),
                 title: String(result.title || "未命名影片"), subtitle: metaParts.join(" · "),
                 site: site.name, year: year, badge: remarks || site.name, remarks: remarks,
                 episodeBadge: parseEpisodeBadge(remarks), elapsed: site.elapsed, elapsedMs: site.elapsedMs,
                 posterUrl: String(result.poster_url || ""),
                 synopsis: "来自站点「" + site.name + "」实时检索结果，支持多站画质延迟对比与行内选集。",
-                posterTone: tonePalette[(offset + index) % tonePalette.length], url: ""
+                posterTone: tonePalette[(offset + index) % tonePalette.length], url: "",
+                playCapability: String(site.playCapability || SiteCap.resolveSitePlayCapability(CoreBridge.activeSites, itemSiteKey) || ""),
+                arrivalSeq: seq, itemIndex: index
             }
         })
     }
 
     function submitSearch(q) {
         var trimmed = String(q || "").trim()
-        demoCaptureMode = false
+        demoCaptureMode = false; nextArrivalSeq = 0
         queryText = trimmed; activeQuery = trimmed; hasSearched = trimmed.length > 0
         requestedSites = hasSearched ? searchableSites : []
         liveSiteStatuses = []; liveResults = []; selectedSiteFilter = ""; filteredModel.clear()
@@ -390,20 +387,19 @@ Item {
     }
 
     function loadCaptureDemo(mode) {
-        demoCaptureMode = true
+        demoCaptureMode = true; nextArrivalSeq = 0
         searching = false; hasSearched = true; searchError = ""; selectedSiteFilter = ""
-        queryText = "漫长的季节"; activeQuery = "漫长的季节"
-        requestedSites = []
+        queryText = "漫长的季节"; activeQuery = "漫长的季节"; requestedSites = []
         liveSiteStatuses = [
-            { key: "demo_wo", name: "玩偶 4K", status: "results", count: 2, elapsed: "24 ms", elapsedMs: 24, error: "" },
-            { key: "demo_bg", name: "番剧聚合", status: "empty", count: 0, elapsed: "64 ms", elapsedMs: 64, error: "" },
-            { key: "demo_nas", name: "家庭 NAS · Emby", status: "results", count: 1, elapsed: "6 ms", elapsedMs: 6, error: "" },
-            { key: "demo_xg", name: "星光原盘", status: "results", count: 1, elapsed: "112 ms", elapsedMs: 112, error: "" },
-            { key: "demo_muou", name: "木偶云盘", status: "results", count: 2, elapsed: "38 ms", elapsedMs: 38, error: "" },
-            { key: "demo_dd", name: "低端影视", status: "results", count: 2, elapsed: "48 ms", elapsedMs: 48, error: "" }
+            { key: "demo_nas", name: "家庭 NAS · Emby", status: "results", count: 1, elapsed: "6 ms", elapsedMs: 6, error: "", arrivalSeq: 1, hasRelevantMatch: true },
+            { key: "demo_wo", name: "玩偶 4K", status: "results", count: 2, elapsed: "24 ms", elapsedMs: 24, error: "", arrivalSeq: 2, hasRelevantMatch: true },
+            { key: "demo_muou", name: "木偶云盘", status: "results", count: 2, elapsed: "38 ms", elapsedMs: 38, error: "", arrivalSeq: 3, hasRelevantMatch: true },
+            { key: "demo_dd", name: "低端影视", status: "results", count: 2, elapsed: "48 ms", elapsedMs: 48, error: "", arrivalSeq: 4, hasRelevantMatch: true },
+            { key: "demo_bg", name: "番剧聚合", status: "empty", count: 0, elapsed: "64 ms", elapsedMs: 64, error: "", arrivalSeq: 5, hasRelevantMatch: false },
+            { key: "demo_xg", name: "星光原盘", status: "results", count: 1, elapsed: "112 ms", elapsedMs: 112, error: "", arrivalSeq: 6, hasRelevantMatch: true }
         ]
-        var darkArt = "qrc:/icons/optic_bg_dark.webp"
-        var lightArt = "qrc:/icons/optic_bg_light.webp"
+        var demoSeqMap = { demo_nas: 1, demo_wo: 2, demo_muou: 3, demo_dd: 4, demo_bg: 5, demo_xg: 6 }
+        var darkArt = "qrc:/icons/optic_bg_dark.webp", lightArt = "qrc:/icons/optic_bg_light.webp"
         var demoSpecs = [
             { id: "demo_1", siteKey: "demo_nas", site: "家庭 NAS · Emby", title: "漫长的季节", remarks: "2160P 蓝光原盘 · 共 12 集", year: "2023", ep: "12 集", elapsed: "6 ms", ms: 6, art: darkArt },
             { id: "demo_2", siteKey: "demo_wo", site: "玩偶 4K", title: "漫长的季节", remarks: "2160P HDR10 · 共 12 集", year: "2023", ep: "12 集", elapsed: "24 ms", ms: 24, art: lightArt },
@@ -419,10 +415,10 @@ Item {
                 itemId: d.id, siteKey: d.siteKey, configId: "capture-demo",
                 title: d.title, subtitle: d.remarks + " · " + d.year,
                 site: d.site, year: d.year, badge: d.remarks, remarks: d.remarks,
-                episodeBadge: d.ep, elapsed: d.elapsed, elapsedMs: d.ms,
-                posterUrl: d.art,
+                episodeBadge: d.ep, elapsed: d.elapsed, elapsedMs: d.ms, posterUrl: d.art,
                 synopsis: "出租车司机王响在北方工业小城桦林与妹夫龚彪联手追查套牌车，一段尘封十八年的秋日往事再度浮出水面。",
-                posterTone: tonePalette[idx % tonePalette.length], url: ""
+                posterTone: tonePalette[idx % tonePalette.length], url: "",
+                playCapability: "m3u8", arrivalSeq: demoSeqMap[d.siteKey] || (idx + 1), itemIndex: idx
             }
         }))
         syncQueue(); rebuildFilteredModel(false); searchGrid.positionViewAtBeginning(); ambientHoverChanged("")
@@ -432,10 +428,15 @@ Item {
         target: CoreBridge
         function onSearchSiteUpdated(siteEntry) {
             if (!siteEntry || !searchPage.searching || searchPage.demoCaptureMode) return
-            var site = searchPage.mapSiteStatus(siteEntry)
+            var rawSiteKey = String((siteEntry.site && siteEntry.site.key) || "")
             var statuses = searchPage.liveSiteStatuses.slice()
-            var index = statuses.findIndex(function(row) { return row.key === site.key })
-            var previous = statuses[index]
+            var index = statuses.findIndex(function(row) { return row.key === rawSiteKey })
+            var previous = index >= 0 ? statuses[index] : null
+            var prevSeq = SearchRanking.validArrivalSeq(previous)
+            var arrivalSeq = prevSeq < SearchRanking.UNSET_SEQ ? prevSeq : (++searchPage.nextArrivalSeq)
+            var site = searchPage.mapSiteStatus(siteEntry, arrivalSeq)
+            if (site.playCapability === "none") return
+            if (site.status === "failed") searchPage.markSessionFailedSite(site.key)
             if (index < 0) statuses.push(site)
             else statuses[index] = site
             searchPage.liveSiteStatuses = statuses
@@ -451,9 +452,19 @@ Item {
             if (!searchPage.searching || searchPage.demoCaptureMode) return
             searchPage.searching = false; searchPage.refreshHistory()
             if (!ok) { searchPage.searchError = error || "全站搜索失败"; return }
+            var prevSeqByKey = {}
+            for (var p = 0; p < searchPage.liveSiteStatuses.length; ++p) {
+                var prevRow = searchPage.liveSiteStatuses[p]
+                var pSeq = SearchRanking.validArrivalSeq(prevRow)
+                if (prevRow && prevRow.key && pSeq < SearchRanking.UNSET_SEQ) prevSeqByKey[prevRow.key] = pSeq
+            }
             var statuses = [], results = []
             for (var entry of siteResults || []) {
-                var site = searchPage.mapSiteStatus(entry)
+                var entryKey = String((entry && entry.site && entry.site.key) || "")
+                var seq = prevSeqByKey[entryKey] !== undefined ? prevSeqByKey[entryKey] : (++searchPage.nextArrivalSeq)
+                var site = searchPage.mapSiteStatus(entry, seq)
+                if (site.playCapability === "none") continue
+                if (site.status === "failed") searchPage.markSessionFailedSite(site.key)
                 statuses.push(site)
                 results = results.concat(searchPage.mapSiteItems(entry, site, results.length))
             }
@@ -463,342 +474,47 @@ Item {
         }
     }
 
-    component SearchEase: NumberAnimation {
-        duration: Motion.reduced ? 0 : Theme.durPressMs
-        easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve
-    }
-
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        // Top 56px Immersive Title / Search Bar + Status Line + 2px Accent Progress Bar
-        ColumnLayout {
-            Layout.fillWidth: true; Layout.bottomMargin: 14; spacing: 10
-
-            Item {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 56
-
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.LeftButton
-                    onPressed: if (searchPage.hostWindow) searchPage.hostWindow.startSystemMove()
-                    onDoubleClicked: {
-                        var w = searchPage.hostWindow
-                        if (w) {
-                            if (w.visibility === Window.Maximized) w.showNormal()
-                            else w.showMaximized()
-                        }
-                    }
-                }
-
-                RowLayout {
-                    anchors {
-                        fill: parent
-                        rightMargin: 132
-                    }
-                    spacing: 12
-
-                    CinemaPillButton {
-                        variant: "glass"; buttonHeight: 36; iconSize: 14; fontSize: 13; iconName: "back"; text: "返回"
-                        backdropSource: searchPage.backdropSource
-                        onClicked: { if (searchPage.hostWindow) searchPage.hostWindow.goBack() }
-                    }
-
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-
-                        RowLayout {
-                            anchors.centerIn: parent
-                            width: Math.min(parent.width, 680 + searchSubmitBtn.implicitWidth + 10)
-                            spacing: 10
-
-                            Item {
-                                Layout.fillWidth: true
-                                Layout.maximumWidth: 680
-                                implicitHeight: 36
-
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: Theme.radiusMd
-                                    color: Theme.surfaceWell
-                                    border.width: 1
-                                    border.color: searchField.activeFocus ? Theme.accentLine : Theme.line
-                                    Behavior on border.color { SearchEase {} }
-                                }
-                                IrisIcon { x: 12; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 15; color: Theme.tx3 }
-                                TextField {
-                                    id: searchField
-                                    anchors.fill: parent
-                                    leftPadding: 34
-                                    rightPadding: clearQuery.visible ? 36 : 12
-                                    topPadding: 0
-                                    bottomPadding: 0
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    text: searchPage.queryText
-                                    placeholderText: "输入片名、关键词或首字母并发搜索全部子站"
-                                    color: Theme.tx; placeholderTextColor: Theme.tx3; font.pixelSize: Theme.fontLabel
-                                    Accessible.name: "多站检索关键词"; background: Item {}
-                                    onTextEdited: searchPage.queryText = text
-                                    onAccepted: searchPage.submitSearch(text)
-                                }
-                                Item {
-                                    id: clearQuery
-                                    anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
-                                    width: 28; height: 28; visible: searchField.text.length > 0; Accessible.name: "清空关键词"
-                                    Rectangle { anchors.fill: parent; radius: height / 2; color: clearHover.hovered ? Theme.fill2 : "transparent" }
-                                    IrisIcon { anchors.centerIn: parent; name: "x"; size: 13; color: clearHover.hovered ? Theme.tx : Theme.tx3 }
-                                    HoverHandler { id: clearHover }
-                                    MouseArea {
-                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            searchPage.submitSearch("")
-                                            searchField.forceActiveFocus()
-                                        }
-                                    }
-                                }
-                            }
-
-                            CinemaPillButton {
-                                id: searchSubmitBtn
-                                readonly property string trimmedQuery: searchPage.queryText.trim()
-                                readonly property bool retry: searchPage.hasSearched && trimmedQuery === searchPage.activeQuery
-                                variant: "glass"; buttonHeight: 36; iconSize: 14; fontSize: 13
-                                iconName: retry || searchPage.searching ? "refresh" : "search"
-                                text: retry ? "重新并发" : "检索"
-                                enabled: trimmedQuery.length > 0 && !searchPage.searching
-                                backdropSource: searchPage.backdropSource
-                                onClicked: searchPage.submitSearch(trimmedQuery)
-                            }
-                        }
-                    }
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                SearchSpinner { Layout.preferredWidth: 14; Layout.preferredHeight: 14; visible: searchPage.searching }
-                IrisIcon {
-                    visible: !searchPage.searching
-                    name: searchPage.searchError ? "info" : "layers"; size: 14
-                    color: searchPage.searchError ? Theme.warn : (searchPage.hasSearched ? Theme.ok : Theme.tx3)
-                }
-                Text { text: searchPage.statusText; color: Theme.tx2; font.pixelSize: Theme.fontCaption; font.features: ({ "tnum": 1 }) }
-                Item { Layout.fillWidth: true }
-                Text {
-                    visible: (searchPage.hasSearched || searchPage.demoCaptureMode) && searchPage.width >= 820
-                    text: searchPage.statusHintText; color: Theme.tx3; font.pixelSize: Theme.fontCaption
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true; implicitHeight: 3; radius: 1.5; color: Theme.line; clip: true
-                PrismBar {
-                    anchors.fill: parent
-                    progress: searchPage.animatedProgress
-                    glowing: false
-                }
-                PipelinePulse { anchors.fill: parent; running: searchPage.searching && searchPage.progress <= 0 }
-            }
-
-            RowLayout {
-                visible: !searchPage.hasSearched && searchPage.historyTags.length > 0
-                Layout.fillWidth: true; spacing: 10
-                Text { text: "历史检索"; color: Theme.tx3; font.pixelSize: Theme.fontMicro }
-                Flow {
-                    Layout.fillWidth: true; spacing: 6
-                    Repeater {
-                        model: searchPage.historyTags
-                        delegate: Rectangle {
-                            id: histTag
-                            required property string modelData
-                            implicitHeight: 28
-                            implicitWidth: histRow.implicitWidth + 16
-                            radius: 14
-                            color: histHover.hovered ? Theme.fill2 : Theme.fill
-                            border.width: 1
-                            border.color: histHover.hovered ? Theme.line2 : Theme.line
-
-                            HoverHandler { id: histHover }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: searchPage.submitSearch(histTag.modelData)
-                            }
-
-                            RowLayout {
-                                id: histRow
-                                anchors.centerIn: parent
-                                spacing: 4
-
-                                Text {
-                                    text: histTag.modelData
-                                    color: histHover.hovered ? Theme.tx : Theme.tx2
-                                    font.pixelSize: Theme.fontMicro
-                                    font.weight: Font.Medium
-                                }
-
-                                Item {
-                                    id: removeHistBtn
-                                    Layout.preferredWidth: 16
-                                    Layout.preferredHeight: 16
-                                    opacity: (histHover.hovered || removeHistHover.hovered) ? 1.0 : 0.45
-                                    Behavior on opacity { SearchEase {} }
-
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: 8
-                                        color: removeHistHover.hovered ? Theme.fill2 : "transparent"
-                                    }
-                                    IrisIcon {
-                                        anchors.centerIn: parent
-                                        name: "x"
-                                        size: 10
-                                        color: removeHistHover.hovered ? Theme.tx : Theme.tx3
-                                    }
-                                    HoverHandler { id: removeHistHover }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: searchPage.removeHistoryTag(histTag.modelData)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                CinemaPillButton {
-                    variant: "glass"; buttonHeight: 28; fontSize: Theme.fontMicro
-                    leftPadding: 12; rightPadding: 12; text: "清空"
-                    backdropSource: searchPage.backdropSource; onClicked: searchPage.clearHistory()
-                }
-            }
+        SearchHeaderBar {
+            backdropSource: searchPage.backdropSource
+            hostWindow: searchPage.hostWindow
+            queryText: searchPage.queryText
+            activeQuery: searchPage.activeQuery
+            hasSearched: searchPage.hasSearched
+            searching: searchPage.searching
+            searchError: searchPage.searchError
+            demoCaptureMode: searchPage.demoCaptureMode
+            statusText: searchPage.statusText
+            statusHintText: searchPage.statusHintText
+            animatedProgress: searchPage.animatedProgress
+            progress: searchPage.progress
+            historyTags: searchPage.historyTags
+            showStatusHint: searchPage.width >= 820
+            onBackRequested: { if (searchPage.hostWindow) searchPage.hostWindow.goBack() }
+            onQueryEdited: function(text) { searchPage.queryText = text }
+            onSubmitRequested: function(query) { searchPage.submitSearch(query) }
+            onClearRequested: searchPage.submitSearch("")
+            onHistorySelected: function(tag) { searchPage.submitSearch(tag) }
+            onHistoryRemoved: function(tag) { searchPage.removeHistoryTag(tag) }
+            onClearHistoryRequested: searchPage.clearHistory()
         }
 
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
 
-        // Main Split Body: Left 244px Queue + Right 4-Column Aggregation Grid Canvas
         RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true; Layout.topMargin: 16; spacing: 28
 
-            // Left 244px Sub-Site Concurrent Queue
-            ColumnLayout {
-                Layout.preferredWidth: 244; Layout.minimumWidth: 244; Layout.maximumWidth: 244
-                Layout.fillWidth: false; Layout.fillHeight: true; spacing: 12
-
-                RowLayout {
-                    spacing: 8
-                    IrisIcon { name: "hdd"; size: 14; color: Theme.tx3 }
-                    Text { text: "并发子站队列"; color: Theme.tx3; font.pixelSize: Theme.fontCaption; font.weight: Font.DemiBold }
-                }
-
-                ListView {
-                    id: queue
-                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 2
-                    boundsBehavior: Flickable.StopAtBounds; ScrollBar.vertical: CatalogScrollBar {}
-                    model: queueModel
-                    property Item selectedRow: null
-
-                    function syncSelectedRow() {
-                        var targetKey = searchPage.selectedSiteFilter
-                        var targetIdx = -1
-                        for (var i = 0; i < queueModel.count; ++i) {
-                            if (queueModel.get(i).siteKey === targetKey) {
-                                targetIdx = i
-                                break
-                            }
-                        }
-                        var item = targetIdx >= 0 ? queue.itemAtIndex(targetIdx) : null
-                        if (item !== queue.selectedRow) queue.selectedRow = item
-                    }
-
-                    SlidingPill { parent: queue.contentItem; targetItem: queue.selectedRow; color: Theme.priBg; radius: Theme.radiusMd; z: -1 }
-
-                    delegate: Button {
-                        id: siteRow
-                        required property var model
-                        readonly property bool aggregate: model.siteKey === ""
-                        readonly property bool selected: searchPage.selectedSiteFilter === model.siteKey
-                        readonly property bool pending: !aggregate && searchPage.isPending(model)
-                        readonly property bool requesting: pending && model.status === "searching"
-                        readonly property bool isSlow: !aggregate && model.status === "results" && model.elapsedMs >= 3000
-                        property color ink: selected ? Theme.priTx : Theme.tx
-
-                        Behavior on ink { ColorAnimation { duration: Motion.reduced ? 0 : Theme.durPressMs; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve } }
-                        onSelectedChanged: if (selected) queue.selectedRow = siteRow
-                        Component.onCompleted: if (selected) queue.selectedRow = siteRow
-
-                        width: queue.width - 6; padding: aggregate ? 12 : 10; leftPadding: 14; rightPadding: 14
-                        onClicked: searchPage.selectedSiteFilter = model.siteKey
-                        Accessible.name: model.name + (aggregate ? "" : " · " + searchPage.siteCaption(model))
-                        ToolTip.visible: hovered && !aggregate && !!model.error; ToolTip.text: model.error
-
-                        background: Item {
-                            Rectangle {
-                                anchors.fill: parent; radius: Theme.radiusMd
-                                color: !siteRow.selected && siteRow.hovered ? Theme.fill : "transparent"
-                                border.width: siteRow.activeFocus ? 1 : 0; border.color: Theme.accentLine
-                                Behavior on color { ColorAnimation { duration: Motion.reduced ? 0 : Theme.durPressMs; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeAppleCurve } }
-                            }
-                            Rectangle {
-                                visible: !siteRow.aggregate && !siteRow.selected
-                                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 10; rightMargin: 10 }
-                                height: 1; color: Theme.line; opacity: 0.65
-                            }
-                        }
-
-                        contentItem: RowLayout {
-                            spacing: 8
-                            ColumnLayout {
-                                Layout.fillWidth: true; spacing: 2
-                                RowLayout {
-                                    Layout.fillWidth: true; spacing: 8
-                                    Item {
-                                        visible: !siteRow.aggregate; Layout.preferredWidth: 14; Layout.preferredHeight: 14
-                                        SearchSpinner {
-                                            anchors.fill: parent; running: siteRow.requesting
-                                            color: siteRow.selected ? siteRow.ink : Theme.accent
-                                            opacity: running ? 1 : 0; Behavior on opacity { SearchEase {} }
-                                        }
-                                        Rectangle {
-                                            anchors.centerIn: parent; width: 8; height: 8; radius: 4
-                                            color: (siteRow.model.status === "failed" || siteRow.isSlow) ? Theme.warn
-                                                : (siteRow.model.status === "results" ? Theme.ok : Theme.tx3)
-                                            opacity: siteRow.requesting || siteRow.model.status === "cancelled" ? 0
-                                                : ((siteRow.model.status === "results" || siteRow.model.status === "failed") ? 1 : 0.45)
-                                            Behavior on opacity { SearchEase {} }
-                                        }
-                                        IrisIcon {
-                                            anchors.centerIn: parent; size: 12; name: "x"; color: siteRow.ink
-                                            opacity: siteRow.model.status === "cancelled" ? 1 : 0; Behavior on opacity { SearchEase {} }
-                                        }
-                                    }
-                                    Text {
-                                        Layout.fillWidth: true; text: siteRow.model.name; color: siteRow.ink
-                                        elide: Text.ElideRight; font.pixelSize: Theme.fontLabel
-                                        font.weight: siteRow.aggregate ? Font.DemiBold : Font.Medium
-                                    }
-                                }
-                                Text {
-                                    visible: !siteRow.aggregate; Layout.fillWidth: true; Layout.leftMargin: 22
-                                    text: visible ? searchPage.siteCaption(siteRow.model) : ""
-                                    color: siteRow.ink; opacity: 0.62; font.pixelSize: Theme.fontMicro
-                                    font.features: ({ "tnum": 1 }); elide: Text.ElideRight
-                                }
-                            }
-                            Text {
-                                text: siteRow.pending ? (searchPage.searching ? "…" : "—") : (siteRow.model.count + " 条")
-                                color: siteRow.ink; opacity: siteRow.selected ? 0.9 : 0.72; font.pixelSize: Theme.fontCaption
-                                font.weight: siteRow.aggregate ? Font.DemiBold : Font.Medium; font.features: ({ "tnum": 1 })
-                            }
-                        }
-                    }
-                }
+            SearchSiteQueuePane {
+                id: queuePane
+                queueModel: queueModel
+                selectedSiteFilter: searchPage.selectedSiteFilter
+                searching: searchPage.searching
+                onSiteFilterSelected: function(siteKey) { searchPage.selectedSiteFilter = siteKey }
             }
 
-            // Right Main Canvas: 4-Column MediaPosterCard Aggregation Grid
             Item {
                 Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 0; Layout.preferredWidth: 600
 
@@ -833,9 +549,7 @@ Item {
                         MediaPosterCard {
                             readonly property string rawRemarks: String(gridCell.model.remarks || "")
                             width: Math.max(110, gridCell.width - searchGrid.gap)
-                            cornerRadius: 12
-                            showTopBadge: false
-                            showBottomMeta: true
+                            cornerRadius: 12; showTopBadge: false; showBottomMeta: true
                             posterSource: gridCell.model.posterUrl ? CoreBridge.posterImageUrl(gridCell.model.posterUrl) : ""
                             title: gridCell.model.title
                             subtitle: gridCell.model.year ? (gridCell.model.site + " · " + gridCell.model.year) : gridCell.model.site
@@ -876,11 +590,7 @@ Item {
                         RowLayout {
                             spacing: 8
                             SearchSpinner { Layout.preferredWidth: 14; Layout.preferredHeight: 14 }
-                            Text {
-                                text: "正在并发拉取各子站结果，最快响应的封面将优先呈现…"
-                                color: Theme.tx2
-                                font.pixelSize: Theme.fontCaption
-                            }
+                            Text { text: "正在并发拉取各子站结果，最快响应的封面将优先呈现…"; color: Theme.tx2; font.pixelSize: Theme.fontCaption }
                         }
 
                         Grid {
@@ -894,30 +604,13 @@ Item {
                                 delegate: Column {
                                     width: Math.max(110, searchGrid.cellWidth - searchGrid.gap)
                                     spacing: 8
-
                                     Rectangle {
-                                        width: parent.width
-                                        height: Math.round(width * 1.5)
-                                        radius: 12
-                                        color: Theme.surfaceWell
-                                        border.width: 1
-                                        border.color: Theme.line
+                                        width: parent.width; height: Math.round(width * 1.5); radius: 12
+                                        color: Theme.surfaceWell; border.width: 1; border.color: Theme.line
                                         opacity: skelPulse.pulseOpacity
                                     }
-                                    Rectangle {
-                                        width: Math.round(parent.width * 0.72)
-                                        height: 13
-                                        radius: 4
-                                        color: Theme.fill2
-                                        opacity: skelPulse.pulseOpacity
-                                    }
-                                    Rectangle {
-                                        width: Math.round(parent.width * 0.48)
-                                        height: 11
-                                        radius: 4
-                                        color: Theme.fill
-                                        opacity: skelPulse.pulseOpacity
-                                    }
+                                    Rectangle { width: Math.round(parent.width * 0.72); height: 13; radius: 4; color: Theme.fill2; opacity: skelPulse.pulseOpacity }
+                                    Rectangle { width: Math.round(parent.width * 0.48); height: 11; radius: 4; color: Theme.fill; opacity: skelPulse.pulseOpacity }
                                 }
                             }
                         }

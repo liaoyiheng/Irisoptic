@@ -117,7 +117,7 @@ async fn unsupported_pans_return_not_supported_and_supported_list_matches() {
     assert_eq!(PanQrLoginManager::supported_pans(), SUPPORTED_QR_PANS);
     let mgr = PanQrLoginManager::new();
     let fetcher = MockHttpFetcher::new(vec![]);
-    for pan in ["p189", "p123"] {
+    for pan in ["p123", "p139", "xunlei"] {
         let err = mgr
             .start_login(&fetcher, pan, CancellationToken::new())
             .await
@@ -269,7 +269,7 @@ async fn p115_start_waiting_scanned_confirmed_and_expired_code() {
     let reqs = fetcher.take_requests();
     assert_eq!(reqs[4].method, "POST");
     let body_str = String::from_utf8(reqs[4].body.clone().unwrap()).unwrap();
-    assert_eq!(body_str, "account=u115&app=web");
+    assert_eq!(body_str, "account=u115&app=tv");
 }
 
 #[tokio::test]

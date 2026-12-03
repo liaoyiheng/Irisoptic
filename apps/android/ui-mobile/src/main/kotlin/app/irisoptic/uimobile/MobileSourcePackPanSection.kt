@@ -459,23 +459,32 @@ private fun defaultPanCapabilities(): List<FfiPanCapability> = listOf(
     defaultPanCap("aliyun", "阿里云盘", listOf(defaultPanField("refresh_token", "Refresh Token", "粘贴阿里云盘 refresh_token", helpText = "支持扫码自动获取，或粘贴阿里云盘 Web refresh_token"))),
     defaultPanCap("baidu", "百度网盘", listOf(defaultPanField("cookie", "Cookie", "粘贴包含 BDUSS 与 STOKEN 的百度网盘 Cookie", helpText = "支持扫码自动获取，或粘贴包含 BDUSS 与 STOKEN 的百度网盘 Cookie"))),
     defaultPanCap("p115", "115 网盘", listOf(defaultPanField("cookie", "Cookie", "粘贴包含 UID/CID/SEID 的 115 Cookie", helpText = "支持扫码自动获取，或粘贴包含 UID/CID/SEID 的 115 Cookie"))),
-    defaultPanCap("p189", "天翼云盘", listOf(defaultPanField("cookie", "Cookie", "粘贴 cloud.189.cn Cookie", required = false, helpText = "公开分享免登直播；需登录的分享请粘贴 cloud.189.cn Cookie"))),
+    defaultPanCap("p189", "天翼云盘", listOf(defaultPanField("cookie", "Cookie", "粘贴 cloud.189.cn Cookie", required = false, helpText = "支持扫码登录（推荐）；公开分享免登直链，也可手动粘贴 cloud.189.cn Cookie"))),
     defaultPanCap(
         "p123",
         "123 云盘",
         listOf(
-            defaultPanField("token", "Access Token / Cookie", "可选填 Bearer Token", required = false, helpText = "公开分享免登直播；可选填 Bearer Token 或在下方填账号密码"),
-            defaultPanField("passport", "手机号/账号", "输入 123 云盘手机号或账号", required = false, fieldType = "text", helpText = ""),
+            defaultPanField("passport", "手机号 / 邮箱", "输入 123 云盘手机号或邮箱", required = false, fieldType = "text", helpText = "公开分享免登直链；填写手机号或邮箱与密码可自动登录换取令牌"),
             defaultPanField("password", "密码", "输入 123 云盘密码", required = false, helpText = ""),
+            defaultPanField("token", "Access Token", "可选：手动粘贴 Bearer Token", required = false, helpText = "可选备用：直接粘贴网页端 Authorization Bearer Token"),
         ),
     ),
-    defaultPanCap("p139", "移动云盘", listOf(defaultPanField("authorization", "Authorization / Cookie", "粘贴 yun.139.com Authorization 或 Cookie", required = false, helpText = "公开外链支持直取；需登录时填写 yun.139.com Authorization 或 Cookie"))),
+    defaultPanCap(
+        "p139",
+        "移动云盘",
+        listOf(
+            defaultPanField("authorization", "Authorization", "粘贴 yun.139.com Authorization", required = false, helpText = "公开外链免登直取；私密分享粘贴 yun.139.com 请求头 Authorization（可省略 Basic 前缀）"),
+            defaultPanField("cookie", "Cookie", "可选备用凭证", required = false, helpText = "可选备用凭证"),
+        ),
+    ),
     defaultPanCap(
         "xunlei",
         "迅雷云盘",
         listOf(
-            defaultPanField("refresh_token", "Refresh Token", "粘贴迅雷云盘 refresh_token", required = false, helpText = "填写迅雷云盘 refresh_token 或在下方填 Cookie"),
-            defaultPanField("cookie", "Cookie", "粘贴迅雷云盘 Cookie", required = false, helpText = ""),
+            defaultPanField("username", "账号 / 手机号", "输入迅雷账号或手机号", required = false, fieldType = "text", helpText = "推荐填写迅雷账号或手机号与密码自动登录"),
+            defaultPanField("password", "密码", "输入迅雷登录密码", required = false, helpText = ""),
+            defaultPanField("refresh_token", "Refresh Token", "可选：触发风控验证时改用 refresh_token", required = false, helpText = "可选，触发风控验证时改用 refresh_token"),
+            defaultPanField("cookie", "Cookie", "可选备用凭证", required = false, helpText = "可选备用凭证"),
         ),
     ),
 )

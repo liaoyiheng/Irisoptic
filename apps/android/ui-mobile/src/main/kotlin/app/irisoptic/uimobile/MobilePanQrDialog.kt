@@ -266,7 +266,9 @@ private fun resolvePanLabel(panId: String?, capabilities: List<FfiPanCapability>
         "quark" -> "夸克网盘"
         "uc" -> "UC 网盘"
         "aliyun" -> "阿里云盘"
-        "115" -> "115 网盘"
+        "baidu" -> "百度网盘"
+        "p115", "115" -> "115 网盘"
+        "p189", "189" -> "天翼云盘"
         else -> panId.uppercase()
     }
 }

@@ -5,6 +5,7 @@ pub mod alist;
 pub mod drive;
 pub mod pan_qr;
 pub(crate) mod pan_qr_baidu;
+pub(crate) mod pan_qr_p189;
 pub mod pan_qr_providers;
 #[cfg(test)]
 mod pan_qr_tests;

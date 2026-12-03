@@ -1,6 +1,9 @@
 package app.irisoptic.featurestate
 
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import uniffi.iris_ffi.FfiPanVerifyResult
 
 /**
@@ -66,5 +69,35 @@ object IrisFormatUtils {
         return parts.joinToString(" · ").ifBlank {
             result.message?.takeIf { it.isNotBlank() } ?: "凭证校验通过"
         }
+    }
+
+    fun formatNextEpisodeCountdown(
+        airDate: String?,
+        label: String?,
+        fallbackToLabelWhenNoDate: Boolean = false,
+    ): String? {
+        val cleanDate = airDate?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return if (fallbackToLabelWhenNoDate) label?.trim()?.takeIf { it.isNotEmpty() } else null
+        val parsedMillis = runCatching {
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(cleanDate)?.time
+        }.getOrNull()
+        val countdown = if (parsedMillis != null) {
+            val todayCal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val diffDays = TimeUnit.MILLISECONDS.toDays(parsedMillis - todayCal.timeInMillis)
+            when {
+                diffDays > 0L -> "还有 $diffDays 天 ($cleanDate)"
+                diffDays == 0L -> "今日播出 ($cleanDate)"
+                else -> cleanDate
+            }
+        } else {
+            cleanDate
+        }
+        val prefix = label?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it · " }.orEmpty()
+        return "$prefix$countdown"
     }
 }

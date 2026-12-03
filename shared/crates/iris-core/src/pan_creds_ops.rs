@@ -214,7 +214,17 @@ pub(crate) fn read_pan_creds_map(
 }
 
 fn build_masked_hint(creds: &BTreeMap<String, String>) -> String {
-    const PREFERRED_KEYS: &[&str] = &["cookie", "token", "refresh_token", "access_token"];
+    const PREFERRED_KEYS: &[&str] = &[
+        "cookie",
+        "token",
+        "refresh_token",
+        "access_token",
+        "session_key",
+        "authorization",
+        "passport",
+        "username",
+        "account",
+    ];
     let preferred = PREFERRED_KEYS
         .iter()
         .find_map(|key| creds.get(*key).map(String::as_str).filter(|v| !v.trim().is_empty()));

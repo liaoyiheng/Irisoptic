@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.irisoptic.designsystem.IrisGlassVariant
+import app.irisoptic.designsystem.IrisHistoryThumbStore
 import app.irisoptic.designsystem.IrisPosterImage
 import app.irisoptic.designsystem.IrisPrismProgressBar
 import app.irisoptic.designsystem.IrisTheme
@@ -334,6 +336,22 @@ private fun TvHistoryRecordRow(
     onDelete: () -> Unit,
 ) {
     val palette = IrisTheme.palette
+    val context = LocalContext.current
+    val thumbRevision = IrisHistoryThumbStore.thumbRevision
+    val artworkUrl = remember(
+        context,
+        record.mediaKey.siteKey,
+        record.mediaKey.itemId,
+        record.posterUrl,
+        thumbRevision,
+    ) {
+        IrisHistoryThumbStore.resolvePreferredArtworkUrl(
+            context = context,
+            siteKey = record.mediaKey.siteKey,
+            itemId = record.mediaKey.itemId,
+            fallbackPosterUrl = record.posterUrl,
+        )
+    }
     val durationMs = record.durationMs?.toLong()?.takeIf { it > 0L }
     val positionMs = record.positionMs.toLong().coerceAtLeast(0L)
     val fraction = durationMs?.let { (positionMs.toFloat() / it.toFloat()).coerceIn(0f, 1f) }
@@ -349,7 +367,7 @@ private fun TvHistoryRecordRow(
         ) {
             Box(Modifier.size(144.dp, 80.dp).clip(shape).border(1.dp, palette.line, shape)) {
                 IrisPosterImage(
-                    url = record.posterUrl,
+                    url = artworkUrl,
                     contentDescription = null,
                     fallbackTone = tvArchivalToneColor(record.title.hashCode()),
                     fallbackTitle = record.title,

@@ -43,6 +43,8 @@ Item {
     property var qualityOptions: []
     property var failedQualityUrls: ({})
     property string activePanId: ""
+    property double lastThumbCaptureAtMs: 0
+    property string lastThumbCaptureTargetKey: ""
 
     property alias autoSelectFastest: resolver.autoSelectFastest
     readonly property alias pendingLineResolve: resolver.pendingLineResolve
@@ -240,7 +242,27 @@ Item {
         feedbackRequested("next", "已跳过片头", 0)
     }
 
-    function saveWatchProgress() {
+    function maybeCaptureHistoryThumb(force, syncCapture) {
+        if (effectiveIncognito || liveStream || !mpvVideo || !hasLoadedCurrentStream) return
+        var meta = activeWatchMeta
+        if (!meta || !meta.siteKey || !meta.itemId) return
+        var state = String(mpvVideo.stateText || "")
+        if (state !== "Playing" && state !== "Paused") return
+        var posSec = Number(mpvVideo.position || 0)
+        if (!force && posSec < 8) return
+        if (force && posSec < 3) return
+        var targetKey = String(meta.siteKey) + "|" + String(meta.itemId)
+        var now = Date.now()
+        if (!force && lastThumbCaptureTargetKey === targetKey && lastThumbCaptureAtMs > 0
+            && (now - lastThumbCaptureAtMs) < 45000) {
+            return
+        }
+        lastThumbCaptureTargetKey = targetKey
+        lastThumbCaptureAtMs = now
+        mpvVideo.captureHistoryThumbnail(String(meta.siteKey), String(meta.itemId), Boolean(syncCapture))
+    }
+
+    function saveWatchProgress(forceThumb, syncThumb) {
         if (effectiveIncognito || liveStream || !mpvVideo) return
         var meta = activeWatchMeta
         if (!meta || !meta.siteKey || !meta.itemId) return
@@ -248,6 +270,7 @@ Item {
         var durMs = Math.max(0, Math.round(Number(mpvVideo.duration || 0) * 1000))
         if (posMs <= 0 && durMs <= 0) return
         CoreBridge.saveWatchHistory(PlayerUtils.buildWatchHistoryRecord(meta, activeMediaTitle, activeEpisodeName, posMs, durMs))
+        maybeCaptureHistoryThumb(Boolean(forceThumb), Boolean(syncThumb))
     }
 
     function resetTransientState() {
@@ -257,6 +280,8 @@ Item {
         qualityOptions = []
         failedQualityUrls = ({})
         activePanId = ""
+        lastThumbCaptureAtMs = 0
+        lastThumbCaptureTargetKey = ""
         transientUiResetRequested()
     }
 
@@ -382,7 +407,7 @@ Item {
         var watchMeta = parsed.watchMeta
 
         playbackStartedAt = 0
-        if (activeWatchMeta !== null && mpvVideo && Number(mpvVideo.position || 0) > 0) saveWatchProgress()
+        if (activeWatchMeta !== null && mpvVideo && Number(mpvVideo.position || 0) > 0) saveWatchProgress(true, true)
         resetTransientState()
         refreshPlayerSettings()
 
@@ -517,7 +542,7 @@ Item {
             hideChromeTimerRestartRequested()
         } else {
             forceChromeVisibleRequested()
-            saveWatchProgress()
+            saveWatchProgress(true, false)
         }
     }
 
@@ -553,7 +578,7 @@ Item {
     function stopAndClear() {
         playbackStartedAt = 0
         if (HdrPlayerController.hdrActive) HdrPlayerController.closeNativeHdr()
-        saveWatchProgress()
+        saveWatchProgress(true, true)
         resetTransientState()
         if (mpvVideo) mpvVideo.stop()
         activeMediaUrl = ""

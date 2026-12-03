@@ -5,6 +5,7 @@ use iris_model::{HeaderEntry, PanCapability, PanVerifyResult};
 use serde_json::Value;
 use url::form_urlencoded::Serializer;
 
+use crate::cache;
 use crate::cleanup::{TempDirOps, TempEntry, prepare_temp_and_save};
 use crate::detect::is_video_filename;
 use crate::driver::{
@@ -12,14 +13,14 @@ use crate::driver::{
     PanShareFile, PanShareListOutcome, PanShareRef, PanVerifyOutcome, TEMP_DIR_NAME, cred_str,
     http_json_request, now_millis,
 };
-use crate::drivers::{capability, field};
+use crate::drivers::{capability, field, p115_crypto};
 
 const PAN_ID: &str = "p115";
 const WEBAPI: &str = "https://webapi.115.com";
 const PROAPI: &str = "https://proapi.115.com";
 const MYAPI: &str = "https://my.115.com";
 const REFERER: &str = "https://115.com/";
-const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 115Browser/27.0.5.7";
 const STREAM_TTL_SECS: u64 = 1800;
 
 /// Native driver for 115 Cloud Drive (`115.com` / `anxia.com` / `115cdn.com`).
@@ -132,20 +133,29 @@ struct P115TempOps<'a> {
 #[async_trait::async_trait]
 impl TempDirOps for P115TempOps<'_> {
     async fn ensure_temp_dir(&self) -> Result<String, PanError> {
+        if let Some(cached) = cache::get_temp_dir(PAN_ID, self.cookie) {
+            *self.dir_cid.lock().unwrap() = cached.clone();
+            return Ok(cached);
+        }
         let url = format!("{WEBAPI}/files?aid=1&cid=0&offset=0&limit=200&show_dir=1");
         let (status, _, json) = call_json(self.ctx, "GET", &url, self.cookie, None).await?;
         check_p115_resp(status, &json, "列出根目录失败")?;
-        if let Some(cid) = find_temp_dir_cid(&json) {
-            *self.dir_cid.lock().unwrap() = cid.clone();
-            return Ok(cid);
-        }
-        let body = encode_form(&[("pid", "0"), ("cname", TEMP_DIR_NAME)]);
-        let (cs, _, cj) = call_json(self.ctx, "POST", &format!("{WEBAPI}/files/add"), self.cookie, Some(body)).await?;
-        check_p115_resp(cs, &cj, "创建临时目录失败")?;
-        let cid = val_id(cj.get("cid")).or_else(|| val_id(cj.pointer("/data/cid")))
-            .ok_or_else(|| share_err("创建临时目录未返回 cid"))?;
+        let cid = if let Some(cid) = find_temp_dir_cid(&json) {
+            cid
+        } else {
+            let body = encode_form(&[("pid", "0"), ("cname", TEMP_DIR_NAME)]);
+            let (cs, _, cj) = call_json(self.ctx, "POST", &format!("{WEBAPI}/files/add"), self.cookie, Some(body)).await?;
+            check_p115_resp(cs, &cj, "创建临时目录失败")?;
+            val_id(cj.get("cid")).or_else(|| val_id(cj.pointer("/data/cid")))
+                .ok_or_else(|| share_err("创建临时目录未返回 cid"))?
+        };
         *self.dir_cid.lock().unwrap() = cid.clone();
+        cache::put_temp_dir(PAN_ID, self.cookie, cid.clone());
         Ok(cid)
+    }
+
+    fn invalidate_temp_dir(&self) {
+        cache::invalidate_temp_dir(PAN_ID, self.cookie);
     }
 
     async fn list_temp_dir(&self, dir_fid: &str) -> Result<Vec<TempEntry>, PanError> {
@@ -221,28 +231,49 @@ async fn fetch_index_get(ctx: &PanContext<'_>, cookie: &str) -> Result<Value, Pa
 
 async fn build_streams(ctx: &PanContext<'_>, cookie: &str, pickcode: &str) -> Result<Vec<PanResolvedStream>, PanError> {
     let headers = p115_headers(cookie, false);
-    let data_param = serde_json::json!({ "pickcode": pickcode }).to_string();
-    let down_url = format!("{PROAPI}/app/chrome/downurl?t={}&data={}", now_millis() / 1000, encode_param(&data_param));
-    let (status, _, json) = call_json(ctx, "GET", &down_url, cookie, None).await?;
-    check_p115_resp(status, &json, "获取原画直链失败")?;
+    let session_key = p115_crypto::generate_key();
+    let plain_payload = serde_json::json!({ "pickcode": pickcode }).to_string();
+    let encoded_data = p115_crypto::encode(plain_payload.as_bytes(), &session_key);
+    let down_url = format!("{PROAPI}/app/chrome/downurl?t={}", now_millis() / 1000);
+    let down_body = encode_form(&[("data", &encoded_data)]);
+    let video_api = format!("{WEBAPI}/files/video?pickcode={}", encode_param(pickcode));
+    let (down_res, video_res) = tokio::join!(
+        call_json(ctx, "POST", &down_url, cookie, Some(down_body)),
+        call_json(ctx, "GET", &video_api, cookie, None),
+    );
 
     let mut streams = Vec::new();
-    if let Some(orig_url) = extract_downurl(&json) {
-        streams.push(PanResolvedStream {
-            quality: "original".into(), label: "原画".into(), url: orig_url, headers: headers.clone(),
-            format: None, adaptive: false, needs_proxy: true, ttl_seconds: STREAM_TTL_SECS,
-        });
+    let mut down_err = None;
+    match down_res {
+        Ok((status, _, json)) => match check_p115_resp(status, &json, "获取原画直链失败") {
+            Ok(()) => {
+                if let Some(orig_url) = extract_downurl(&json, &session_key) {
+                    streams.push(PanResolvedStream {
+                        quality: "original".into(), label: "原画".into(), url: orig_url, headers: headers.clone(),
+                        format: None, adaptive: false, needs_proxy: true, ttl_seconds: STREAM_TTL_SECS,
+                    });
+                }
+            }
+            Err(err @ (PanError::AuthExpired { .. } | PanError::Cancelled)) => return Err(err),
+            Err(err) => down_err = Some(err),
+        },
+        Err(err @ PanError::Cancelled) => return Err(err),
+        Err(err) => down_err = Some(err),
     }
-    append_hls_streams(ctx, cookie, &headers, pickcode, &mut streams).await;
+
+    if let Ok((vstatus, _, vjson)) = video_res {
+        parse_hls_streams(vstatus, &vjson, &headers, &mut streams);
+    }
     if streams.is_empty() {
+        if let Some(err) = down_err {
+            return Err(err);
+        }
         return Err(share_err("115 无下载直链（可能需要有效 pickcode）"));
     }
     Ok(streams)
 }
 
-async fn append_hls_streams(ctx: &PanContext<'_>, cookie: &str, headers: &[HeaderEntry], pickcode: &str, streams: &mut Vec<PanResolvedStream>) {
-    let video_api = format!("{WEBAPI}/files/video?pickcode={}", encode_param(pickcode));
-    let Ok((status, _, vjson)) = call_json(ctx, "GET", &video_api, cookie, None).await else { return };
+fn parse_hls_streams(status: u16, vjson: &Value, headers: &[HeaderEntry], streams: &mut Vec<PanResolvedStream>) {
     if !(200..300).contains(&status) || vjson.get("state").and_then(Value::as_bool) == Some(false) {
         return;
     }
@@ -338,9 +369,18 @@ fn find_temp_dir_cid(json: &Value) -> Option<String> {
     None
 }
 
-fn extract_downurl(json: &Value) -> Option<String> {
-    let data = json.get("data")?.as_object()?;
-    data.values().find_map(|v| val_str(v.pointer("/url/url")).map(str::to_string))
+fn extract_downurl(json: &Value, session_key: &[u8; 16]) -> Option<String> {
+    let data = json.get("data")?;
+    if let Some(obj) = data.as_object() {
+        return obj.values().find_map(|v| val_str(v.pointer("/url/url")).map(str::to_string));
+    }
+    let encoded = data.as_str().map(str::trim).filter(|s| !s.is_empty())?;
+    let decrypted = p115_crypto::decode(encoded, session_key).ok()?;
+    let decoded_json: Value = serde_json::from_slice(&decrypted).ok()?;
+    decoded_json
+        .as_object()?
+        .values()
+        .find_map(|v| val_str(v.pointer("/url/url")).map(str::to_string))
 }
 
 fn encode_param(val: &str) -> String { url::form_urlencoded::byte_serialize(val.as_bytes()).collect() }

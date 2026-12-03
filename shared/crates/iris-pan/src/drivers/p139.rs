@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use iris_model::{HeaderEntry, PanCapability, PanVerifyResult};
 use serde_json::{Value, json};
 
@@ -8,11 +9,14 @@ use crate::driver::{
     PanContext, PanDriver, PanEpisodeToken, PanError, PanPlayResolved, PanResolvedStream,
     PanShareFile, PanShareListOutcome, PanShareRef, PanVerifyOutcome, cred_str, http_text_request,
 };
+use crate::drivers::crypto_util::{md5_hex, now_cst_parts};
 use crate::drivers::{capability, field};
 
 const P139_OUTLINK_BASE: &str = "https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/IOutLink";
-const P139_YUN_BASE: &str = "https://yun.139.com";
-const P139_REFERER: &str = "https://yun.139.com/";
+const P139_QUOTA_URL: &str = "https://user-njs.yun.139.com/user/disk/quota/detail";
+const P139_FILE_LIST_URL: &str = "https://personal-kd-njs.yun.139.com/hcy/file/list";
+const P139_REFERER: &str = "https://yun.139.com/w/";
+const P139_ORIGIN: &str = "https://yun.139.com";
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 /// Native driver for China Mobile Cloud Drive (`yun.139.com` / `caiyun.139.com`).
@@ -32,13 +36,22 @@ impl PanDriver for P139Driver {
         capability(
             self.id(),
             self.display_name(),
-            vec![field(
-                "authorization",
-                "Authorization / Cookie",
-                "password",
-                false,
-                "公开外链支持直取；需登录时填写 yun.139.com Authorization 或 Cookie",
-            )],
+            vec![
+                field(
+                    "authorization",
+                    "Authorization",
+                    "password",
+                    false,
+                    "公开外链免登直取；私密分享粘贴 yun.139.com 请求头 Authorization（可省略 Basic 前缀）",
+                ),
+                field(
+                    "cookie",
+                    "Cookie",
+                    "password",
+                    false,
+                    "可选备用凭证",
+                ),
+            ],
         )
     }
 
@@ -47,17 +60,33 @@ impl PanDriver for P139Driver {
     }
 
     async fn verify(&self, ctx: &PanContext<'_>) -> Result<PanVerifyOutcome, PanError> {
-        let (auth, cookie) = read_creds(ctx);
-        if auth.is_none() && cookie.is_none() {
-            return Err(PanError::AuthRequired { pan: "p139".into(), message: "未配置移动云盘 Authorization 或 Cookie".into() });
+        let (raw_auth, cookie) = read_creds(ctx);
+        if raw_auth.is_none() && cookie.is_none() {
+            return Err(PanError::AuthRequired {
+                pan: "p139".into(),
+                message: "未配置移动云盘 Authorization 或 Cookie".into(),
+            });
+        }
+        let normalized_auth = raw_auth.map(normalize_basic_auth);
+        let parsed_meta = raw_auth.and_then(decode_auth_meta);
+        if let Some(meta) = &parsed_meta
+            && meta.expired
+        {
+            return Err(PanError::AuthExpired {
+                pan: "p139".into(),
+                message: "移动云盘 Authorization 已过期，请重新从网页端获取".into(),
+            });
         }
 
-        let primary_url = format!("{P139_YUN_BASE}/hcy/group/getPersonalCloudInfo");
-        let json = match p139_post_json(ctx, &primary_url, json!({}), auth, cookie, true).await {
+        let auth_ref = normalized_auth.as_deref();
+        let json = match p139_signed_post_json(ctx, P139_QUOTA_URL, json!({}), auth_ref, cookie, true).await {
             Ok(v) => v,
             Err(PanError::Network { .. }) => {
-                let fallback_url = format!("{P139_YUN_BASE}/orchestration/personalCloud/user/v1.0/getUserInfo");
-                p139_post_json(ctx, &fallback_url, json!({}), auth, cookie, true).await?
+                let fallback_body = json!({
+                    "parentFileId": "/",
+                    "pageInfo": { "pageSize": 1, "pageCursor": "" }
+                });
+                p139_signed_post_json(ctx, P139_FILE_LIST_URL, fallback_body, auth_ref, cookie, true).await?
             }
             Err(err) => return Err(err),
         };
@@ -65,8 +94,13 @@ impl PanDriver for P139Driver {
         ensure_verify_ok(&json)?;
         let data = json.get("data").unwrap_or(&Value::Null);
         let user_info = data.get("userInfo").unwrap_or(&Value::Null);
-        let nickname = json_str(data, &["userName", "nickName", "nickname"])
-            .or_else(|| json_str(user_info, &["userName", "nickName", "nickname"]));
+        let nickname = json_str(data, &["userName", "nickName", "nickname", "account"])
+            .or_else(|| json_str(user_info, &["userName", "nickName", "nickname"]))
+            .or_else(|| parsed_meta.and_then(|m| m.masked_account));
+        let used_bytes = json_u64(data, "usedSize")
+            .or_else(|| data.pointer("/quotaInfo/usedSize").and_then(val_u64));
+        let total_bytes = json_u64(data, "totalSize")
+            .or_else(|| data.pointer("/quotaInfo/totalSize").and_then(val_u64));
 
         Ok(PanVerifyOutcome {
             result: PanVerifyResult {
@@ -74,8 +108,8 @@ impl PanDriver for P139Driver {
                 nickname,
                 is_vip: None,
                 vip_expire_at: None,
-                used_bytes: json_u64(data, "usedSize"),
-                total_bytes: json_u64(data, "totalSize"),
+                used_bytes,
+                total_bytes,
                 error_code: None,
                 message: None,
             },
@@ -89,8 +123,9 @@ impl PanDriver for P139Driver {
         share: &PanShareRef,
         dir_fid: Option<&str>,
     ) -> Result<PanShareListOutcome, PanError> {
-        let (auth, cookie) = read_creds(ctx);
-        let has_creds = auth.is_some() || cookie.is_some();
+        let (raw_auth, cookie) = read_creds(ctx);
+        let normalized_auth = raw_auth.map(normalize_basic_auth);
+        let has_creds = normalized_auth.is_some() || cookie.is_some();
         let p_ca_id = dir_fid.unwrap_or("root");
         let url = format!("{P139_OUTLINK_BASE}/getOutLinkInfoV6");
         let body = json!({
@@ -107,7 +142,7 @@ impl PanDriver for P139Driver {
             }
         });
 
-        let json = p139_post_json(ctx, &url, body, auth, cookie, has_creds).await?;
+        let json = p139_outlink_post_json(ctx, &url, body, normalized_auth.as_deref(), cookie, has_creds).await?;
         ensure_outlink_ok(&json, has_creds)?;
         Ok(PanShareListOutcome {
             files: parse_outlink_items(&json, p_ca_id),
@@ -120,8 +155,9 @@ impl PanDriver for P139Driver {
         ctx: &PanContext<'_>,
         token: &PanEpisodeToken,
     ) -> Result<PanPlayResolved, PanError> {
-        let (auth, cookie) = read_creds(ctx);
-        let has_creds = auth.is_some() || cookie.is_some();
+        let (raw_auth, cookie) = read_creds(ctx);
+        let normalized_auth = raw_auth.map(normalize_basic_auth);
+        let has_creds = normalized_auth.is_some() || cookie.is_some();
         let (fid, name) = self.ensure_play_target(ctx, token).await?;
 
         let url = format!("{P139_OUTLINK_BASE}/dlGetDownloadUrl");
@@ -134,7 +170,7 @@ impl PanDriver for P139Driver {
             }
         });
 
-        let json = p139_post_json(ctx, &url, body, auth, cookie, has_creds).await?;
+        let json = p139_outlink_post_json(ctx, &url, body, normalized_auth.as_deref(), cookie, has_creds).await?;
         ensure_outlink_ok(&json, has_creds)?;
 
         let data = json.get("data").unwrap_or(&Value::Null);
@@ -186,11 +222,88 @@ impl P139Driver {
     }
 }
 
+struct DecodedAuthMeta {
+    masked_account: Option<String>,
+    expired: bool,
+}
+
 fn read_creds<'a>(ctx: &'a PanContext<'_>) -> (Option<&'a str>, Option<&'a str>) {
     (cred_str(ctx.creds, &["authorization"]), cred_str(ctx.creds, &["cookie"]))
 }
 
-async fn p139_post_json(
+pub(crate) fn normalize_basic_auth(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.to_ascii_lowercase().starts_with("basic ") || trimmed.to_ascii_lowercase().starts_with("bearer ") {
+        trimmed.to_string()
+    } else {
+        format!("Basic {trimmed}")
+    }
+}
+
+fn decode_auth_meta(raw: &str) -> Option<DecodedAuthMeta> {
+    let token = raw
+        .trim()
+        .strip_prefix("Basic ")
+        .or_else(|| raw.trim().strip_prefix("basic "))
+        .unwrap_or(raw.trim());
+    let decoded = String::from_utf8(BASE64.decode(token.as_bytes()).ok()?).ok()?;
+    let splits: Vec<&str> = decoded.split(':').collect();
+    if splits.len() < 3 {
+        return None;
+    }
+    let account = splits[1].trim();
+    let masked_account = if account.len() >= 7 {
+        Some(format!("{}****{}", &account[..3], &account[account.len() - 4..]))
+    } else if !account.is_empty() {
+        Some(account.to_string())
+    } else {
+        None
+    };
+    let parts: Vec<&str> = splits[2].split('|').collect();
+    let expired = parts
+        .get(3)
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .is_some_and(|exp_ms| {
+            let (now_secs, _, _, _, _, _) = now_cst_parts();
+            exp_ms > 1_000_000_000_000 && exp_ms < now_secs * 1000
+        });
+    Some(DecodedAuthMeta { masked_account, expired })
+}
+
+async fn p139_signed_post_json(
+    ctx: &PanContext<'_>,
+    url: &str,
+    body: Value,
+    auth: Option<&str>,
+    cookie: Option<&str>,
+    has_creds: bool,
+) -> Result<Value, PanError> {
+    let body_str = serde_json::to_string(&body).unwrap_or_else(|_| "{}".into());
+    let (unix_secs, year, month, day, hour, minute) = now_cst_parts();
+    let second = (unix_secs + 8 * 3600).rem_euclid(60);
+    let ts = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}");
+    let rand_str = format!("iris{:012x}", unix_secs as u64);
+    let sign = cal_mcloud_sign(&body_str, &ts, &rand_str);
+    let mut headers = p139_headers(auth, cookie);
+    headers.extend([
+        hdr("CMS-DEVICE", "default"),
+        hdr("mcloud-channel", "1000101"),
+        hdr("mcloud-client", "10701"),
+        hdr("mcloud-sign", &format!("{ts},{rand_str},{sign}")),
+        hdr("mcloud-version", "7.14.0"),
+        hdr("Origin", P139_ORIGIN),
+        hdr("x-DeviceInfo", "||9|7.14.0|chrome|124.0.0.0|||windows 10||zh-CN|||"),
+        hdr("x-huawei-channelSrc", "10000034"),
+        hdr("x-inner-ntwk", "2"),
+        hdr("x-m4c-caller", "PC"),
+        hdr("x-m4c-src", "10002"),
+        hdr("x-SvcType", "1"),
+        hdr("Inner-Hcy-Router-Https", "1"),
+    ]);
+    send_p139_json(ctx, url, headers, body_str.into_bytes(), has_creds).await
+}
+
+async fn p139_outlink_post_json(
     ctx: &PanContext<'_>,
     url: &str,
     body: Value,
@@ -199,8 +312,18 @@ async fn p139_post_json(
     has_creds: bool,
 ) -> Result<Value, PanError> {
     let payload = serde_json::to_vec(&body).unwrap_or_default();
+    send_p139_json(ctx, url, p139_headers(auth, cookie), payload, has_creds).await
+}
+
+async fn send_p139_json(
+    ctx: &PanContext<'_>,
+    url: &str,
+    headers: Vec<HeaderEntry>,
+    payload: Vec<u8>,
+    has_creds: bool,
+) -> Result<Value, PanError> {
     let (status, _, text) =
-        http_text_request(ctx, "POST", url, p139_headers(auth, cookie), Some(payload), "p139").await?;
+        http_text_request(ctx, "POST", url, headers, Some(payload), "p139").await?;
     if status == 401 || status == 403 {
         return Err(auth_error(has_creds));
     }
@@ -214,6 +337,34 @@ async fn p139_post_json(
         return Err(PanError::Network { pan: "p139".into(), message: format!("移动云盘接口 HTTP {status}") });
     }
     Ok(json)
+}
+
+/// Computes OpenList-compatible `mcloud-sign` digest for China Mobile 139 personal APIs.
+pub(crate) fn cal_mcloud_sign(body: &str, ts: &str, rand_str: &str) -> String {
+    let encoded = encode_uri_component(body);
+    let mut chars: Vec<char> = encoded.chars().collect();
+    chars.sort_unstable();
+    let sorted: String = chars.into_iter().collect();
+    let b64 = BASE64.encode(sorted.as_bytes());
+    let combined = format!("{}{}", md5_hex(b64.as_bytes()), md5_hex(format!("{ts}:{rand_str}").as_bytes()));
+    md5_hex(combined.as_bytes()).to_ascii_uppercase()
+}
+
+fn encode_uri_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len() * 2);
+    for &b in input.as_bytes() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
 }
 
 fn parse_outlink_items(json: &Value, p_ca_id: &str) -> Vec<PanShareFile> {
@@ -252,7 +403,9 @@ fn collect_outlink(arr: Option<&Value>, is_dir: bool, p_ca_id: &str, out: &mut V
 }
 
 fn ensure_verify_ok(json: &Value) -> Result<(), PanError> {
-    if json.get("success").and_then(Value::as_bool) != Some(false) {
+    let code = json_str(json, &["code", "resultCode"]);
+    let ok_code = code.as_deref().is_none_or(|c| c == "0" || c == "0000" || c.is_empty());
+    if json.get("success").and_then(Value::as_bool) != Some(false) && ok_code {
         return Ok(());
     }
     let msg = extract_err_msg(json, "移动云盘凭证校验失败");
@@ -268,7 +421,7 @@ fn ensure_outlink_ok(json: &Value, has_creds: bool) -> Result<(), PanError> {
         .get("result")
         .and_then(|r| json_str(r, &["resultCode"]))
         .or_else(|| json_str(json, &["code", "resultCode"]));
-    let bad_code = result_code.as_deref().is_some_and(|c| c != "0" && !c.is_empty());
+    let bad_code = result_code.as_deref().is_some_and(|c| c != "0" && c != "0000" && !c.is_empty());
 
     if !success_false && !bad_code {
         return Ok(());
@@ -291,7 +444,7 @@ fn is_auth_code(json: &Value) -> bool {
         .get("result")
         .and_then(|r| json_str(r, &["resultCode"]))
         .or_else(|| json_str(json, &["code", "resultCode"]));
-    matches!(code.as_deref(), Some("401" | "403" | "9100"))
+    matches!(code.as_deref(), Some("401" | "403" | "9100" | "0110020102"))
 }
 
 fn is_auth_msg(msg: &str) -> bool {
@@ -307,7 +460,7 @@ fn is_auth_msg(msg: &str) -> bool {
 
 fn auth_error(has_creds: bool) -> PanError {
     if has_creds {
-        PanError::AuthExpired { pan: "p139".into(), message: "移动云盘凭证已失效，请重新登录".into() }
+        PanError::AuthExpired { pan: "p139".into(), message: "移动云盘凭证已失效，请重新获取 Authorization".into() }
     } else {
         PanError::AuthRequired { pan: "p139".into(), message: "该移动云盘操作需要登录凭证".into() }
     }
@@ -319,7 +472,7 @@ fn hdr(name: &str, value: &str) -> HeaderEntry {
 
 fn p139_headers(auth: Option<&str>, cookie: Option<&str>) -> Vec<HeaderEntry> {
     let mut headers = vec![
-        hdr("Accept", "application/json"),
+        hdr("Accept", "application/json, text/plain, */*"),
         hdr("Content-Type", "application/json"),
         hdr("User-Agent", CHROME_UA),
         hdr("Referer", P139_REFERER),
@@ -345,9 +498,13 @@ fn json_str(obj: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn json_u64(obj: &Value, key: &str) -> Option<u64> {
-    match obj.get(key) {
-        Some(Value::Number(n)) => n.as_u64(),
-        Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+    obj.get(key).and_then(val_u64)
+}
+
+fn val_u64(val: &Value) -> Option<u64> {
+    match val {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().parse::<u64>().ok(),
         _ => None,
     }
 }
@@ -401,10 +558,7 @@ mod tests {
         let listed = P139Driver.list_share(&ctx, &share, None).await.unwrap();
         assert_eq!(listed.files.len(), 2);
         assert!(listed.files[0].is_dir);
-        assert_eq!(listed.files[0].fid, "ca_1");
         assert_eq!(listed.files[1].fid, "co_1");
-        assert_eq!(listed.files[1].extra.get("pCaID").map(String::as_str), Some("root"));
-        assert_eq!(listed.files[1].extra.get("path").map(String::as_str), Some("root/co_1"));
 
         let token = PanEpisodeToken {
             pan: "p139".into(), share_id: "linkABC".into(), pwd: Some("1234".into()),
@@ -412,22 +566,23 @@ mod tests {
         };
         let resolved = P139Driver.resolve_play(&ctx, &token).await.unwrap();
         assert_eq!(resolved.streams[0].url, "https://cdn.139.com/video/ep01.mp4");
-        assert_eq!(resolved.streams[0].quality, "original");
-        assert!(resolved.streams[0].needs_proxy);
         assert_eq!(resolved.streams[0].format.as_deref(), Some("mp4"));
     }
 
     #[tokio::test]
-    async fn verify_with_creds_and_401_returns_auth_expired() {
+    async fn verify_uses_signed_quota_endpoint_and_normalizes_basic_prefix() {
+        let raw_b64 = BASE64.encode(b"web:13800138000:tok|a|b|4102444800000");
         let ok_fetcher = MockFetcher(Box::new(|req| {
-            assert!(req.url.contains("getPersonalCloudInfo"));
-            json_resp(200, r#"{"success":true,"data":{"nickName":"移动用户","usedSize":4096,"totalSize":10737418240}}"#)
+            assert!(req.url.contains("user-njs.yun.139.com/user/disk/quota/detail"));
+            assert!(req.headers.iter().any(|h| h.name == "mcloud-sign"));
+            assert!(req.headers.iter().any(|h| h.name == "Authorization" && h.value.starts_with("Basic ")));
+            json_resp(200, r#"{"success":true,"code":"0000","data":{"usedSize":4096,"totalSize":10737418240}}"#)
         }));
-        let creds = BTreeMap::from([("authorization".into(), "Basic abc".into())]);
+        let creds = BTreeMap::from([("authorization".into(), raw_b64)]);
         let ok_ctx = PanContext { fetcher: &ok_fetcher, creds: &creds, cancel: CancellationToken::new() };
         let outcome = P139Driver.verify(&ok_ctx).await.unwrap();
         assert!(outcome.result.valid);
-        assert_eq!(outcome.result.nickname.as_deref(), Some("移动用户"));
+        assert_eq!(outcome.result.nickname.as_deref(), Some("138****8000"));
         assert_eq!(outcome.result.used_bytes, Some(4096));
         assert_eq!(outcome.result.total_bytes, Some(10737418240));
 

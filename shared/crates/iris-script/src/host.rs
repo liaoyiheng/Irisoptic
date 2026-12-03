@@ -13,31 +13,6 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
-#[allow(dead_code)]
-pub(crate) fn http_get_sync(
-    fetcher: &Arc<dyn HttpFetcher>,
-    handle: &Handle,
-    cancel: &CancellationToken,
-    script_cache: &Arc<RwLock<HashMap<String, String>>>,
-    cacheable_url: Option<&str>,
-    url: &str,
-    headers_json: &str,
-    method: &str,
-) -> String {
-    http_request_sync(
-        fetcher,
-        handle,
-        cancel,
-        script_cache,
-        cacheable_url,
-        url,
-        &json!({
-            "method": method,
-            "headers": parse_headers_json(headers_json).into_iter().map(|h| (h.name, h.value)).collect::<HashMap<String, String>>()
-        }).to_string(),
-    )
-}
-
 pub(crate) fn http_request_sync(
     fetcher: &Arc<dyn HttpFetcher>,
     handle: &Handle,
@@ -468,35 +443,4 @@ fn parse_html_auto(html: &str) -> Html {
     } else {
         Html::parse_fragment(html)
     }
-}
-
-#[allow(dead_code)]
-fn parse_headers_json(raw: &str) -> Vec<HeaderEntry> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-        return Vec::new();
-    };
-    let Some(obj) = value.as_object() else {
-        return Vec::new();
-    };
-
-    let mut headers = Vec::with_capacity(obj.len());
-    for (name, val) in obj {
-        let value_str = match val {
-            Value::String(s) => s.trim().to_string(),
-            Value::Number(n) => n.to_string(),
-            Value::Bool(b) => b.to_string(),
-            _ => continue,
-        };
-        if !name.trim().is_empty() && !value_str.is_empty() {
-            headers.push(HeaderEntry {
-                name: name.trim().to_string(),
-                value: value_str,
-            });
-        }
-    }
-    headers
 }

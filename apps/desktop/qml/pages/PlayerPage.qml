@@ -130,6 +130,12 @@ Item {
             HdrPlayerController.closeNativeHdr()
         } else {
             mpvVideo.setPaused(true)
+            var meta = session.activeWatchMeta
+            if (!session.effectiveIncognito && !session.liveStream && meta && meta.siteKey && meta.itemId) {
+                HdrPlayerController.setHistoryTarget(String(meta.siteKey), String(meta.itemId))
+            } else {
+                HdrPlayerController.setHistoryTarget("", "")
+            }
             HdrPlayerController.openNativeHdrEx(session.activeMediaUrl, session.activeHeaders, mpvVideo.position)
         }
     }

@@ -1,4 +1,5 @@
 #include "CoreBridgeInternal.h"
+#include "HistoryThumbStore.h"
 extern "C" {
 char *iris_desktop_list_configs(BridgeHandle *handle);
 char *iris_desktop_set_active_config(BridgeHandle *handle, const char *config_id_utf8);
@@ -399,6 +400,7 @@ bool CoreBridge::deleteWatchHistory(const QString &siteKey, const QString &itemI
         setLastError(err);
         return false;
     }
+    HistoryThumbStore::deleteThumb(trimmedSite, trimmedItem);
     setLastError(QString());
     return true;
 }

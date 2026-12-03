@@ -98,6 +98,8 @@ fun MobileTestPlayerScreen(
     effectiveStartMs: Long = 0L,
     playbackRequestId: Long = 0L,
     isLive: Boolean = false,
+    historySiteKey: String = "",
+    historyItemId: String = "",
     skipIntroMs: Long = 0L,
     skipOutroMs: Long = 0L,
     playbackPrefs: IrisPlaybackPrefs = IrisPlaybackPrefs(),
@@ -148,6 +150,8 @@ fun MobileTestPlayerScreen(
         effectiveStartMs = effectiveStartMs,
         playbackRequestId = playbackRequestId,
         isLive = isLive,
+        historySiteKey = historySiteKey,
+        historyItemId = historyItemId,
         playbackPrefs = playbackPrefs,
         danmakuEnabled = danmakuEnabled,
         danmakuItems = danmakuItems,
@@ -200,6 +204,9 @@ fun MobileTestPlayerScreen(
         if (!isLive) {
             val prog = controller.progress.value
             onReportProgress(prog.positionMs, prog.durationMs, true)
+            if (!playbackPrefs.incognitoMode && historySiteKey.isNotBlank() && historyItemId.isNotBlank()) {
+                controller.captureHistoryThumbnail(historySiteKey, historyItemId, force = true)
+            }
         }
         onBack()
     }

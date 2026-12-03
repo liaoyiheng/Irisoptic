@@ -29,6 +29,7 @@ class IrisAppViewModel(
     private val lanIpDetector: () -> String = ::detectLocalLanIpv4Address,
     private val webSniffer: (suspend (rawUrl: String, headers: Map<String, String>) -> Pair<String, Map<String, String>>?)? = null,
     coreProvider: (() -> Result<FfiIrisCoreInterface>)? = null,
+    private val onReleaseResources: (() -> Unit)? = null,
 ) : ViewModel() {
 
     private data class PendingAppUpdateRuntime(
@@ -438,6 +439,7 @@ class IrisAppViewModel(
         super.onCleared()
         appUpdateOps.clear()
         host.onCleared()
+        onReleaseResources?.invoke()
     }
 
     companion object {
@@ -467,11 +469,19 @@ class IrisAppViewModel(
             IrisViewModelHelpers.encodeFiltersJson(filters)
 
         fun factory(
+            webSnifferHandle: AndroidWebSnifferHandle? = null,
             coreProvider: () -> Result<FfiIrisCoreInterface>,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return IrisAppViewModel(core = null, coreProvider = coreProvider) as T
+                return IrisAppViewModel(
+                    core = null,
+                    webSniffer = webSnifferHandle?.let { handle ->
+                        { rawUrl, headers -> handle.sniff(rawUrl, headers) }
+                    },
+                    coreProvider = coreProvider,
+                    onReleaseResources = webSnifferHandle?.let { handle -> { handle.release() } },
+                ) as T
             }
         }
     }

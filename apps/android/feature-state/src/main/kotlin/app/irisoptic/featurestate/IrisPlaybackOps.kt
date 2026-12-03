@@ -74,6 +74,17 @@ internal class IrisPlaybackOps(
     fun playEpisode(detail: FfiMediaDetail, line: FfiPlayLine, episode: FfiEpisodeItem) {
         val activeCore = host.core ?: return
         if (host.currentState.isResolvingEpisode) return
+        val activeSite = host.currentState.activeSites.firstOrNull { it.key == detail.mediaKey.siteKey }
+        if (activeSite?.isUnplayableSite() == true) {
+            host.updateState {
+                it.copy(
+                    isResolvingEpisode = false,
+                    statusMessage = "该站暂不可用",
+                    playerSwitchNotice = "该站暂不可用",
+                )
+            }
+            return
+        }
         val initialLineIndex = detail.lines.indexOfFirst { it.key == line.key }.coerceAtLeast(0)
         val initialEpisodeIndex = line.episodes.indexOfFirst {
             it.key == episode.key || it.name == episode.name
@@ -128,108 +139,33 @@ internal class IrisPlaybackOps(
                         )
                     }
 
-                    is FfiResolveOutcome.NeedsParser -> {
-                        val fallback = onFindDirectFallbackLine(activeCore, detail, line, episode)
-                        if (fallback != null) {
-                            host.triedPlayerLineIndices.add(fallback.lineIndex)
-                            host.triedPlayerLineKeys.add(fallback.line.key)
-                            val fallbackNotice = "原线路需解析，已自动切换直连线路：${fallback.line.name}"
-                            launchResolvedPlayback(
-                                activeCore = activeCore,
-                                detail = detail,
-                                line = fallback.line,
-                                lineIndex = fallback.lineIndex,
-                                episode = fallback.episode,
-                                episodeIndex = fallback.episodeIndex,
-                                req = fallback.request,
-                                statusMessage = fallbackNotice,
-                                playerSwitchNotice = fallbackNotice,
-                            )
-                        } else if (webSniffer != null) {
-                            val rawUrl = outcome.rawUrl
-                            val headersMap = outcome.headers.associate { it.name to it.value }
-                            host.updateState { it.copy(statusMessage = "正在通过 WebView 嗅探解析播放源…") }
-                            val sniffed = runCatching { webSniffer(rawUrl, headersMap) }.getOrNull()
-                            if (sniffed != null) {
-                                val (sniffedUrl, sniffedHeaders) = sniffed
-                                val sniffedReq = FfiPlayRequest(
-                                    mediaKey = detail.mediaKey,
-                                    episodeKey = episode.key,
-                                    lineKey = line.key,
-                                    url = sniffedUrl,
-                                    headers = sniffedHeaders.map { (k, v) -> FfiHeaderEntry(name = k, value = v) },
-                                    subtitles = emptyList(),
-                                    startPositionMs = 0uL,
-                                    formatHint = null,
-                                    requestGeneration = host.nextPlaybackRequestId().toULong(),
-                                    danmakuUrl = null,
-                                    formatHintOverride = null,
-                                )
-                                host.updateState { it.copy(statusMessage = "WebView 嗅探成功，正在起播…") }
-                                launchResolvedPlayback(
-                                    activeCore = activeCore,
-                                    detail = detail,
-                                    line = line,
-                                    lineIndex = initialLineIndex,
-                                    episode = episode,
-                                    episodeIndex = initialEpisodeIndex,
-                                    req = sniffedReq,
-                                    statusMessage = null,
-                                    playerSwitchNotice = null,
-                                    qualityOptions = qualityOptions,
-                                    panNotice = panNotice,
-                                    pan = pan,
-                                )
-                            } else {
-                                val hint = if (detail.lines.size > 1) {
-                                    "该集需要解析器处理，且 WebView 嗅探无果，其他线路暂无直连源：$rawUrl"
-                                } else {
-                                    "该集需要解析器处理，且 WebView 嗅探无果：$rawUrl"
-                                }
-                                host.updateState {
-                                    it.copy(
-                                        isResolvingEpisode = false,
-                                        playerPanNotice = panNotice,
-                                        playerQualityOptions = qualityOptions,
-                                        playerFailedQualityUrls = emptySet(),
-                                        playerActivePanId = normalizePanId(pan),
-                                        statusMessage = hint,
-                                    )
-                                }
-                            }
-                        } else {
-                            val hint = if (detail.lines.size > 1) {
-                                "该集需要解析器处理，其他线路暂无直连源：${outcome.rawUrl}"
-                            } else {
-                                "该集需要解析器处理：${outcome.rawUrl}"
-                            }
-                            host.updateState {
-                                it.copy(
-                                    isResolvingEpisode = false,
-                                    playerPanNotice = panNotice,
-                                    playerQualityOptions = qualityOptions,
-                                    playerFailedQualityUrls = emptySet(),
-                                    playerActivePanId = normalizePanId(pan),
-                                    statusMessage = hint,
-                                )
-                            }
-                        }
-                    }
+                    is FfiResolveOutcome.NeedsParser -> handleNeedsParserOutcome(
+                        activeCore = activeCore,
+                        detail = detail,
+                        line = line,
+                        lineIndex = initialLineIndex,
+                        episode = episode,
+                        episodeIndex = initialEpisodeIndex,
+                        outcome = outcome,
+                        siteExt = activeSite?.ext,
+                        qualityOptions = qualityOptions,
+                        panNotice = panNotice,
+                        pan = pan,
+                    )
 
-                    is FfiResolveOutcome.Unsupported -> {
-                        host.updateState {
-                            it.copy(
-                                isResolvingEpisode = false,
-                                playerPanNotice = panNotice,
-                                playerQualityOptions = qualityOptions,
-                                playerFailedQualityUrls = emptySet(),
-                                playerActivePanId = normalizePanId(pan),
-                                statusMessage = "暂不支持播放：${outcome.reason}",
-                            )
-                        }
-                    }
+                    is FfiResolveOutcome.Unsupported -> handleUnsupportedOutcome(
+                        activeCore = activeCore,
+                        detail = detail,
+                        line = line,
+                        episode = episode,
+                        outcome = outcome,
+                        qualityOptions = qualityOptions,
+                        panNotice = panNotice,
+                        pan = pan,
+                    )
                 }
             }.onFailure { error ->
+                host.sessionFailedSiteKeys.add(detail.mediaKey.siteKey)
                 host.updateState {
                     it.copy(
                         isResolvingEpisode = false,
@@ -237,6 +173,150 @@ internal class IrisPlaybackOps(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun handleNeedsParserOutcome(
+        activeCore: FfiIrisCoreInterface,
+        detail: FfiMediaDetail,
+        line: FfiPlayLine,
+        lineIndex: Int,
+        episode: FfiEpisodeItem,
+        episodeIndex: Int,
+        outcome: FfiResolveOutcome.NeedsParser,
+        siteExt: String?,
+        qualityOptions: List<FfiQualityOption>,
+        panNotice: FfiPanNotice?,
+        pan: String?,
+    ) {
+        val fallback = onFindDirectFallbackLine(activeCore, detail, line, episode)
+        if (fallback != null) {
+            host.triedPlayerLineIndices.add(fallback.lineIndex)
+            host.triedPlayerLineKeys.add(fallback.line.key)
+            val fallbackNotice = "原线路需解析，已自动切换直连线路：${fallback.line.name}"
+            launchResolvedPlayback(
+                activeCore = activeCore,
+                detail = detail,
+                line = fallback.line,
+                lineIndex = fallback.lineIndex,
+                episode = fallback.episode,
+                episodeIndex = fallback.episodeIndex,
+                req = fallback.request,
+                statusMessage = fallbackNotice,
+                playerSwitchNotice = fallbackNotice,
+            )
+            return
+        }
+        val sniffer = webSniffer
+        if (sniffer == null) {
+            val hint = if (detail.lines.size > 1) {
+                "该集需要解析器处理，其他线路暂无直连源：${outcome.rawUrl}"
+            } else {
+                "该集需要解析器处理：${outcome.rawUrl}"
+            }
+            finishResolveWithNotice(panNotice, qualityOptions, pan, hint)
+            return
+        }
+        val rawUrl = outcome.rawUrl
+        val headersMap = outcome.headers.associate { it.name to it.value }
+        host.updateState { it.copy(statusMessage = "正在通过 WebView 嗅探解析播放源…") }
+        val sniffed = runCatching { sniffer(rawUrl, headersMap) }.getOrNull()
+        if (sniffed == null) {
+            val hint = if (detail.lines.size > 1) {
+                "该集需要解析器处理，且 WebView 嗅探无果，其他线路暂无直连源：$rawUrl"
+            } else {
+                "该集需要解析器处理，且 WebView 嗅探无果：$rawUrl"
+            }
+            finishResolveWithNotice(panNotice, qualityOptions, pan, hint)
+            return
+        }
+        val (sniffedUrl, sniffedHeaders) = sniffed
+        val finalSniffHeaders = ensurePlayRefererHeader(
+            headers = sniffedHeaders,
+            fallbackPageUrl = rawUrl,
+            siteExt = siteExt,
+            streamUrl = sniffedUrl,
+        )
+        val sniffedReq = FfiPlayRequest(
+            mediaKey = detail.mediaKey,
+            episodeKey = episode.key,
+            lineKey = line.key,
+            url = sniffedUrl,
+            headers = finalSniffHeaders.map { (k, v) -> FfiHeaderEntry(name = k, value = v) },
+            subtitles = emptyList(),
+            startPositionMs = 0uL,
+            formatHint = null,
+            requestGeneration = host.nextPlaybackRequestId().toULong(),
+            danmakuUrl = null,
+            formatHintOverride = null,
+        )
+        host.updateState { it.copy(statusMessage = "WebView 嗅探成功，正在起播…") }
+        launchResolvedPlayback(
+            activeCore = activeCore,
+            detail = detail,
+            line = line,
+            lineIndex = lineIndex,
+            episode = episode,
+            episodeIndex = episodeIndex,
+            req = sniffedReq,
+            statusMessage = null,
+            playerSwitchNotice = null,
+            qualityOptions = qualityOptions,
+            panNotice = panNotice,
+            pan = pan,
+        )
+    }
+
+    private suspend fun handleUnsupportedOutcome(
+        activeCore: FfiIrisCoreInterface,
+        detail: FfiMediaDetail,
+        line: FfiPlayLine,
+        episode: FfiEpisodeItem,
+        outcome: FfiResolveOutcome.Unsupported,
+        qualityOptions: List<FfiQualityOption>,
+        panNotice: FfiPanNotice?,
+        pan: String?,
+    ) {
+        if (panNotice?.errorCode != "SITE_UNAVAILABLE") {
+            finishResolveWithNotice(panNotice, qualityOptions, pan, "暂不支持播放：${outcome.reason}")
+            return
+        }
+        val fallback = onFindDirectFallbackLine(activeCore, detail, line, episode)
+        if (fallback == null) {
+            finishResolveWithNotice(panNotice, qualityOptions, pan, "该源暂不可用")
+            return
+        }
+        host.triedPlayerLineIndices.add(fallback.lineIndex)
+        host.triedPlayerLineKeys.add(fallback.line.key)
+        val noticeText = "该源暂不可用，已切换"
+        launchResolvedPlayback(
+            activeCore = activeCore,
+            detail = detail,
+            line = fallback.line,
+            lineIndex = fallback.lineIndex,
+            episode = fallback.episode,
+            episodeIndex = fallback.episodeIndex,
+            req = fallback.request,
+            statusMessage = noticeText,
+            playerSwitchNotice = noticeText,
+        )
+    }
+
+    private fun finishResolveWithNotice(
+        panNotice: FfiPanNotice?,
+        qualityOptions: List<FfiQualityOption>,
+        pan: String?,
+        statusMessage: String,
+    ) {
+        host.updateState {
+            it.copy(
+                isResolvingEpisode = false,
+                playerPanNotice = panNotice,
+                playerQualityOptions = qualityOptions,
+                playerFailedQualityUrls = emptySet(),
+                playerActivePanId = normalizePanId(pan),
+                statusMessage = statusMessage,
+            )
         }
     }
 
@@ -469,7 +549,12 @@ internal class IrisPlaybackOps(
                 activePlayback = PlaybackLaunchSpec(
                     title = "${detail.title} · ${episode.name}",
                     url = req.url,
-                    headers = req.headers.associate { h -> h.name to h.value },
+                    headers = ensurePlayRefererHeader(
+                        headers = req.headers.associate { h -> h.name to h.value },
+                        fallbackPageUrl = null,
+                        siteExt = host.currentState.activeSites.firstOrNull { s -> s.key == detail.mediaKey.siteKey }?.ext,
+                        streamUrl = req.url,
+                    ),
                     startPositionMs = effectiveStartMs,
                     requestId = requestId,
                     candidateId = encodeCandidateId(
@@ -482,6 +567,8 @@ internal class IrisPlaybackOps(
                     skipIntroMs = skipIntroMs,
                     skipOutroMs = skipOutroMs,
                     effectiveStartMs = effectiveStartMs,
+                    siteKey = detail.mediaKey.siteKey,
+                    itemId = detail.mediaKey.itemId,
                 ),
             )
         }

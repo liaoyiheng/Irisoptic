@@ -44,7 +44,7 @@ internal class IrisM3u8FilterDataSource(
         upstreamOpened = false
 
         val uri = dataSpec.uri
-        if (!looksLikeM3u8(uri)) {
+        if (isLocalStreamProxy(uri) || !looksLikeM3u8(uri)) {
             upstreamOpened = true
             val len = upstream.open(dataSpec)
             activeUri = upstream.uri ?: uri
@@ -114,6 +114,12 @@ internal class IrisM3u8FilterDataSource(
 
     companion object {
         private const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+
+        private fun isLocalStreamProxy(uri: Uri): Boolean {
+            val host = uri.host?.lowercase() ?: return false
+            if (host != "127.0.0.1" && host != "localhost") return false
+            return uri.path?.startsWith("/proxy/stream/") == true
+        }
 
         private fun looksLikeM3u8(uri: Uri): Boolean {
             val scheme = uri.scheme?.lowercase() ?: return false

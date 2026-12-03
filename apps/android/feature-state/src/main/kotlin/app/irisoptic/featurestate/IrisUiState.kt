@@ -41,6 +41,8 @@ data class SiteSearchGroup(
     val items: List<FfiMediaCard> = emptyList(),
     val error: String? = null,
     val elapsedMs: Long = 0L,
+    val playCapability: SitePlayCapability? = null,
+    val arrivalOrder: Int = Int.MAX_VALUE,
 )
 
 data class PlaybackLaunchSpec(
@@ -55,6 +57,8 @@ data class PlaybackLaunchSpec(
     val skipIntroMs: Long = 0L,
     val skipOutroMs: Long = 0L,
     val effectiveStartMs: Long = 0L,
+    val siteKey: String = "",
+    val itemId: String = "",
 ) {
     fun matches(requestId: Long, candidateId: String?): Boolean =
         this.requestId == requestId && this.candidateId == candidateId

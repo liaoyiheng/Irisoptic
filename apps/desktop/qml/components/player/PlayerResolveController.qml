@@ -30,6 +30,7 @@ Item {
     property bool pendingSniffAuto: false
     property var pendingSniffTarget: null
     property var pendingSniffHeaders: []
+    property string pendingSniffPageUrl: ""
     property string lastFailureDetail: ""
     property string switchToastText: ""
     property int probeGeneration: 0
@@ -91,6 +92,7 @@ Item {
         pendingSniffAuto = false
         pendingSniffTarget = null
         pendingSniffHeaders = []
+        pendingSniffPageUrl = ""
         probePrefix = ""
         lineProbes = ({})
         probeMessage = ""
@@ -129,12 +131,13 @@ Item {
         }
     }
 
-    function startEpisodeResolve(info, isAuto, isMidRefresh, resumeSec, toastText) {
+    function startEpisodeResolve(info, isAuto, isMidRefresh, resumeSec, toastText, wasSiteUnavailable) {
         if (pendingSniffResolve) {
             CoreBridge.cancelSniff()
             pendingSniffResolve = false
             pendingSniffTarget = null
             pendingSniffHeaders = []
+            pendingSniffPageUrl = ""
         }
         var safeResume = isMidRefresh ? Math.max(0, Number(resumeSec || 0)) : 0
         pendingAutoResolve = isAuto
@@ -144,7 +147,7 @@ Item {
         pendingTargetMeta = {
             lineIndex: info.lineIndex, episodeIndex: info.episodeIndex,
             lineKey: info.lineKey, epKey: info.epKey, epName: info.epName, lineName: info.lineName,
-            isMidRefresh: isMidRefresh, resumeSec: safeResume
+            isMidRefresh: isMidRefresh, resumeSec: safeResume, wasSiteUnavailable: Boolean(wasSiteUnavailable)
         }
         prepareSwitchRequested(isAuto, safeResume, isMidRefresh)
         lastPanNotice = null
@@ -155,7 +158,7 @@ Item {
         CoreBridge.resolveEpisodeAsync(info.siteKey, info.itemId, info.lineKey, info.epKey, info.epName, info.epToken)
     }
 
-    function requestLineEpisodeSwitch(lineIdx, epIdx, isAuto, prevLineLabel) {
+    function requestLineEpisodeSwitch(lineIdx, epIdx, isAuto, prevLineLabel, wasSiteUnavailable) {
         var info = lookupEpisodeTarget(lineIdx, epIdx)
         if (!info) return
         if (!isAuto) saveWatchProgressRequested()
@@ -165,10 +168,12 @@ Item {
         triedLineIndices = nextTried
         autoSwitchAttempts = isAuto ? (autoSwitchAttempts + 1) : 0
         midPlaybackRefreshAttempts = 0
-        var toast = isAuto
-            ? ("线路「" + prevLineLabel + "」不可用，正在自动切换至「" + info.lineName + "」...")
-            : ("正在切换至「" + info.lineName + " · " + info.epName + "」...")
-        startEpisodeResolve(info, isAuto, false, 0, toast)
+        var toast = wasSiteUnavailable
+            ? "该源暂不可用，已切换"
+            : (isAuto
+                ? ("线路「" + prevLineLabel + "」不可用，正在自动切换至「" + info.lineName + "」...")
+                : ("正在切换至「" + info.lineName + " · " + info.epName + "」..."))
+        startEpisodeResolve(info, isAuto, false, 0, toast, Boolean(wasSiteUnavailable))
     }
 
     function requestMidPlaybackRefresh(lineIdx, epIdx, resumeSec) {
@@ -234,18 +239,21 @@ Item {
                 ? ("直链已刷新，已续播至 " + PlayerUtils.formatTimecode(rSec))
                 : "直链已刷新"
         }
+        if (target && target.wasSiteUnavailable) {
+            return "该源暂不可用，已切换"
+        }
         if (wasAuto) {
             return "已自动切换至「" + String(target.lineName || ("线路 " + (Number(target.lineIndex || 0) + 1))) + "」"
         }
         return ""
     }
 
-    function handleLineSwitchFailure(wasAuto, target, failReason, allowFallback) {
+    function handleLineSwitchFailure(wasAuto, target, failReason, allowFallback, isSiteUnavailable) {
         var wasMidRefresh = Boolean(target && target.isMidRefresh)
         if (!wasMidRefresh && (wasAuto || allowFallback) && autoSwitchAttempts < 3 && playbackLines.length > 1 && lineDrawer) {
             var next = lineDrawer.findNextUntriedLine(triedLineIndices, activeEpisodeName)
             if (next !== null) {
-                requestLineEpisodeSwitch(next.lineIndex, next.episodeIndex, true, String(target.lineName || "当前线路"))
+                requestLineEpisodeSwitch(next.lineIndex, next.episodeIndex, true, String(target.lineName || "当前线路"), Boolean(isSiteUnavailable))
                 return
             }
         }
@@ -283,9 +291,9 @@ Item {
             var pr = outcome.play_request || {}
             var playUrl = String(pr.url || outcome.url || "")
             var rawHeaders = pr.headers || outcome.headers || []
-            var extracted = PlayerUtils.extractUaRef(rawHeaders)
             if (playUrl.length > 0) {
-                var fullHeaders = PlayerUtils.buildFullHeaders(rawHeaders, extracted.ua, extracted.ref)
+                var fullHeaders = PlayerUtils.ensurePlayReferer(rawHeaders, playUrl, "")
+                var extracted = PlayerUtils.extractUaRef(fullHeaders)
                 target.qualityOptions = outcome.quality_options || []
                 target.panId = String(outcome.pan || "")
                 switchToastText = buildResolvedToast(target, wasAuto, wasMidRefresh)
@@ -302,18 +310,20 @@ Item {
                 pendingSniffAuto = wasAuto
                 pendingSniffTarget = target
                 pendingSniffHeaders = parseHeaders
+                pendingSniffPageUrl = parseUrl
                 switchToastTimer.stop()
                 switchToastText = "正在后台嗅探「" + String(target.lineName || "当前线路") + "」真实播放地址..."
                 CoreBridge.sniffMediaUrlAsync(parseUrl, parseHeaders, 10000)
                 return
             }
         }
+        var isSiteUnavailable = Boolean(notice && String(notice.error_code || "") === "SITE_UNAVAILABLE")
         var failReason = !ok
             ? ("线路解析失败：" + (error || "未知错误"))
             : (notice ? formatPanNoticeReason(notice, outcome.reason)
                 : (kind === "needs_parser" ? "线路缺少可嗅探网页地址"
                     : (kind === "direct" ? "线路未返回有效播放地址" : ("暂不支持播放：" + String(outcome.reason || "未知协议")))))
-        handleLineSwitchFailure(wasAuto, target, failReason, kind === "needs_parser")
+        handleLineSwitchFailure(wasAuto, target, failReason, kind === "needs_parser" || isSiteUnavailable, isSiteUnavailable)
     }
 
     function handleMediaSniffed(ok, mediaUrl, sniffHeaders, formatHint, error) {
@@ -322,20 +332,23 @@ Item {
         var target = pendingSniffTarget || {}
         var wasMidRefresh = Boolean(target.isMidRefresh)
         var baseHeaders = pendingSniffHeaders || []
+        var pageUrl = pendingSniffPageUrl
         pendingSniffResolve = false
         pendingSniffAuto = false
         pendingSniffTarget = null
         pendingSniffHeaders = []
+        pendingSniffPageUrl = ""
 
         if (ok && mediaUrl && String(mediaUrl).trim().length > 0) {
-            var merged = PlayerUtils.mergeHeaderLists(sniffHeaders, baseHeaders)
+            var cleanUrl = String(mediaUrl).trim()
+            var merged = PlayerUtils.ensurePlayReferer(PlayerUtils.mergeHeaderLists(sniffHeaders, baseHeaders), cleanUrl, pageUrl)
             var extracted = PlayerUtils.extractUaRef(merged)
             switchToastText = buildResolvedToast(target, wasAuto, wasMidRefresh)
             if (wasAuto || wasMidRefresh) switchToastTimer.restart()
-            resolvedStreamReady(String(mediaUrl).trim(), merged, extracted.ua, extracted.ref, target, wasAuto)
+            resolvedStreamReady(cleanUrl, merged, extracted.ua, extracted.ref, target, wasAuto)
             return
         }
-        handleLineSwitchFailure(wasAuto, target, "网页嗅探未命中可用流：" + (error || "超时或无媒体流"), true)
+        handleLineSwitchFailure(wasAuto, target, "网页嗅探未命中可用流：" + (error || "超时或无媒体流"), true, false)
     }
 
     function tryMidPlaybackRefresh(detail, resumeSec) {

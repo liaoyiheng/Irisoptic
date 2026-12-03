@@ -139,6 +139,70 @@ pub struct SourcePackCoverHint {
     pub hd: bool,
 }
 
+/// Measured playback capability declared by `capabilities.play` in `sites.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SitePlayCapability {
+    M3u8,
+    Pan,
+    Parse,
+    None,
+}
+
+impl SitePlayCapability {
+    /// Parses a wire string (`m3u8` | `pan` | `parse` | `none`) case-insensitively.
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "m3u8" => Some(Self::M3u8),
+            "pan" => Some(Self::Pan),
+            "parse" => Some(Self::Parse),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical lowercase wire value.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::M3u8 => "m3u8",
+            Self::Pan => "pan",
+            Self::Parse => "parse",
+            Self::None => "none",
+        }
+    }
+
+    /// Search aggregation priority rank (`m3u8 < pan < parse < none`).
+    pub fn sort_rank(&self) -> u8 {
+        match self {
+            Self::M3u8 => 0,
+            Self::Pan => 1,
+            Self::Parse => 2,
+            Self::None => 3,
+        }
+    }
+}
+
+fn deserialize_play_capability<'de, D>(
+    deserializer: D,
+) -> Result<Option<SitePlayCapability>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.as_deref().and_then(SitePlayCapability::from_wire))
+}
+
+/// Site capabilities audited by the source pack (`capabilities` in `sites.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourcePackSiteCapabilities {
+    #[serde(default)]
+    pub search: Option<bool>,
+    #[serde(default)]
+    pub detail: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_play_capability")]
+    pub play: Option<SitePlayCapability>,
+}
+
 /// Irisoptic-specific site metadata inside a source-pack site descriptor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourcePackSiteMeta {
@@ -152,6 +216,15 @@ pub struct SourcePackSiteMeta {
     pub pan_passthrough: bool,
     #[serde(default, rename = "coverHint")]
     pub cover_hint: Option<SourcePackCoverHint>,
+    #[serde(default, rename = "picReferer", skip_serializing_if = "Option::is_none")]
+    pub pic_referer: Option<String>,
+    #[serde(
+        default,
+        rename = "playCapability",
+        deserialize_with = "deserialize_play_capability",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub play_capability: Option<SitePlayCapability>,
 }
 
 impl Default for SourcePackSiteMeta {
@@ -162,6 +235,8 @@ impl Default for SourcePackSiteMeta {
             enabled: true,
             pan_passthrough: false,
             cover_hint: None,
+            pic_referer: None,
+            play_capability: None,
         }
     }
 }
@@ -177,6 +252,8 @@ pub struct SourcePackSiteDescriptor {
     pub quick_search: bool,
     #[serde(default)]
     pub filterable: bool,
+    #[serde(default)]
+    pub capabilities: Option<SourcePackSiteCapabilities>,
     #[serde(default, rename = "irisMeta")]
     pub iris_meta: SourcePackSiteMeta,
 }
@@ -438,8 +515,14 @@ mod tests {
         let with_meta = r#"{
             "key": "pan_site",
             "name": "Pan Site",
+            "capabilities": {
+                "search": true,
+                "detail": true,
+                "play": "m3u8"
+            },
             "irisMeta": {
                 "panPassthrough": true,
+                "picReferer": "https://api.zuidapi.com/",
                 "coverHint": {
                     "portrait": "vod_pic_hd",
                     "landscape": "vod_pic_landscape",
@@ -449,6 +532,18 @@ mod tests {
         }"#;
         let parsed: SourcePackSiteDescriptor = serde_json::from_str(with_meta).unwrap();
         assert!(parsed.iris_meta.pan_passthrough);
+        assert_eq!(
+            parsed.iris_meta.pic_referer.as_deref(),
+            Some("https://api.zuidapi.com/")
+        );
+        assert_eq!(
+            parsed.capabilities.as_ref().and_then(|c| c.play),
+            Some(SitePlayCapability::M3u8)
+        );
+        assert_eq!(SitePlayCapability::M3u8.sort_rank(), 0);
+        assert_eq!(SitePlayCapability::Pan.sort_rank(), 1);
+        assert_eq!(SitePlayCapability::Parse.sort_rank(), 2);
+        assert_eq!(SitePlayCapability::None.sort_rank(), 3);
         assert_eq!(
             parsed.iris_meta.cover_hint,
             Some(SourcePackCoverHint {

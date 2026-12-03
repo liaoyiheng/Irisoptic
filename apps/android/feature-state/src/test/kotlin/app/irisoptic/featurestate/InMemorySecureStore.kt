@@ -1,9 +1,9 @@
-package app.irisoptic.platform
+package app.irisoptic.featurestate
 
 import uniffi.iris_ffi.FfiSecureStore
 import java.util.concurrent.ConcurrentHashMap
 
-class InMemorySecureStore : FfiSecureStore {
+internal class InMemorySecureStore : FfiSecureStore {
     private val entries = ConcurrentHashMap<String, String>()
 
     override fun get(key: String): String? = entries[key]

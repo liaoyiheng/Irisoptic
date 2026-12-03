@@ -138,6 +138,11 @@ Item {
                 subtitle: ep + " · " + (dur > 0 ? "剩余 " + formatMs(Math.max(0, dur - pos)) : "已看 " + formatMs(pos)) + " · " + String(mk.site_key || "本地"),
                 progress: dur > 0 ? Math.min(1, pos / dur) : -1,
                 posterUrl: h.poster_url ? String(h.poster_url) : "",
+                artworkUrl: CoreBridge.historyArtworkUrl(
+                    String(mk.site_key || ""),
+                    String(mk.item_id || ""),
+                    h.poster_url ? String(h.poster_url) : ""
+                ),
                 url: ""
             })
         }
@@ -558,7 +563,9 @@ Item {
                 HoverHandler {
                     id: rowHover
                     enabled: !listRow.isHeader
-                    onHoveredChanged: recordsPage.ambientHoverChanged(hovered && listRow.record ? listRow.record.posterUrl : "")
+                    onHoveredChanged: recordsPage.ambientHoverChanged(
+                        hovered && listRow.record ? (listRow.record.artworkUrl || listRow.record.posterUrl) : ""
+                    )
                 }
 
                 MouseArea {
@@ -597,7 +604,9 @@ Item {
                         sourceSize: Qt.size(208, 120)
                         highlighted: rowHover.hovered
                         zoomed: rowHover.hovered
-                        source: listRow.record && listRow.record.posterUrl ? CoreBridge.posterImageUrl(listRow.record.posterUrl) : ""
+                        source: listRow.record
+                            ? (listRow.record.artworkUrl || (listRow.record.posterUrl ? CoreBridge.posterImageUrl(listRow.record.posterUrl) : ""))
+                            : ""
                     }
 
                     ColumnLayout {

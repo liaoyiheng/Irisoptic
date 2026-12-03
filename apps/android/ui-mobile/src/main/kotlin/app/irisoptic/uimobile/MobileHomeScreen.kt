@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -557,6 +558,22 @@ private fun extractCardYear(card: FfiMediaCard): Int =
 @Composable
 private fun ContinueWatchCard(record: FfiWatchHistoryRecord, onClick: () -> Unit) {
     val palette = IrisTheme.palette
+    val context = LocalContext.current
+    val thumbRevision = IrisHistoryThumbStore.thumbRevision
+    val artworkUrl = remember(
+        context,
+        record.mediaKey.siteKey,
+        record.mediaKey.itemId,
+        record.posterUrl,
+        thumbRevision,
+    ) {
+        IrisHistoryThumbStore.resolvePreferredArtworkUrl(
+            context = context,
+            siteKey = record.mediaKey.siteKey,
+            itemId = record.mediaKey.itemId,
+            fallbackPosterUrl = record.posterUrl,
+        )
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val duration = record.durationMs?.takeIf { it > 0UL }
     val progress = duration?.let { (record.positionMs.toDouble() / it.toDouble()).toFloat().coerceIn(0f, 1f) } ?: 0.18f
@@ -573,7 +590,7 @@ private fun ContinueWatchCard(record: FfiWatchHistoryRecord, onClick: () -> Unit
             .border(1.dp, palette.line, shape)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
     ) {
-        IrisPosterImage(url = record.posterUrl, contentDescription = record.title, fallbackTone = baseColor, fallbackTitle = record.title, modifier = Modifier.fillMaxSize())
+        IrisPosterImage(url = artworkUrl, contentDescription = record.title, fallbackTone = baseColor, fallbackTitle = record.title, modifier = Modifier.fillMaxSize())
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)

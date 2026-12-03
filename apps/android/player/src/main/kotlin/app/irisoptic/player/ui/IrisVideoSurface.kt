@@ -45,6 +45,11 @@ fun IrisVideoSurface(
     ) {
         when (engine) {
             PlayerEngineKind.EXO -> {
+                DisposableEffect(controller) {
+                    onDispose {
+                        controller.detachExoPlayerView()
+                    }
+                }
                 AndroidView(
                     modifier = surfaceModifier,
                     factory = { context ->
@@ -53,6 +58,7 @@ fun IrisVideoSurface(
                             keepScreenOn = true
                             player = controller.exoPlayer()
                             resizeMode = aspectMode.toExoResizeMode()
+                            controller.attachExoPlayerView(this)
                         }
                     },
                     update = { view ->
@@ -61,6 +67,7 @@ fun IrisVideoSurface(
                             view.player = activePlayer
                         }
                         view.resizeMode = aspectMode.toExoResizeMode()
+                        controller.attachExoPlayerView(view)
                     },
                 )
             }

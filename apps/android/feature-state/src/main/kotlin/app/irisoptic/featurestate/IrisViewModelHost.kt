@@ -70,6 +70,7 @@ internal class IrisViewModelHost(
     var lastHistoryPersistRequestId: Long = -1L
     var lastHistoryPersistAtMs: Long = 0L
     var lastHistoryPersistPositionMs: Long = 0L
+    val sessionFailedSiteKeys: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
     fun nextPlaybackRequestId(): Long = nextPlaybackRequestIdValue++
 

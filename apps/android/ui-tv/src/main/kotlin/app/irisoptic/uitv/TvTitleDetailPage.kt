@@ -116,6 +116,7 @@ fun TvTitleDetailPage(
     onOpenPanSettings: () -> Unit = {},
     onCleanupPanTemp: (String) -> Unit = {},
     onDismissPanNotice: () -> Unit = {},
+    siteUnplayable: Boolean = false,
 ) {
     val ready = detail?.takeUnless { isLoading || error != null }
     var castOpen by remember { mutableStateOf(false) }
@@ -175,6 +176,7 @@ fun TvTitleDetailPage(
                         onOpenPanSettings = onOpenPanSettings, onCleanupPanTemp = onCleanupPanTemp,
                         onRetryLoad = onRetryLoad, onDismissPanNotice = onDismissPanNotice,
                         onActiveSelectionChange = { line, ep -> activePlayLine = line; activePlayEpisode = ep },
+                        siteUnplayable = siteUnplayable,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -219,7 +221,9 @@ private fun TvTitleDetailBody(
     onPlayEpisode: (FfiMediaDetail, FfiPlayLine, FfiEpisodeItem) -> Unit,
     onOpenPanSettings: () -> Unit, onCleanupPanTemp: (String) -> Unit,
     onRetryLoad: (() -> Unit)?, onDismissPanNotice: () -> Unit,
-    onActiveSelectionChange: (FfiPlayLine?, FfiEpisodeItem?) -> Unit, modifier: Modifier = Modifier,
+    onActiveSelectionChange: (FfiPlayLine?, FfiEpisodeItem?) -> Unit,
+    siteUnplayable: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val matchedHistory = remember(detail.mediaKey, watchHistory) {
         watchHistory.firstOrNull { it.mediaKey == detail.mediaKey || (it.mediaKey.siteKey == detail.mediaKey.siteKey && it.mediaKey.itemId == detail.mediaKey.itemId) }
@@ -234,7 +238,7 @@ private fun TvTitleDetailBody(
 
     val activeIndex = (pickedLineIndex.takeIf { it in detail.lines.indices } ?: historyLineIndex ?: preferredLineIndex)
         .coerceIn(0, detail.lines.lastIndex.coerceAtLeast(0))
-    val activeLine = detail.lines.getOrNull(activeIndex)
+    val activeLine = if (siteUnplayable) null else detail.lines.getOrNull(activeIndex)
     val historyEpisodeIndex = remember(activeLine, matchedHistory) {
         if (activeLine == null || matchedHistory == null) return@remember -1
         activeLine.episodes.indexOfFirst { it.key == matchedHistory.episodeKey }.takeIf { it >= 0 }
@@ -248,11 +252,11 @@ private fun TvTitleDetailBody(
             else -> IrisAppViewModel.matchEpisodeIndexForLine(line, matchedHistory?.episodeName.orEmpty(), pickedEpisodeIndex.coerceAtLeast(0))
         }
     } ?: -1
-    val currentEpisode = activeLine?.episodes?.getOrNull(currentEpisodeIndex)
+    val currentEpisode = if (siteUnplayable) null else activeLine?.episodes?.getOrNull(currentEpisodeIndex)
     LaunchedEffect(activeLine, currentEpisode) { onActiveSelectionChange(activeLine, currentEpisode) }
 
     fun play(line: FfiPlayLine, index: Int) {
-        if (isResolving) return
+        if (siteUnplayable || isResolving) return
         val ep = line.episodes.getOrNull(index) ?: return
         pickedEpisodeIndex = index
         pickedEpisodeName = ep.name
@@ -272,16 +276,23 @@ private fun TvTitleDetailBody(
                 if (isPlayPanNotice && activeLine != null && currentEpisode != null) play(activeLine, currentEpisodeIndex) else onRetryLoad?.invoke()
             }, onDismissPanNotice, cinema = true)
         }
-        if (detail.lines.isNotEmpty() || siteMatches.isNotEmpty()) {
-            TvDetailSiteAndLineBand(detail.lines, activeIndex, historyLineIndex, probes, isProbing, siteMatches, activeSiteKey, onSelectSiteMatch, onReprobeLines) { idx ->
-                pickedLineIndex = idx
-                onSelectLine(idx)
+        if (siteUnplayable) {
+            TvNoticeBox("该站暂不可用，请切换其他片源站。")
+            if (siteMatches.isNotEmpty()) {
+                TvDetailSiteAndLineBand(emptyList(), 0, null, emptyMap(), false, siteMatches, activeSiteKey, onSelectSiteMatch, null) {}
             }
-        }
-        if (activeLine != null && currentEpisode != null) {
-            TvDetailEpisodeBand("${detail.mediaKey.siteKey}:${detail.mediaKey.itemId}:$activeIndex", activeLine.episodes, currentEpisodeIndex, historyEpisodeIndex.takeIf { it >= 0 }, historyProgress, reversed, { reversed = !reversed }) { play(activeLine, it) }
         } else {
-            TvNoticeBox("当前站点未返回该影片的可播放剧集。")
+            if (detail.lines.isNotEmpty() || siteMatches.isNotEmpty()) {
+                TvDetailSiteAndLineBand(detail.lines, activeIndex, historyLineIndex, probes, isProbing, siteMatches, activeSiteKey, onSelectSiteMatch, onReprobeLines) { idx ->
+                    pickedLineIndex = idx
+                    onSelectLine(idx)
+                }
+            }
+            if (activeLine != null && currentEpisode != null) {
+                TvDetailEpisodeBand("${detail.mediaKey.siteKey}:${detail.mediaKey.itemId}:$activeIndex", activeLine.episodes, currentEpisodeIndex, historyEpisodeIndex.takeIf { it >= 0 }, historyProgress, reversed, { reversed = !reversed }) { play(activeLine, it) }
+            } else {
+                TvNoticeBox("当前站点未返回该影片的可播放剧集。")
+            }
         }
     }
 }

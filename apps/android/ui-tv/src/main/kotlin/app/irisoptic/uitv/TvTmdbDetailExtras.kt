@@ -48,13 +48,11 @@ import app.irisoptic.designsystem.irisGlass
 import app.irisoptic.designsystem.irisPrismFocusRing
 import app.irisoptic.designsystem.pressScale
 import app.irisoptic.designsystem.tabularNums
+import app.irisoptic.featurestate.IrisFormatUtils
 import app.irisoptic.featurestate.TmdbDetailState
 import app.irisoptic.featurestate.TmdbEpisodeUi
 import app.irisoptic.featurestate.TmdbSeasonDetailState
-import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import uniffi.iris_ffi.FfiMediaCard
 
 @Composable
@@ -256,7 +254,7 @@ internal fun TvTmdbArchiveSummaryCard(detail: TmdbDetailState) {
             }
             if (detail.budget > 0L) add("制作预算" to formatUsdAmount(detail.budget))
             if (detail.revenue > 0L) add("全球票房" to formatUsdAmount(detail.revenue))
-            formatNextEpisodeCountdown(detail.nextEpisodeAirDate, detail.nextEpisodeLabel)?.let {
+            IrisFormatUtils.formatNextEpisodeCountdown(detail.nextEpisodeAirDate, detail.nextEpisodeLabel)?.let {
                 add("下集播出倒计时" to it)
             }
             detail.imdbId?.takeIf(String::isNotBlank)?.let { add("IMDb ID" to it) }
@@ -346,28 +344,4 @@ private fun formatUsdAmount(amount: Long): String = when {
     amount >= 100_000_000L -> String.format(Locale.US, "$%.2f 亿", amount / 100_000_000.0)
     amount >= 1_000_000L -> String.format(Locale.US, "$%.1fM", amount / 1_000_000.0)
     else -> "$${amount}"
-}
-
-private fun formatNextEpisodeCountdown(airDate: String?, label: String?): String? {
-    val cleanDate = airDate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val parsedMillis = runCatching {
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(cleanDate)?.time
-    }.getOrNull()
-    val countdown = if (parsedMillis != null) {
-        val todayCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val diffDays = TimeUnit.MILLISECONDS.toDays(parsedMillis - todayCal.timeInMillis)
-        when {
-            diffDays > 0L -> "还有 $diffDays 天（$cleanDate）"
-            diffDays == 0L -> "今日播出（$cleanDate）"
-            else -> cleanDate
-        }
-    } else {
-        cleanDate
-    }
-    return if (!label.isNullOrBlank()) "$label · $countdown" else countdown
 }

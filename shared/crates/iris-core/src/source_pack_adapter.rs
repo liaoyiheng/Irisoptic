@@ -39,6 +39,11 @@ pub(crate) fn source_pack_site_to_descriptor(site: &SourcePackSiteDescriptor) ->
     #[cfg(not(feature = "js-runtime"))]
     let support_reason = Some("JS runtime is disabled in this build".to_string());
 
+    let mut meta = site.iris_meta.clone();
+    if let Some(play_cap) = site.capabilities.as_ref().and_then(|caps| caps.play) {
+        meta.play_capability = Some(play_cap);
+    }
+
     SiteDescriptor {
         key: site.key.clone(),
         name: site.name.clone(),
@@ -46,7 +51,7 @@ pub(crate) fn source_pack_site_to_descriptor(site: &SourcePackSiteDescriptor) ->
         protocol: SourceProtocol::IrisNative,
         api: format!("{SOURCE_PACK_API_PREFIX}{}", site.key),
         play_url: None,
-        ext: serde_json::to_string(&site.iris_meta).ok(),
+        ext: serde_json::to_string(&meta).ok(),
         searchable: site.searchable,
         quick_search: site.quick_search,
         filterable: site.filterable,

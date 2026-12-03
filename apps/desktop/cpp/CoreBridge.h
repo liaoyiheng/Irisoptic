@@ -77,6 +77,11 @@ public:
     Q_INVOKABLE void setSelectedParserId(const QString &parserId);
 
     Q_INVOKABLE QString posterImageUrl(const QString &rawUrl) const;
+    Q_INVOKABLE QString historyArtworkUrl(
+        const QString &siteKey,
+        const QString &itemId,
+        const QString &fallbackPosterUrl = QString()
+    ) const;
     Q_INVOKABLE QString getHomeRecommendMode() const;
     Q_INVOKABLE bool setHomeRecommendMode(const QString &mode);
     Q_INVOKABLE QVariantMap getTmdbConfig() const;

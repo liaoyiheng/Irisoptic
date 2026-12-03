@@ -1,6 +1,7 @@
 package app.irisoptic.designsystem
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +33,7 @@ import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.size.Precision
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import okhttp3.Interceptor
@@ -40,11 +42,12 @@ import okhttp3.Response
 
 private const val CHROME_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 private const val ACCEPT_HEADER =
     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 private const val DISK_CACHE_DIR = "iris_poster_cache"
-private const val DISK_CACHE_MAX_BYTES = 100L * 1024L * 1024L
+private const val DISK_CACHE_MAX_BYTES = 300L * 1024L * 1024L
+private const val DISK_CACHE_MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L
 
 private val HEADER_MARKERS = listOf(
     "@referer=",
@@ -55,6 +58,7 @@ private val HEADER_MARKERS = listOf(
 
 private data class ParsedPosterUrl(
     val cleanUrl: String,
+    val isLocalFile: Boolean = false,
     val explicitReferer: String? = null,
     val explicitUserAgent: String? = null,
     val explicitCookie: String? = null,
@@ -106,12 +110,19 @@ private fun parsePosterUrl(rawUrl: String?): ParsedPosterUrl? {
     }
 
     val lowerClean = cleanUrl.lowercase(Locale.ROOT)
+    if (lowerClean.startsWith("file://")) {
+        return ParsedPosterUrl(
+            cleanUrl = cleanUrl,
+            isLocalFile = true,
+        )
+    }
     if (!lowerClean.startsWith("http://") && !lowerClean.startsWith("https://")) {
         return null
     }
 
     return ParsedPosterUrl(
         cleanUrl = cleanUrl,
+        isLocalFile = false,
         explicitReferer = explicitReferer,
         explicitUserAgent = explicitUserAgent,
         explicitCookie = explicitCookie,
@@ -122,35 +133,72 @@ private fun parsePosterUrl(rawUrl: String?): ParsedPosterUrl? {
 private object IrisPosterAntiHotlinkInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
-        val explicitReferer = original.header("Referer")?.takeIf { it.isNotBlank() }
-        val explicitUserAgent = original.header("User-Agent")?.takeIf { it.isNotBlank() }
+        val explicitReferer = original.header("Referer")?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitUserAgent = original.header("User-Agent")?.trim()?.takeIf { it.isNotEmpty() }
+        val scheme = original.url.scheme
         val host = original.url.host
+        val imageOriginReferer = if (scheme.isNotBlank() && host.isNotBlank()) {
+            "$scheme://$host/"
+        } else {
+            null
+        }
+        val initialReferer = explicitReferer ?: imageOriginReferer
 
         val firstRequestBuilder = original.newBuilder()
             .header("User-Agent", explicitUserAgent ?: CHROME_USER_AGENT)
         if (original.header("Accept").isNullOrBlank()) {
             firstRequestBuilder.header("Accept", ACCEPT_HEADER)
         }
+        if (initialReferer != null) {
+            firstRequestBuilder.header("Referer", initialReferer)
+        }
 
         val firstRequest = firstRequestBuilder.build()
-        val firstResponse = chain.proceed(firstRequest)
+        val canSwitchToImageOrigin = explicitReferer != null &&
+            imageOriginReferer != null &&
+            !explicitReferer.equals(imageOriginReferer, ignoreCase = true)
 
-        val shouldRetryWithOriginReferer = (firstResponse.code == 403 || firstResponse.code == 418) &&
-            explicitReferer == null &&
-            original.url.scheme.isNotBlank() &&
-            host.isNotBlank()
+        var firstIoError: IOException? = null
+        val firstResponse = try {
+            chain.proceed(firstRequest)
+        } catch (err: IOException) {
+            firstIoError = err
+            null
+        }
 
-        if (!shouldRetryWithOriginReferer) {
+        if (firstResponse != null && firstResponse.isSuccessful) {
             return firstResponse
         }
 
-        firstResponse.close()
-        val fallbackReferer = "${original.url.scheme}://$host/"
+        if (!canSwitchToImageOrigin) {
+            if (firstResponse != null) return firstResponse
+            throw firstIoError ?: IOException("Poster request failed")
+        }
+
+        firstResponse?.close()
         val retryRequest = firstRequest.newBuilder()
-            .header("Referer", fallbackReferer)
+            .header("Referer", imageOriginReferer!!)
             .build()
         return chain.proceed(retryRequest)
     }
+}
+
+private fun pruneExpiredPosterDiskCacheAsync(cacheDir: File) {
+    val thread = Thread(
+        {
+            val cutoffMs = System.currentTimeMillis() - DISK_CACHE_MAX_AGE_MS
+            val files = cacheDir.listFiles() ?: return@Thread
+            for (file in files) {
+                if (!file.isFile || file.name == "journal") continue
+                if (file.lastModified() in 1L until cutoffMs) {
+                    file.delete()
+                }
+            }
+        },
+        "iris-poster-cache-prune",
+    )
+    thread.isDaemon = true
+    thread.start()
 }
 
 private object IrisPosterImageLoader {
@@ -165,6 +213,9 @@ private object IrisPosterImageLoader {
     }
 
     private fun build(appContext: Context): ImageLoader {
+        val cacheDir = File(appContext.cacheDir, DISK_CACHE_DIR)
+        pruneExpiredPosterDiskCacheAsync(cacheDir)
+
         val okHttpClient = OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -184,7 +235,7 @@ private object IrisPosterImageLoader {
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(File(appContext.cacheDir, DISK_CACHE_DIR))
+                    .directory(cacheDir)
                     .maxSizeBytes(DISK_CACHE_MAX_BYTES)
                     .build()
             }
@@ -223,15 +274,22 @@ fun IrisPosterImage(
             val imageLoader = remember(context) { IrisPosterImageLoader.get(context) }
             val crossfade = onImageReady == null
             val request = remember(context, parsed, crossfade) {
+                val requestData: Any = if (parsed.isLocalFile) {
+                    Uri.parse(parsed.cleanUrl).path?.let(::File) ?: parsed.cleanUrl
+                } else {
+                    parsed.cleanUrl
+                }
                 ImageRequest.Builder(context)
-                    .data(parsed.cleanUrl)
+                    .data(requestData)
                     .precision(Precision.INEXACT)
                     .crossfade(crossfade)
                     .apply {
-                        parsed.explicitReferer?.let { setHeader("Referer", it) }
-                        parsed.explicitUserAgent?.let { setHeader("User-Agent", it) }
-                        parsed.explicitCookie?.let { setHeader("Cookie", it) }
-                        parsed.explicitOrigin?.let { setHeader("Origin", it) }
+                        if (!parsed.isLocalFile) {
+                            parsed.explicitReferer?.let { setHeader("Referer", it) }
+                            parsed.explicitUserAgent?.let { setHeader("User-Agent", it) }
+                            parsed.explicitCookie?.let { setHeader("Cookie", it) }
+                            parsed.explicitOrigin?.let { setHeader("Origin", it) }
+                        }
                     }
                     .build()
             }

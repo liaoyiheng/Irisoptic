@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::driver::PanError;
 
-const QUOTA_RETRY_DELAY: Duration = Duration::from_millis(600);
+const QUOTA_RETRY_DELAY: Duration = Duration::from_millis(350);
 
 /// Metadata for a single file or folder inside the cloud drive's `IrisopticTemp` directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +17,7 @@ pub struct TempEntry {
 #[async_trait::async_trait]
 pub trait TempDirOps: Send + Sync {
     async fn ensure_temp_dir(&self) -> Result<String, PanError>;
+    fn invalidate_temp_dir(&self) {}
     async fn list_temp_dir(&self, dir_fid: &str) -> Result<Vec<TempEntry>, PanError>;
     async fn delete_entries(&self, fids: &[String], permanent: bool) -> Result<(), PanError>;
     async fn purge_recycle_bin(&self) -> Result<(), PanError> {
@@ -26,10 +27,10 @@ pub trait TempDirOps: Send + Sync {
 }
 
 /// TVBox-style pre-save auto-cleanup (NEVER runs on app startup):
-/// 1. Ensure `IrisopticTemp` exists.
+/// 1. Ensure `IrisopticTemp` exists (cached per credential with automatic invalidation).
 /// 2. List entries; if an entry matches `target_name` (and `target_size == 0 || entry.size == target_size`),
 ///    return `Ok(entry.fid)` immediately (reuse, 0 transfer!).
-/// 3. Otherwise delete all existing entries in `IrisopticTemp` permanently BEFORE saving.
+/// 3. Otherwise soft-delete existing entries in `IrisopticTemp` BEFORE saving (skips slow recycle-bin purge).
 /// 4. Call `save_to_dir(dir_fid)`.
 /// 5. If `save_to_dir` returns `Err(PanError::QuotaFull { .. })`, force-delete temp entries +
 ///    `purge_recycle_bin()`, wait 350ms, and retry `save_to_dir(dir_fid)` ONCE.
@@ -38,8 +39,20 @@ pub async fn prepare_temp_and_save<T: TempDirOps>(
     target_name: &str,
     target_size: u64,
 ) -> Result<String, PanError> {
-    let dir_fid = ops.ensure_temp_dir().await?;
-    let entries = ops.list_temp_dir(&dir_fid).await?;
+    let mut dir_fid = ops.ensure_temp_dir().await?;
+    let entries = match ops.list_temp_dir(&dir_fid).await {
+        Ok(entries) => entries,
+        Err(
+            err @ (PanError::AuthRequired { .. }
+            | PanError::AuthExpired { .. }
+            | PanError::Cancelled),
+        ) => return Err(err),
+        Err(_) => {
+            ops.invalidate_temp_dir();
+            dir_fid = ops.ensure_temp_dir().await?;
+            ops.list_temp_dir(&dir_fid).await?
+        }
+    };
 
     if let Some(matched) = entries.iter().find(|entry| {
         !entry.is_dir
@@ -53,7 +66,7 @@ pub async fn prepare_temp_and_save<T: TempDirOps>(
     let existing_fids: Vec<String> = entries.into_iter().map(|entry| entry.fid).collect();
     if !existing_fids.is_empty() {
         tracing::info!(dir_fid = %dir_fid, count = existing_fids.len(), "pan temp dir pre-save cleanup deleting stale entries");
-        ops.delete_entries(&existing_fids, true).await?;
+        ops.delete_entries(&existing_fids, false).await?;
     }
 
     match ops.save_to_dir(&dir_fid).await {
@@ -180,7 +193,7 @@ mod tests {
         let fid = prepare_temp_and_save(&ops, "E02.mp4", 200).await.unwrap();
         assert_eq!(fid, "saved-new");
         let st = ops.state.lock().unwrap();
-        assert_eq!(st.delete_calls, vec![(vec!["old-1".to_string()], true)]);
+        assert_eq!(st.delete_calls, vec![(vec!["old-1".to_string()], false)]);
         assert_eq!(st.save_calls, 1);
         assert_eq!(st.purge_calls, 0);
     }

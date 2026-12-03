@@ -334,6 +334,17 @@ class MpvPlayerEngine(
         }
     }
 
+    fun captureVideoFrameToFile(targetPath: String): Boolean {
+        val view = mpvView ?: return false
+        if (!isInitialized || !hasLoadedCurrentFile || isSeekingFlag || isPausedForCacheFlag) {
+            return false
+        }
+        return runCatching {
+            view.mpv.command("screenshot-to-file", targetPath, "video")
+            true
+        }.getOrDefault(false)
+    }
+
     fun selectVideoTrack(id: String) = runMpvAction("selectVideoTrack") { mpv ->
         mpv.setPropertyString("vid", id)
     }

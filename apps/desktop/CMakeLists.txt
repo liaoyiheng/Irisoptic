@@ -39,26 +39,41 @@ endif()
 
 qt_add_executable(irisoptic_desktop
     cpp/main.cpp
+    cpp/CdpWebSocketCodec.h
     cpp/CoreBridge.h
     cpp/CoreBridgeInternal.h
     cpp/CoreBridge.cpp
     cpp/CoreBridgeCast.cpp
     cpp/CoreBridgeExtras.cpp
+    cpp/CoreBridgeSourcePackPan.cpp
     cpp/CoreBridgeUpdate.cpp
+    cpp/CoreBridgeUserAndSystem.cpp
+    cpp/CoreBridgeVod.cpp
+    cpp/DesktopWindowController.h
+    cpp/DesktopWindowController.cpp
     cpp/HeadlessSniffer.h
     cpp/HeadlessSniffer.cpp
+    cpp/HistoryThumbStore.h
+    cpp/HistoryThumbStore.cpp
+    cpp/MpvHeaderUtils.h
+    cpp/MpvHeaderUtils.cpp
     cpp/MpvRenderer.h
     cpp/MpvRenderer.cpp
     cpp/MpvStreamFilter.h
     cpp/MpvStreamFilter.cpp
     cpp/MpvTrackHelper.h
     cpp/MpvTrackHelper.cpp
+    cpp/MpvVideoControls.cpp
     cpp/MpvVideoItem.h
     cpp/MpvVideoItem.cpp
     cpp/NativeHdrPlayer.h
     cpp/NativeHdrPlayer.cpp
+    cpp/PosterDiskCache.h
+    cpp/PosterDiskCache.cpp
     cpp/PosterImageProvider.h
     cpp/PosterImageProvider.cpp
+    cpp/PosterImageWorkers.h
+    cpp/PosterImageWorkers.cpp
     cpp/WebSniffer.h
     cpp/WebSniffer.cpp
     resources/irisoptic.rc
@@ -108,6 +123,10 @@ qt_add_qml_module(irisoptic_desktop
     VERSION 1.0
     QML_FILES
         qml/Main.qml
+        qml/shell/FramelessResizeHandles.qml
+        qml/shell/MandatoryUpdatePopup.qml
+        qml/shell/MainPageStack.qml
+        qml/shell/MainOverlays.qml
         qml/theme/Theme.qml
         qml/components/IrisIcon.qml
         qml/components/SplashScreen.qml
@@ -122,14 +141,28 @@ qt_add_qml_module(irisoptic_desktop
         qml/components/detail/TmdbSeasonSection.qml
         qml/components/detail/TmdbCastAndMediaSection.qml
         qml/components/search/SearchSpinner.qml
+        qml/components/search/SearchHeaderBar.qml
+        qml/components/search/SearchSiteQueuePane.qml
         qml/components/SourceModal.qml
+        qml/components/source/SourceSitesTab.qml
+        qml/components/source/SourceImportTab.qml
+        qml/components/source/SourceParsersTab.qml
         qml/components/CommandPaletteModal.qml
         qml/components/overlays/ModalScrim.qml
         qml/components/HdrOverlayBar.qml
         qml/components/HomeHeroBanner.qml
         qml/components/home/DesktopHeader.qml
-        qml/components/home/HomeArtwork.qml
         qml/components/home/HomeStage.qml
+        qml/components/home/HomeSectionHeader.qml
+        qml/components/home/HomePosterShelf.qml
+        qml/components/home/HomeContinueTrack.qml
+        qml/components/home/HomeHeroSection.qml
+        qml/components/live/LiveChannelUtils.js
+        qml/components/live/LiveAddDrawer.qml
+        qml/components/live/LiveChannelGrid.qml
+        qml/components/settings/CompactSettingRow.qml
+        qml/components/settings/TmdbSettingsSection.qml
+        qml/components/settings/BackupRestoreSection.qml
         qml/components/PlayerControlBar.qml
         qml/components/PlayerCenterOverlay.qml
         qml/components/PlayerDanmakuOverlay.qml
@@ -141,13 +174,15 @@ qt_add_qml_module(irisoptic_desktop
         qml/components/player/PlayerStageEffects.qml
         qml/components/player/PlayerStageInput.qml
         qml/components/player/PlayerEdgePillar.qml
-        qml/components/player/PlayerSegments.qml
         qml/components/player/PlayerHeader.qml
         qml/components/player/PlayerUtils.js
         qml/components/player/PlayerCastPanel.qml
         qml/components/player/PlayerOverlayWidgets.qml
         qml/components/player/PlayerResolveController.qml
         qml/components/player/PlayerSessionLogic.qml
+        qml/components/player/PlayerDockTextButton.qml
+        qml/components/player/PlayerDockPopovers.qml
+        qml/components/player/PlayerCompactDock.qml
         qml/components/motion/GlassSurface.qml
         qml/components/motion/CrossfadeBackdrop.qml
         qml/components/motion/PressScale.qml
@@ -164,17 +199,17 @@ qt_add_qml_module(irisoptic_desktop
         qml/components/shared/LibraryFilterBar.qml
         qml/components/shared/MediaPosterCard.qml
         qml/components/shared/ContinueWideCard.qml
-        qml/components/shared/MorphIsland.qml
-        qml/components/shared/MultiSiteComparisonRow.qml
         qml/components/shared/OpticalBrandBackdrop.qml
         qml/components/shared/PrismBar.qml
         qml/components/shared/QrCodeView.qml
+        qml/components/shared/SiteCapabilityUtils.js
         qml/components/shared/StandardTextField.qml
         qml/components/shared/WindowControlsOverlay.qml
         qml/pages/HomePage.qml
         qml/components/catalog/CatalogArtwork.qml
         qml/components/catalog/CatalogScrollBar.qml
         qml/pages/CatalogPage.qml
+        qml/pages/SearchRanking.js
         qml/pages/SearchPage.qml
         qml/pages/PlayerPage.qml
         qml/pages/LibraryPage.qml

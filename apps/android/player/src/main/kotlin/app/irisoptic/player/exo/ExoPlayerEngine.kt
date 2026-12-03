@@ -20,6 +20,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.irisoptic.player.engine.PlaybackLifecycleState
 import app.irisoptic.player.engine.PlaybackMediaSpec
@@ -65,6 +66,7 @@ class ExoPlayerEngine(
 
     private var preferSoftware: Boolean = preferSoftwareDecoder
     private var currentPlayer: ExoPlayer? = null
+    private var hlsSourceFactory: HlsMediaSource.Factory? = null
     private var currentSpec: PlaybackMediaSpec? = null
     private var progressJob: Job? = null
 
@@ -158,7 +160,13 @@ class ExoPlayerEngine(
         activeHeaders = spec.userAgent() to spec.nonUserAgentHeaders()
         val exo = ensurePlayer()
         val mediaItem = buildMediaItem(spec)
-        exo.setMediaItem(mediaItem, spec.startPositionMs.coerceAtLeast(0L))
+        val startPos = spec.startPositionMs.coerceAtLeast(0L)
+        val hlsFactory = hlsSourceFactory
+        if (hlsFactory != null && spec.subtitles.isEmpty() && looksLikeHlsUrl(spec.url)) {
+            exo.setMediaSource(hlsFactory.createMediaSource(mediaItem), startPos)
+        } else {
+            exo.setMediaItem(mediaItem, startPos)
+        }
         exo.setPlaybackSpeed(_snapshot.value.speed)
         exo.prepare()
         exo.playWhenReady = true
@@ -266,8 +274,8 @@ class ExoPlayerEngine(
             val (ua, extraHeaders) = activeHeaders
             DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(DEFAULT_TIMEOUT_MS)
-                .setReadTimeoutMs(DEFAULT_TIMEOUT_MS)
+                .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
+                .setReadTimeoutMs(READ_TIMEOUT_MS)
                 .apply {
                     ua?.let { setUserAgent(it) }
                     if (extraHeaders.isNotEmpty()) {
@@ -279,14 +287,18 @@ class ExoPlayerEngine(
 
         val filteredHttpFactory = IrisM3u8FilterDataSource.Factory(dynamicHttpFactory)
         val dataSourceFactory = DefaultDataSource.Factory(appContext, filteredHttpFactory)
+        hlsSourceFactory = HlsMediaSource.Factory(dataSourceFactory)
+            .setAllowChunklessPreparation(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000,
-                50_000,
-                1_000,
-                1_500,
+                MIN_BUFFER_MS,
+                MAX_BUFFER_MS,
+                BUFFER_FOR_PLAYBACK_MS,
+                BUFFER_FOR_REBUFFER_MS,
             )
+            .setTargetBufferBytes(TARGET_BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         return ExoPlayer.Builder(appContext, renderersFactory)
@@ -307,6 +319,7 @@ class ExoPlayerEngine(
             runCatching { exo.release() }
         }
         currentPlayer = null
+        hlsSourceFactory = null
     }
 
     private fun buildMediaItem(spec: PlaybackMediaSpec): MediaItem {
@@ -431,7 +444,18 @@ class ExoPlayerEngine(
     }
 
     companion object {
-        private const val DEFAULT_TIMEOUT_MS = 15_000
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val READ_TIMEOUT_MS = 20_000
+        private const val MIN_BUFFER_MS = 20_000
+        private const val MAX_BUFFER_MS = 60_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 800
+        private const val BUFFER_FOR_REBUFFER_MS = 1_500
+        private const val TARGET_BUFFER_BYTES = 64 * 1024 * 1024
         private const val PROGRESS_POLL_MS = 500L
+
+        private fun looksLikeHlsUrl(url: String): Boolean {
+            val path = url.substringBefore('?').substringBefore('#').lowercase()
+            return path.endsWith(".m3u8") || url.lowercase().contains(".m3u8")
+        }
     }
 }

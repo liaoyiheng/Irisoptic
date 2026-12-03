@@ -35,7 +35,7 @@ Item {
     readonly property url stageArtwork: stageImage.length > 0 ? CoreBridge.posterImageUrl(stageImage) : ""
 
     property int heroIndex: 0
-    readonly property bool heroHovered: heroBanner.hovered
+    readonly property bool heroHovered: heroSection.heroHovered
     property string hoveredAmbientCardKey: ""
     property bool loadingRecs: false
     property bool recsSettled: false
@@ -82,8 +82,7 @@ Item {
         if (key.length === 0) return "本地记录"
         var sites = CoreBridge.activeSites || []
         for (var i = 0; i < sites.length; ++i) {
-            if (String(sites[i].key || "") === key)
-                return String(sites[i].name || key)
+            if (String(sites[i].key || "") === key) return String(sites[i].name || key)
         }
         return key
     }
@@ -129,29 +128,16 @@ Item {
                 ? CoreBridge.posterImageUrl(rawBackdrop)
                 : (rawPoster.length > 0 ? CoreBridge.posterImageUrl(rawPoster) : "")
             mapped.push({
-                id: iId,
-                itemId: iId,
-                mediaType: mType,
-                tmdbId: tId,
-                siteKey: sKey,
+                id: iId, itemId: iId, mediaType: mType, tmdbId: tId, siteKey: sKey,
                 configId: String(mk.config_id || "builtin-tmdb"),
                 title: String(c.title || "未命名作品"),
                 subtitle: (yr.length > 0 ? (yr + " · ") : "") + genre,
                 metaLine: metaParts.join(" · "),
-                synopsis: synopsis,
-                score: rawScore,
-                genre: genre,
-                year: yr,
-                site: "TMDB",
-                latencyMs: -1,
+                synopsis: synopsis, score: rawScore, genre: genre, year: yr,
+                site: "TMDB", latencyMs: -1,
                 badge: rawScore.length > 0 ? ("TMDB " + rawScore) : typeLabel,
-                posterUrl: rawPoster,
-                backdropUrl: rawBackdrop,
-                artworkUrl: resolvedArtwork,
-                posterTone: pickTone(i),
-                isDemo: false,
-                continueLabel: "",
-                url: ""
+                posterUrl: rawPoster, backdropUrl: rawBackdrop, artworkUrl: resolvedArtwork,
+                posterTone: pickTone(i), isDemo: false, continueLabel: "", url: ""
             })
         }
         return mapped
@@ -198,34 +184,16 @@ Item {
 
                 mapped.push({
                     id: iId.length > 0 ? iId : String(i),
-                    itemId: iId,
-                    item_id: iId,
-                    siteKey: sKey,
-                    site_key: sKey,
-                    configId: cfgId,
-                    config_id: cfgId,
-                    lineKey: lineKey,
-                    line_key: lineKey,
-                    episodeKey: epKey,
-                    episode_key: epKey,
-                    episodeName: epName,
-                    episode_name: epName,
-                    positionMs: pos,
-                    position_ms: pos,
-                    durationMs: dur,
-                    duration_ms: dur,
-                    resumePlay: true,
-                    title: String(h.title || "未命名影片"),
-                    subtitle: siteLabel,
-                    episodeLabel: epName.length > 0 ? epName : "正片",
-                    remaining: formatRemainingLabel(pos, dur),
-                    site: siteLabel,
-                    badge: epName.length > 0 ? epName : "续播",
-                    progress: prog,
-                    posterUrl: rawPoster,
-                    artworkUrl: rawPoster.length > 0 ? CoreBridge.posterImageUrl(rawPoster) : "",
-                    posterTone: pickTone(i),
-                    url: ""
+                    itemId: iId, item_id: iId, siteKey: sKey, site_key: sKey,
+                    configId: cfgId, config_id: cfgId, lineKey: lineKey, line_key: lineKey,
+                    episodeKey: epKey, episode_key: epKey, episodeName: epName, episode_name: epName,
+                    positionMs: pos, position_ms: pos, durationMs: dur, duration_ms: dur,
+                    resumePlay: true, title: String(h.title || "未命名影片"),
+                    subtitle: siteLabel, episodeLabel: epName.length > 0 ? epName : "正片",
+                    remaining: formatRemainingLabel(pos, dur), site: siteLabel,
+                    badge: epName.length > 0 ? epName : "续播", progress: prog,
+                    posterUrl: rawPoster, artworkUrl: CoreBridge.historyArtworkUrl(sKey, iId, rawPoster),
+                    posterTone: pickTone(i), url: ""
                 })
             }
         }
@@ -233,12 +201,8 @@ Item {
     }
 
     function clearTmdbFeed() {
-        tmdbHeroSlides = []
-        tmdbTrending = []
-        tmdbNowPlaying = []
-        tmdbOnTheAir = []
-        tmdbTopRated = []
-        tmdbUpcoming = []
+        tmdbHeroSlides = []; tmdbTrending = []; tmdbNowPlaying = []
+        tmdbOnTheAir = []; tmdbTopRated = []; tmdbUpcoming = []
     }
 
     function requestRecommendations() {
@@ -249,9 +213,7 @@ Item {
         tmdbMissingKey = false
 
         if (recommendMode === "off") {
-            loadingRecs = false
-            recsSettled = true
-            liveRecommendations = []
+            loadingRecs = false; recsSettled = true; liveRecommendations = []
             clearTmdbFeed()
             return
         }
@@ -260,14 +222,9 @@ Item {
     }
 
     function loadCaptureDemo() {
-        demoActive = true
-        loadingRecs = false
-        recsSettled = true
-        loadError = ""
-        tmdbMissingKey = false
-        clearTmdbFeed()
-        heroIndex = 0
-        scrollView.contentY = 0
+        demoActive = true; loadingRecs = false; recsSettled = true
+        loadError = ""; tmdbMissingKey = false; clearTmdbFeed()
+        heroIndex = 0; scrollView.contentY = 0
 
         const darkArt = "qrc:/icons/optic_bg_dark.webp"
         const lightArt = "qrc:/icons/optic_bg_light.webp"
@@ -325,6 +282,18 @@ Item {
         else homePage.openTmdbDetail(item)
     }
 
+    function handleCardAmbientHover(cardKey, imageUrl, hovered) {
+        if (hovered) {
+            if (imageUrl.length > 0) {
+                hoveredAmbientCardKey = cardKey
+                ambientHoverChanged(imageUrl)
+            }
+        } else if (hoveredAmbientCardKey === cardKey) {
+            hoveredAmbientCardKey = ""
+            ambientHoverChanged("")
+        }
+    }
+
     onVisibleChanged: {
         if (!visible) {
             hoveredAmbientCardKey = ""
@@ -366,9 +335,7 @@ Item {
             homePage.tmdbUpcoming = homePage.mapTmdbCards(feed.upcoming || [])
         }
         function onTmdbConfigChanged() {
-            if (!homePage.demoActive) {
-                homePage.requestRecommendations()
-            }
+            if (!homePage.demoActive) homePage.requestRecommendations()
         }
     }
 
@@ -394,151 +361,33 @@ Item {
             width: scrollView.width
             spacing: 0
 
-            // Full-Bleed 472px Cinema Hero (bleeds seamlessly beneath the 56px transparent header)
-            Item {
+            HomeHeroSection {
                 id: heroSection
-                Layout.fillWidth: true
-                Layout.preferredHeight: homePage.recommendMode !== "off" ? (Theme.darkMode ? 488 : 524) : 56
-
-                // Sibling backdrop item (never an ancestor of heroBanner -> zero Shader recursion)
-                Item {
-                    id: heroVisualBackdrop
-                    anchors.fill: parent
-                    visible: homePage.recommendMode !== "off"
-
-                    Rectangle {
-                        anchors.fill: parent
-                        color: Theme.bg
-                    }
-
-                    Canvas {
-                        id: heroColorSample
-                        width: 8
-                        height: 8
-                        opacity: 0
-                        property string imageUrl: homePage.heroArtworkUrl.toString()
-                        property string loadedUrl: ""
-                        property color hue: "transparent"
-                        onImageUrlChanged: {
-                            if (loadedUrl.length) unloadImage(loadedUrl)
-                            loadedUrl = imageUrl
-                            if (loadedUrl.length) loadImage(loadedUrl)
-                            else hue = "transparent"
-                        }
-                        onImageLoaded: requestPaint()
-                        onPaint: {
-                            if (!loadedUrl.length || !isImageLoaded(loadedUrl)) return
-                            const ctx = getContext("2d")
-                            ctx.clearRect(0, 0, width, height)
-                            ctx.drawImage(loadedUrl, 0, 0, width, height)
-                            const pixels = ctx.getImageData(0, 0, width, height).data
-                            let red = 0, green = 0, blue = 0, weight = 0
-                            for (let i = 0; i < pixels.length; i += 4) {
-                                const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
-                                const w = (Math.max(r, g, b) - Math.min(r, g, b)) * pixels[i + 3]
-                                red += r * w; green += g * w; blue += b * w; weight += w
-                            }
-                            hue = weight > 0 ? Qt.rgba(red / weight / 255, green / weight / 255, blue / weight / 255, 1) : "transparent"
-                        }
-                    }
-
-                    CrossfadeBackdrop {
-                        anchors.fill: parent
-                        src: homePage.heroArtworkUrl
-                        ambientHue: heroColorSample.hue
-                        blurStage: false
-                        kenBurns: true
-                        kenBurnsPaused: !homePage.visible || homePage.scrolled || homePage.heroHovered
-                    }
-
-                    // True Full-Bleed Optical Dissolve Veil:
-                    // 1) Top header legibility scrim
-                    // 2) Left-side cinema text-protection veil (never creates a dark knife edge across the bottom)
-                    // 3) Silky multi-stop cubic dissolve melting the actual photograph smoothly into Theme.bg
-                    Item {
-                        anchors.fill: parent
-                        visible: homePage.currentHero !== null
-
-                        // Top edge scrim for crisp transparent header nav
-                        Rectangle {
-                            anchors { top: parent.top; left: parent.left; right: parent.right }
-                            height: 112
-                            gradient: Gradient {
-                                GradientStop { position: 0.0; color: "#8C080A10" }
-                                GradientStop { position: 0.55; color: "#36080A10" }
-                                GradientStop { position: 1.0; color: "transparent" }
-                            }
-                        }
-
-                        // Left-side horizontal text-protection veil (full height so zero internal seam)
-                        Rectangle {
-                            anchors.fill: parent
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.00; color: Theme.darkMode ? "#CC090A0E" : "#B2080A10" }
-                                GradientStop { position: 0.42; color: Theme.darkMode ? "#54090A0E" : "#4A080A10" }
-                                GradientStop { position: 0.72; color: Theme.darkMode ? "#12090A0E" : "#0D080A10" }
-                                GradientStop { position: 1.00; color: "transparent" }
-                            }
-                        }
-
-                        // Soft bell-curve dark cushion behind hero title & buttons (fades to transparent at both top & bottom in light mode -> ZERO seam!)
-                        Rectangle {
-                            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                            height: 280
-                            gradient: Gradient {
-                                GradientStop { position: 0.00; color: "transparent" }
-                                GradientStop { position: 0.42; color: Theme.darkMode ? "#52090A0E" : "#38080A10" }
-                                GradientStop { position: 0.68; color: Theme.darkMode ? "#99090A0E" : "#4D080A10" }
-                                GradientStop { position: 1.00; color: Theme.darkMode ? Theme.bg : "transparent" }
-                            }
-                        }
-
-                        // Silky cubic full-bleed photo-to-canvas dissolve straight into Theme.bg
-                        Rectangle {
-                            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                            height: Theme.darkMode ? 172 : 168
-                            gradient: Gradient {
-                                GradientStop { position: 0.00; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.00) }
-                                GradientStop { position: 0.22; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.10) }
-                                GradientStop { position: 0.46; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.36) }
-                                GradientStop { position: 0.70; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.74) }
-                                GradientStop { position: 0.88; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.94) }
-                                GradientStop { position: 1.00; color: Theme.bg }
-                            }
-                        }
-                    }
+                recommendMode: homePage.recommendMode
+                heroArtworkUrl: homePage.heroArtworkUrl
+                pageVisible: homePage.visible
+                pageScrolled: homePage.scrolled
+                tmdbMissingKey: homePage.tmdbMissingKey
+                activeSiteKey: homePage.activeSiteKey
+                heroSlides: homePage.heroSlides
+                currentHero: homePage.currentHero
+                heroIndex: homePage.heroIndex
+                loadingRecs: homePage.loadingRecs
+                loadError: homePage.loadError
+                isCurrentFavorited: homePage.isCurrentHeroFavorited
+                onHeroIndexSelected: function(idx) { homePage.heroIndex = idx }
+                onCardActivated: function(item) { homePage.handleCardActivated(item) }
+                onSearchHeroRequested: function(item) { if (item && item.title) homePage.searchTitle(item.title) }
+                onCompareSourcesRequested: function(item) { homePage.compareSources(item) }
+                onToggleFavoriteRequested: function(item) {
+                    homePage.toggleFavorite(item)
+                    homePage.favoriteVersion++
                 }
-
-                HomeHeroBanner {
-                    id: heroBanner
-                    anchors.fill: parent
-                    backdropSource: heroVisualBackdrop
-                    recommendMode: homePage.recommendMode
-                    tmdbMissingKey: homePage.tmdbMissingKey
-                    activeSiteKey: homePage.activeSiteKey
-                    activeSiteName: "TMDB"
-                    heroSlides: homePage.heroSlides
-                    currentHero: homePage.currentHero
-                    heroIndex: homePage.heroIndex
-                    loadingRecs: homePage.loadingRecs
-                    loadError: homePage.loadError
-                    isCurrentFavorited: homePage.isCurrentHeroFavorited
-                    onHeroIndexSelected: function(idx) { homePage.heroIndex = idx }
-                    onCardActivated: function(item) { homePage.handleCardActivated(item) }
-                    onSearchHeroRequested: function(item) { if (item && item.title) homePage.searchTitle(item.title) }
-                    onCompareSourcesRequested: function(item) { homePage.compareSources(item) }
-                    onToggleFavoriteRequested: function(item) {
-                        homePage.toggleFavorite(item)
-                        homePage.favoriteVersion++
-                    }
-                    onOpenTmdbSettingsRequested: homePage.openTmdbSettings()
-                    onSwitchSourceRequested: homePage.openSourceModal()
-                    onReloadRequested: homePage.requestRecommendations()
-                }
+                onOpenTmdbSettingsRequested: homePage.openTmdbSettings()
+                onSwitchSourceRequested: homePage.openSourceModal()
+                onReloadRequested: homePage.requestRecommendations()
             }
 
-            // Recommend Mode Off Notice
             Rectangle {
                 visible: homePage.recommendMode === "off"
                 Layout.fillWidth: true
@@ -563,16 +412,13 @@ Item {
                     }
 
                     CinemaPillButton {
-                        variant: "primary"
-                        buttonHeight: 32
-                        fontSize: Theme.fontCaption
+                        variant: "primary"; buttonHeight: 32; fontSize: Theme.fontCaption
                         text: "浏览 TMDB 片库"
                         onClicked: homePage.openCatalog()
                     }
                 }
             }
 
-            // Below Hero: Horizontal Continue Watching Track + Multi-Column MediaPosterCard Shelves
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: 40
@@ -580,455 +426,85 @@ Item {
                 Layout.topMargin: homePage.recommendMode === "off" ? 28 : (Theme.darkMode ? 4 : -12)
                 spacing: 32
 
-                // 1. Continue Watching Horizontal Frosted Glass Track (ContinueWideCard + PrismBar)
-                ColumnLayout {
+                HomeContinueTrack {
                     visible: homePage.liveContinueItems.length > 0
-                    Layout.fillWidth: true
-                    spacing: 14
-
-                    HomeSectionHeader {
-                        Layout.fillWidth: true
-                        title: "继续观看"
-                    }
-
-                    Item {
-                        id: cwTrackBox
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: cwTrack.height
-
-                        readonly property bool hasOverflow: cwTrack.contentWidth > cwTrack.width + 2
-                        readonly property bool canScrollLeft: cwTrack.contentX > 2
-                        readonly property bool canScrollRight: cwTrack.contentX < (cwTrack.contentWidth - cwTrack.width - 2)
-                        readonly property real pageStep: Math.max(cwRow.cardWidth + cwRow.spacing, Math.floor(cwTrack.width * 0.72))
-
-                        function scrollBy(delta) {
-                            const maxX = Math.max(0, cwTrack.contentWidth - cwTrack.width)
-                            const targetX = Math.max(0, Math.min(maxX, cwTrack.contentX + delta))
-                            if (Motion.reduced) {
-                                cwTrack.contentX = targetX
-                            } else {
-                                cwScrollAnim.stop()
-                                cwScrollAnim.from = cwTrack.contentX
-                                cwScrollAnim.to = targetX
-                                cwScrollAnim.start()
-                            }
-                        }
-
-                        HoverHandler { id: cwAreaHover }
-
-                        NumberAnimation {
-                            id: cwScrollAnim
-                            target: cwTrack
-                            property: "contentX"
-                            duration: Theme.durProgressMs
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Theme.easeAppleCurve
-                        }
-
-                        Flickable {
-                            id: cwTrack
-                            width: parent.width
-                            height: cwRow.implicitHeight + 12
-                            contentWidth: cwRow.implicitWidth
-                            contentHeight: cwRow.implicitHeight + 12
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded; height: 4 }
-
-                            Row {
-                                id: cwRow
-                                y: 6
-                                spacing: 20
-                                readonly property real cardWidth: Math.max(240, Math.floor((cwTrack.width - spacing * 3) / 4))
-
-                                Repeater {
-                                    model: homePage.liveContinueItems
-                                    delegate: ContinueWideCard {
-                                        required property var modelData
-                                        required property int index
-                                        width: cwRow.cardWidth
-                                        cornerRadius: Theme.radiusXl
-                                        backdropSource: homePage.backdropSource
-                                        imageSource: modelData.artworkUrl || CoreBridge.posterImageUrl(modelData.posterUrl)
-                                        title: modelData.title
-                                        subtitle: modelData.subtitle || modelData.site
-                                        episodeLabel: modelData.episodeLabel
-                                        remainingText: modelData.remaining
-                                        progress: modelData.progress
-                                        placeholderColor: homePage.pickTone(index)
-                                        onClicked: homePage.handleHistoryActivated(modelData)
-                                        onHoveredChanged: function(hovered) {
-                                            const url = modelData.posterUrl ? String(modelData.posterUrl) : ""
-                                            const cardKey = "cw:" + index + ":" + url
-                                            if (hovered) {
-                                                if (url.length > 0) {
-                                                    homePage.hoveredAmbientCardKey = cardKey
-                                                    homePage.ambientHoverChanged(url)
-                                                }
-                                            } else if (homePage.hoveredAmbientCardKey === cardKey) {
-                                                homePage.hoveredAmbientCardKey = ""
-                                                homePage.ambientHoverChanged("")
-                                            }
-                                        }
-                                        onContextMenuRequested: function(gx, gy) {
-                                            homePage.contextMenuRequested(modelData, gx, gy)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Subtle edge fade hints only when horizontal track overflows significantly
-                        Rectangle {
-                            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-                            width: 20
-                            z: 2
-                            visible: opacity > 0.01
-                            opacity: cwTrackBox.hasOverflow && cwTrackBox.canScrollLeft ? 1.0 : 0.0
-                            Behavior on opacity { NumberAnimation { duration: Motion.reduced ? 0 : Theme.durFastMs } }
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.0; color: Qt.alpha(Theme.bg, 0.72) }
-                                GradientStop { position: 1.0; color: "transparent" }
-                            }
-                        }
-
-                        Rectangle {
-                            anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-                            width: 20
-                            z: 2
-                            visible: opacity > 0.01
-                            opacity: cwTrackBox.hasOverflow && cwTrackBox.canScrollRight ? 1.0 : 0.0
-                            Behavior on opacity { NumberAnimation { duration: Motion.reduced ? 0 : Theme.durFastMs } }
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.0; color: "transparent" }
-                                GradientStop { position: 1.0; color: Qt.alpha(Theme.bg, 0.72) }
-                            }
-                        }
-
-                        CinemaPillButton {
-                            id: cwPrevBtn
-                            anchors { left: parent.left; leftMargin: 8 }
-                            y: 6 + Math.max(0, Math.round((cwRow.cardWidth * 9 / 16) / 2) - 18)
-                            z: 3
-                            variant: "circle"
-                            glassVariant: Theme.darkMode ? "cinema" : "surface"
-                            buttonHeight: 36
-                            iconName: "chevL"
-                            iconSize: 16
-                            backdropSource: homePage.backdropSource
-                            visible: opacity > 0.01
-                            opacity: cwTrackBox.hasOverflow && cwTrackBox.canScrollLeft && (cwAreaHover.hovered || hovered) ? 1.0 : 0.0
-                            Accessible.name: "向左翻页"
-                            onClicked: cwTrackBox.scrollBy(-cwTrackBox.pageStep)
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            Behavior on opacity { NumberAnimation { duration: Motion.reduced ? 0 : Theme.durFastMs } }
-                        }
-
-                        CinemaPillButton {
-                            id: cwNextBtn
-                            anchors { right: parent.right; rightMargin: 8 }
-                            y: 6 + Math.max(0, Math.round((cwRow.cardWidth * 9 / 16) / 2) - 18)
-                            z: 3
-                            variant: "circle"
-                            glassVariant: Theme.darkMode ? "cinema" : "surface"
-                            buttonHeight: 36
-                            iconName: "chevR"
-                            iconSize: 16
-                            backdropSource: homePage.backdropSource
-                            visible: opacity > 0.01
-                            opacity: cwTrackBox.hasOverflow && cwTrackBox.canScrollRight && (cwAreaHover.hovered || hovered) ? 1.0 : 0.0
-                            Accessible.name: "向右翻页"
-                            onClicked: cwTrackBox.scrollBy(cwTrackBox.pageStep)
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            Behavior on opacity { NumberAnimation { duration: Motion.reduced ? 0 : Theme.durFastMs } }
-                        }
-                    }
+                    items: homePage.liveContinueItems
+                    backdropSource: homePage.backdropSource
+                    tonePalette: homePage.tonePalette
+                    onItemActivated: function(item) { homePage.handleHistoryActivated(item) }
+                    onCardAmbientHoverChanged: function(key, url, hovered) { homePage.handleCardAmbientHover(key, url, hovered) }
+                    onContextMenuRequested: function(item, gx, gy) { homePage.contextMenuRequested(item, gx, gy) }
                 }
 
-                // 2. TMDB Multi-Column Cinema Shelves
-                PosterShelf {
+                HomePosterShelf {
                     visible: homePage.recommendMode !== "off" && (!homePage.tmdbMissingKey || homePage.demoActive)
                     title: "本周热门趋势"
                     actionText: "探索电影片库"
                     items: homePage.demoActive ? homePage.liveRecommendations.slice(0, 6) : homePage.tmdbTrending.slice(0, 6)
                     showEmptyFallback: !homePage.tmdbMissingKey
+                    loadingRecs: homePage.loadingRecs
+                    loadError: homePage.loadError
+                    backdropSource: homePage.backdropSource
+                    tonePalette: homePage.tonePalette
                     onHeaderActionTriggered: homePage.openCatalogPreset("movie", "popularity.desc")
+                    onReloadRequested: homePage.requestRecommendations()
+                    onCardActivated: function(item) { homePage.handleCardActivated(item) }
+                    onCardAmbientHoverChanged: function(key, url, hovered) { homePage.handleCardAmbientHover(key, url, hovered) }
+                    onContextMenuRequested: function(item, gx, gy) { homePage.contextMenuRequested(item, gx, gy) }
                 }
 
-                PosterShelf {
+                HomePosterShelf {
                     visible: homePage.recommendMode !== "off" && !homePage.tmdbMissingKey
                         && (homePage.demoActive ? homePage.liveRecommendations.length > 6 : homePage.tmdbNowPlaying.length > 0)
                     title: "院线正在热映"
                     actionText: "查看全部电影"
                     items: homePage.demoActive ? homePage.liveRecommendations.slice(6, 12) : homePage.tmdbNowPlaying.slice(0, 6)
+                    backdropSource: homePage.backdropSource
+                    tonePalette: homePage.tonePalette
                     onHeaderActionTriggered: homePage.openCatalogPreset("movie", "release_date.desc")
+                    onCardActivated: function(item) { homePage.handleCardActivated(item) }
+                    onCardAmbientHoverChanged: function(key, url, hovered) { homePage.handleCardAmbientHover(key, url, hovered) }
+                    onContextMenuRequested: function(item, gx, gy) { homePage.contextMenuRequested(item, gx, gy) }
                 }
 
-                PosterShelf {
+                HomePosterShelf {
                     visible: homePage.recommendMode !== "off" && !homePage.tmdbMissingKey
                         && !homePage.demoActive && homePage.tmdbOnTheAir.length > 0
                     title: "热播剧集"
                     actionText: "查看全部剧集"
                     items: homePage.tmdbOnTheAir.slice(0, 6)
+                    backdropSource: homePage.backdropSource
+                    tonePalette: homePage.tonePalette
                     onHeaderActionTriggered: homePage.openCatalogPreset("tv", "popularity.desc")
+                    onCardActivated: function(item) { homePage.handleCardActivated(item) }
+                    onCardAmbientHoverChanged: function(key, url, hovered) { homePage.handleCardAmbientHover(key, url, hovered) }
+                    onContextMenuRequested: function(item, gx, gy) { homePage.contextMenuRequested(item, gx, gy) }
                 }
 
-                PosterShelf {
+                HomePosterShelf {
                     visible: homePage.recommendMode !== "off" && !homePage.tmdbMissingKey
                         && !homePage.demoActive && homePage.tmdbTopRated.length > 0
                     title: "口碑高分典藏"
                     actionText: "按评分浏览"
                     items: homePage.tmdbTopRated.slice(0, 6)
+                    backdropSource: homePage.backdropSource
+                    tonePalette: homePage.tonePalette
                     onHeaderActionTriggered: homePage.openCatalogPreset("movie", "vote_average.desc")
+                    onCardActivated: function(item) { homePage.handleCardActivated(item) }
+                    onCardAmbientHoverChanged: function(key, url, hovered) { homePage.handleCardAmbientHover(key, url, hovered) }
+                    onContextMenuRequested: function(item, gx, gy) { homePage.contextMenuRequested(item, gx, gy) }
                 }
 
-                PosterShelf {
+                HomePosterShelf {
                     visible: homePage.recommendMode !== "off" && !homePage.tmdbMissingKey
                         && !homePage.demoActive && homePage.tmdbUpcoming.length > 0
                     title: "即将上映"
                     items: homePage.tmdbUpcoming.slice(0, 6)
-                }
-            }
-        }
-    }
-
-    component HomeSectionHeader: RowLayout {
-        id: secHeader
-        property string title: ""
-        property string helperText: ""
-        property string actionText: ""
-        default property alias extraSlot: secExtraSlot.data
-        signal actionClicked()
-
-        Layout.fillWidth: true
-        spacing: 12
-
-        Text {
-            Layout.fillWidth: true
-            text: secHeader.title
-            color: Theme.tx
-            font.pixelSize: 18
-            font.weight: Font.Bold
-            font.letterSpacing: -0.36
-            elide: Text.ElideRight
-        }
-
-        Text {
-            visible: secHeader.helperText.length > 0
-            Layout.alignment: Qt.AlignBaseline | Qt.AlignVCenter
-            text: secHeader.helperText
-            color: Theme.tx3
-            font.pixelSize: Theme.fontCaption
-        }
-
-        RowLayout {
-            id: secExtraSlot
-            visible: children.length > 0
-            spacing: 8
-        }
-
-        Item {
-            id: secActionBtn
-            visible: secHeader.actionText.length > 0
-            Layout.preferredWidth: secActionLabel.implicitWidth + 8
-            Layout.preferredHeight: 32
-
-            PressScale {
-                target: secActionBtn
-                pressed: secActionMouse.pressed
-                hoverScale: 1.03
-                pressScale: 0.96
-            }
-
-            HoverHandler { id: secActionHover }
-
-            MouseArea {
-                id: secActionMouse
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: secHeader.actionClicked()
-            }
-
-            Text {
-                id: secActionLabel
-                anchors.centerIn: parent
-                text: secHeader.actionText
-                color: Theme.accent
-                font.pixelSize: Theme.fontCaption
-                font.weight: Font.DemiBold
-                font.underline: secActionHover.hovered
-                opacity: secActionHover.hovered ? 0.85 : 1.0
-                Behavior on opacity {
-                    NumberAnimation {
-                        duration: Motion.reduced ? 0 : Theme.durPressMs
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Theme.easeAppleCurve
-                    }
-                }
-            }
-        }
-    }
-
-    component PosterShelf: ColumnLayout {
-        id: shelf
-        property string title: ""
-        property string subtitle: ""
-        property string actionText: ""
-        property var items: []
-        property bool showEmptyFallback: false
-        signal headerActionTriggered()
-
-        Layout.fillWidth: true
-        spacing: 16
-
-        HomeSectionHeader {
-            Layout.fillWidth: true
-            title: shelf.title
-            helperText: shelf.subtitle
-            actionText: shelf.actionText
-            onActionClicked: shelf.headerActionTriggered()
-        }
-
-        // Loading skeleton grid (replaces bare box while fetching recommendations)
-        Flow {
-            id: skeletonFlow
-            visible: shelf.showEmptyFallback && homePage.loadingRecs && shelf.items.length === 0
-            Layout.fillWidth: true
-            Layout.preferredHeight: implicitHeight
-            spacing: 20
-            readonly property int cols: width < 760 ? 4 : (width < 920 ? 5 : 6)
-            readonly property real cardWidth: Math.max(130, Math.floor((width - spacing * (cols - 1)) / cols))
-            property real pulseAlpha: 0.72
-
-            SequentialAnimation {
-                running: skeletonFlow.visible && !Motion.reduced
-                loops: Animation.Infinite
-                NumberAnimation { target: skeletonFlow; property: "pulseAlpha"; from: 0.52; to: 0.9; duration: 950; easing.type: Easing.InOutSine }
-                NumberAnimation { target: skeletonFlow; property: "pulseAlpha"; from: 0.9; to: 0.52; duration: 950; easing.type: Easing.InOutSine }
-            }
-
-            Repeater {
-                model: skeletonFlow.cols
-                delegate: Column {
-                    width: skeletonFlow.cardWidth
-                    spacing: 10
-                    opacity: skeletonFlow.pulseAlpha
-
-                    Rectangle {
-                        width: parent.width
-                        height: Math.round(width * 1.5)
-                        radius: 12
-                        color: Theme.bgElev2
-                        border.width: 1
-                        border.color: Theme.line
-
-                        IrisIcon {
-                            anchors.centerIn: parent
-                            name: "film"
-                            size: 22
-                            color: Theme.tx3
-                            opacity: 0.48
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: 5
-                        Rectangle { width: Math.round(parent.width * 0.72); height: 13; radius: 6; color: Theme.fill2 }
-                        Rectangle { width: Math.round(parent.width * 0.46); height: 11; radius: 5; color: Theme.fill }
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            visible: shelf.showEmptyFallback && !homePage.loadingRecs && shelf.items.length === 0
-            Layout.fillWidth: true
-            implicitHeight: 152
-            radius: Theme.radiusLg
-            color: Theme.bgElev
-            border.width: 1
-            border.color: Theme.line
-
-            ColumnLayout {
-                anchors.centerIn: parent
-                spacing: 10
-
-                IrisIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    name: homePage.loadError.length > 0 ? "info" : "film"
-                    size: 20
-                    color: homePage.loadError.length > 0 ? Theme.warn : Theme.tx3
-                }
-
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: homePage.loadError.length > 0 ? ("加载失败：" + homePage.loadError) : "暂无推荐影片"
-                    color: homePage.loadError.length > 0 ? Theme.warn : Theme.tx2
-                    font.pixelSize: Theme.fontCaption
-                }
-
-                CinemaPillButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    buttonHeight: 32
-                    fontSize: Theme.fontCaption
-                    text: "刷新重试"
                     backdropSource: homePage.backdropSource
-                    onClicked: homePage.requestRecommendations()
-                }
-            }
-        }
-
-        Flow {
-            id: posterFlow
-            visible: shelf.items.length > 0
-            Layout.fillWidth: true
-            Layout.preferredHeight: implicitHeight
-            spacing: 20
-            readonly property int cols: width < 760 ? 4 : (width < 920 ? 5 : 6)
-            readonly property real cardWidth: Math.max(130, Math.floor((width - spacing * (cols - 1)) / cols))
-
-            Repeater {
-                model: shelf.items
-                delegate: MediaPosterCard {
-                    required property var modelData
-                    required property int index
-                    width: posterFlow.cardWidth
-                    cornerRadius: 12
-                    posterSource: modelData.posterUrl
-                        ? CoreBridge.posterImageUrl(modelData.posterUrl)
-                        : (modelData.artworkUrl || "")
-                    title: modelData.title
-                    subtitle: modelData.subtitle
-                    siteName: modelData.site || ""
-                    latencyMs: -1
-                    badgeText: modelData.badge || ""
-                    showScoreOverlay: true
-                    scoreText: {
-                        const s = String(modelData.score || "").trim()
-                        if (s.length === 0) return ""
-                        return s.indexOf("TMDB") >= 0 ? s : ("TMDB " + s)
-                    }
-                    placeholderColor: homePage.pickTone(index)
-                    onClicked: homePage.handleCardActivated(modelData)
-                    onHoveredChanged: function(hovered) {
-                        const url = modelData.posterUrl ? String(modelData.posterUrl) : ""
-                        const cardKey = shelf.title + ":" + index + ":" + url
-                        if (hovered) {
-                            if (url.length > 0) {
-                                homePage.hoveredAmbientCardKey = cardKey
-                                homePage.ambientHoverChanged(url)
-                            }
-                        } else if (homePage.hoveredAmbientCardKey === cardKey) {
-                            homePage.hoveredAmbientCardKey = ""
-                            homePage.ambientHoverChanged("")
-                        }
-                    }
-                    onContextMenuRequested: function(gx, gy) {
-                        homePage.contextMenuRequested(modelData, gx, gy)
-                    }
+                    tonePalette: homePage.tonePalette
+                    onCardActivated: function(item) { homePage.handleCardActivated(item) }
+                    onCardAmbientHoverChanged: function(key, url, hovered) { homePage.handleCardAmbientHover(key, url, hovered) }
+                    onContextMenuRequested: function(item, gx, gy) { homePage.contextMenuRequested(item, gx, gy) }
                 }
             }
         }

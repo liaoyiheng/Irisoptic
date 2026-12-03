@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use iris_model::{HeaderEntry, PanCapability, PanVerifyResult};
 use serde_json::{Value, json};
 
+use crate::cache::{self, CachedAliyunAuth};
 use crate::cleanup::{TempDirOps, TempEntry, prepare_temp_and_save};
 use crate::detect::is_video_filename;
 use crate::driver::{
@@ -15,6 +16,7 @@ use crate::drivers::{capability, field};
 const ALIYUN_TOKEN_URL: &str = "https://auth.alipan.com/v2/account/token";
 const ALIYUN_API: &str = "https://api.alipan.com";
 const ALIYUN_REFERER: &str = "https://www.alipan.com/";
+const ALIYUN_SHARE_CANARY: &str = "client=web,app=share,version=v2.3.1";
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const STREAM_TTL_SECS: u64 = 14400;
 
@@ -61,15 +63,36 @@ impl PanDriver for AliyunDriver {
     }
 
     async fn resolve_play(&self, ctx: &PanContext<'_>, token: &PanEpisodeToken) -> Result<PanPlayResolved, PanError> {
-        let auth = refresh_access_token(ctx).await?;
-        let access_token = auth.access_token.as_deref().ok_or_else(|| auth_err("access_token 缺失"))?;
-        let drive_id = auth.drive_id.filter(|d| !d.is_empty()).ok_or_else(|| net_err("未获取到阿里云盘 drive_id"))?;
-        let target = resolve_aliyun_target(ctx, access_token, token).await?;
-        let ops = AliyunTempOps { ctx, access_token, drive_id: &drive_id, target: &target };
-        let saved_fid = prepare_temp_and_save(&ops, &target.name, target.size).await?;
-        let streams = collect_streams(ctx, access_token, &drive_id, &saved_fid, &target.name).await?;
-        Ok(PanPlayResolved { pan: "aliyun".into(), streams, updated_creds: auth.updated_creds })
+        let rt_key = cred_str(ctx.creds, &["refresh_token", "token"]).unwrap_or("");
+        let (auth, from_cache) = get_or_refresh_access_token(ctx).await?;
+        match resolve_play_with_auth(ctx, token, rt_key, auth).await {
+            Ok(res) => Ok(res),
+            Err(PanError::AuthExpired { .. }) if from_cache => {
+                cache::invalidate_aliyun_auth(rt_key);
+                let fresh = refresh_access_token(ctx).await?;
+                resolve_play_with_auth(ctx, token, rt_key, fresh).await
+            }
+            Err(err) => Err(err),
+        }
     }
+}
+
+async fn resolve_play_with_auth(
+    ctx: &PanContext<'_>,
+    token: &PanEpisodeToken,
+    cred_key: &str,
+    auth: AuthState,
+) -> Result<PanPlayResolved, PanError> {
+    let access_token = auth.access_token.as_deref().ok_or_else(|| auth_err("access_token 缺失"))?;
+    let drive_id = auth.drive_id.filter(|d| !d.is_empty()).ok_or_else(|| net_err("未获取到阿里云盘 drive_id"))?;
+    let target = resolve_aliyun_target(ctx, access_token, token).await?;
+    let ops = AliyunTempOps { ctx, cred_key, access_token, drive_id: &drive_id, target: &target };
+    let streams = match prepare_temp_and_save(&ops, &target.name, target.size).await {
+        Ok(saved_fid) => collect_streams(ctx, access_token, &drive_id, &saved_fid, &target.name).await?,
+        Err(err @ (PanError::AuthExpired { .. } | PanError::Cancelled)) => return Err(err),
+        Err(save_err) => fetch_share_direct_stream(ctx, access_token, &target).await.map_err(|_| save_err)?,
+    };
+    Ok(PanPlayResolved { pan: "aliyun".into(), streams, updated_creds: auth.updated_creds })
 }
 
 struct AuthState {
@@ -83,6 +106,7 @@ struct SaveTarget { share_id: String, share_token: String, fid: String, name: St
 
 struct AliyunTempOps<'a> {
     ctx: &'a PanContext<'a>,
+    cred_key: &'a str,
     access_token: &'a str,
     drive_id: &'a str,
     target: &'a SaveTarget,
@@ -91,17 +115,27 @@ struct AliyunTempOps<'a> {
 #[async_trait::async_trait]
 impl TempDirOps for AliyunTempOps<'_> {
     async fn ensure_temp_dir(&self) -> Result<String, PanError> {
-        let entries = list_drive_dir(self.ctx, self.access_token, self.drive_id, "root").await?;
-        if let Some(dir) = entries.into_iter().find(|e| e.is_dir && e.name == TEMP_DIR_NAME) {
-            return Ok(dir.fid);
+        if let Some(cached) = cache::get_temp_dir("aliyun", self.cred_key) {
+            return Ok(cached);
         }
-        let body = json!({
-            "drive_id": self.drive_id, "parent_file_id": "root",
-            "name": TEMP_DIR_NAME, "type": "folder", "check_name_mode": "refuse"
-        });
-        let resp = post_authed_api(self.ctx, Some(self.access_token), "/adrive/v2/file/createWithFolders", body, None).await?;
-        resp.get("file_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
-            .ok_or_else(|| net_err("创建临时目录失败"))
+        let entries = list_drive_dir(self.ctx, self.access_token, self.drive_id, "root").await?;
+        let fid = if let Some(dir) = entries.into_iter().find(|e| e.is_dir && e.name == TEMP_DIR_NAME) {
+            dir.fid
+        } else {
+            let body = json!({
+                "drive_id": self.drive_id, "parent_file_id": "root",
+                "name": TEMP_DIR_NAME, "type": "folder", "check_name_mode": "refuse"
+            });
+            let resp = post_authed_api(self.ctx, Some(self.access_token), "/adrive/v2/file/createWithFolders", body, None).await?;
+            resp.get("file_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+                .ok_or_else(|| net_err("创建临时目录失败"))?
+        };
+        cache::put_temp_dir("aliyun", self.cred_key, fid.clone());
+        Ok(fid)
+    }
+
+    fn invalidate_temp_dir(&self) {
+        cache::invalidate_temp_dir("aliyun", self.cred_key);
     }
 
     async fn list_temp_dir(&self, dir_fid: &str) -> Result<Vec<TempEntry>, PanError> {
@@ -132,8 +166,26 @@ async fn optional_auth(ctx: &PanContext<'_>) -> Result<(Option<String>, Option<B
     if cred_str(ctx.creds, &["refresh_token", "token"]).is_none() {
         return Ok((None, None));
     }
-    let auth = refresh_access_token(ctx).await?;
+    let (auth, _) = get_or_refresh_access_token(ctx).await?;
     Ok((auth.access_token, auth.updated_creds))
+}
+
+async fn get_or_refresh_access_token(ctx: &PanContext<'_>) -> Result<(AuthState, bool), PanError> {
+    let rt = cred_str(ctx.creds, &["refresh_token", "token"])
+        .ok_or_else(|| PanError::AuthRequired { pan: "aliyun".into(), message: "缺少 refresh_token 凭证".into() })?;
+    if let Some(cached) = cache::get_aliyun_auth(rt) {
+        return Ok((
+            AuthState {
+                access_token: Some(cached.access_token),
+                drive_id: cached.drive_id,
+                nickname: cached.nickname,
+                updated_creds: None,
+            },
+            true,
+        ));
+    }
+    let fresh = refresh_access_token(ctx).await?;
+    Ok((fresh, false))
 }
 
 async fn refresh_access_token(ctx: &PanContext<'_>) -> Result<AuthState, PanError> {
@@ -147,6 +199,7 @@ async fn refresh_access_token(ctx: &PanContext<'_>) -> Result<AuthState, PanErro
     if matches!(status, 400 | 401) || code.contains("InvalidParameter.RefreshToken")
         || code.contains("RefreshTokenExpired") || code.contains("InvalidRefreshToken")
     {
+        cache::invalidate_aliyun_auth(rt);
         return Err(auth_err(if msg.is_empty() { "refresh_token 已失效，请重新扫码登录" } else { msg }));
     }
     if !(200..300).contains(&status) {
@@ -159,6 +212,15 @@ async fn refresh_access_token(ctx: &PanContext<'_>) -> Result<AuthState, PanErro
     let drive_id = json.get("resource_drive_id").and_then(Value::as_str).filter(|s| !s.is_empty())
         .or_else(|| json.get("default_drive_id").and_then(Value::as_str).filter(|s| !s.is_empty())).map(str::to_string);
     let nickname = json.get("nick_name").or_else(|| json.get("user_name")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let cached_val = CachedAliyunAuth {
+        access_token: access_token.into(),
+        drive_id: drive_id.clone(),
+        nickname: nickname.clone(),
+    };
+    cache::put_aliyun_auth(new_rt.unwrap_or(rt), cached_val.clone());
+    if new_rt.is_some_and(|n| n != rt) {
+        cache::put_aliyun_auth(rt, cached_val);
+    }
     Ok(AuthState { access_token: Some(access_token.into()), drive_id, nickname, updated_creds })
 }
 
@@ -175,6 +237,9 @@ async fn post_authed_api(
     ];
     if let Some(tok) = access_token {
         headers.push(hdr("Authorization", &format!("Bearer {tok}")));
+    }
+    if path.contains("share") || extra_header.is_some_and(|(k, _)| k.eq_ignore_ascii_case("x-share-token")) {
+        headers.push(hdr("X-Canary", ALIYUN_SHARE_CANARY));
     }
     if let Some((k, v)) = extra_header {
         headers.push(hdr(k, v));
@@ -272,9 +337,13 @@ async fn collect_streams(
     file_name: &str,
 ) -> Result<Vec<PanResolvedStream>, PanError> {
     let play_headers = vec![hdr("Referer", ALIYUN_REFERER), hdr("User-Agent", CHROME_UA)];
-    let mut streams = Vec::new();
     let dl_body = json!({ "drive_id": drive_id, "file_id": saved_fid, "expire_sec": STREAM_TTL_SECS });
-    let dl_res = post_authed_api(ctx, Some(access_token), "/v2/file/get_download_url", dl_body, None).await;
+    let pv_body = json!({ "drive_id": drive_id, "file_id": saved_fid, "category": "live_transcoding", "template_id": "" });
+    let (dl_res, pv_res) = tokio::join!(
+        post_authed_api(ctx, Some(access_token), "/v2/file/get_download_url", dl_body, None),
+        post_authed_api(ctx, Some(access_token), "/v2/file/get_video_preview_play_info", pv_body, None),
+    );
+    let mut streams = Vec::new();
     if let Ok(resp) = &dl_res
         && let Some(url) = resp.get("url").and_then(Value::as_str).filter(|s| !s.is_empty())
     {
@@ -283,8 +352,6 @@ async fn collect_streams(
             format: infer_format(file_name), adaptive: false, needs_proxy: true, ttl_seconds: STREAM_TTL_SECS,
         });
     }
-    let pv_body = json!({ "drive_id": drive_id, "file_id": saved_fid, "category": "live_transcoding", "template_id": "" });
-    let pv_res = post_authed_api(ctx, Some(access_token), "/v2/file/get_video_preview_play_info", pv_body, None).await;
     if let Ok(resp) = &pv_res {
         append_transcoded_streams(resp, &play_headers, &mut streams);
     }
@@ -292,6 +359,38 @@ async fn collect_streams(
         return Ok(streams);
     }
     Err(dl_res.err().or_else(|| pv_res.err()).unwrap_or_else(|| net_err("未获取到阿里云盘播放地址")))
+}
+
+async fn fetch_share_direct_stream(
+    ctx: &PanContext<'_>,
+    access_token: &str,
+    target: &SaveTarget,
+) -> Result<Vec<PanResolvedStream>, PanError> {
+    let body = json!({
+        "share_id": &target.share_id,
+        "file_id": &target.fid,
+        "expire_sec": 600,
+    });
+    let resp = post_authed_api(
+        ctx,
+        Some(access_token),
+        "/v2/file/get_share_link_download_url",
+        body,
+        Some(("x-share-token", &target.share_token)),
+    )
+    .await?;
+    let url = resp.get("download_url").or_else(|| resp.get("url")).and_then(Value::as_str).filter(|s| !s.is_empty())
+        .ok_or_else(|| net_err("分享直链未返回 download_url"))?;
+    Ok(vec![PanResolvedStream {
+        quality: "original".into(),
+        label: "原画".into(),
+        url: url.into(),
+        headers: vec![hdr("Referer", ALIYUN_REFERER), hdr("User-Agent", CHROME_UA)],
+        format: infer_format(&target.name),
+        adaptive: false,
+        needs_proxy: true,
+        ttl_seconds: 600,
+    }])
 }
 
 fn append_transcoded_streams(resp: &Value, headers: &[HeaderEntry], out: &mut Vec<PanResolvedStream>) {

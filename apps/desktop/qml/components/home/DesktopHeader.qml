@@ -124,7 +124,7 @@ Item {
 
                 Image {
                     anchors.fill: parent
-                    source: (header.transparentHeroMode || Theme.darkMode)
+                    source: Theme.darkMode
                         ? "qrc:/icons/brand_icon_dark_256.png"
                         : "qrc:/icons/brand_icon_light_256.png"
                     sourceSize.width: 56

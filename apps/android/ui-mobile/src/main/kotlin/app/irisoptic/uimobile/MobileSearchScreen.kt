@@ -99,6 +99,7 @@ import app.irisoptic.designsystem.overlayFade
 import app.irisoptic.designsystem.pressScale
 import app.irisoptic.designsystem.rememberReducedMotion
 import app.irisoptic.featurestate.IrisUiState
+import app.irisoptic.featurestate.SearchRankingUtils
 import app.irisoptic.featurestate.SiteSearchGroup
 import app.irisoptic.featurestate.SiteSearchState
 import uniffi.iris_ffi.FfiMediaCard
@@ -124,22 +125,18 @@ fun MobileSearchScreen(
 ) {
     var selectedSiteFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val groups = state.searchResults
-    val sortedGroups = remember(groups) { sortSearchQueueGroups(groups) }
     var activeQuery by rememberSaveable { mutableStateOf(state.searchQuery) }
     LaunchedEffect(state.isSearching) {
         if (state.isSearching) activeQuery = state.searchQuery.trim()
     }
     val selectedSite = selectedSiteFilter?.takeIf { key -> groups.any { it.siteKey == key } }
     val matchTarget = (activeQuery.ifBlank { state.searchQuery }).trim()
+    val sortedGroups = remember(groups, matchTarget) {
+        SearchRankingUtils.sortQueueGroups(groups, matchTarget)
+    }
     val results = remember(groups, matchTarget) {
-        groups.flatMap { group -> group.items.map { SearchResult(group, it) } }
-            .distinctBy { it.key }
-            .sortedWith(
-                compareBy<SearchResult>(
-                    { !it.isExactMatch(matchTarget) },
-                    { it.group.elapsedMs },
-                ),
-            )
+        SearchRankingUtils.rankAggregatedResults(groups, matchTarget)
+            .map { SearchResult(it.group, it.card) }
     }
     val visibleItems = remember(results, selectedSite) {
         results.filter { selectedSite == null || it.group.siteKey == selectedSite }
@@ -435,22 +432,7 @@ private fun SearchSiteLabel(group: SiteSearchGroup?, totalCount: Int, rotation: 
     }
 }
 
-private fun SiteSearchState.isPending() = this == SiteSearchState.Idle || this == SiteSearchState.Loading
-
-private fun sortSearchQueueGroups(groups: List<SiteSearchGroup>): List<SiteSearchGroup> =
-    groups.sortedWith(
-        compareBy<SiteSearchGroup>(
-            { group ->
-                when {
-                    group.items.isNotEmpty() -> 0
-                    group.status.isPending() -> 1
-                    group.status != SiteSearchState.Error -> 2
-                    else -> 3
-                }
-            },
-            { group -> if (group.items.isEmpty() && group.status.isPending()) 0L else group.elapsedMs },
-        ),
-    )
+private fun SiteSearchState.isPending() = SearchRankingUtils.isPendingState(this)
 
 @Composable
 private fun rememberSearchRotation(active: Boolean): () -> Float {
@@ -473,8 +455,6 @@ private fun SearchSpinner(color: Color, modifier: Modifier, reducedMotion: Boole
 
 internal data class SearchResult(val group: SiteSearchGroup, val card: FfiMediaCard) {
     val key = "${group.siteKey.length}:${group.siteKey}${card.mediaKey.itemId}"
-    fun isExactMatch(query: String): Boolean =
-        query.isNotEmpty() && card.title.trim().equals(query, ignoreCase = true)
 }
 
 private fun normalizeCompareTitle(raw: String): String =

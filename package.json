@@ -1,0 +1,11 @@
+{
+  "name": "irisoptic-preview-placeholder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/preview-server.mjs",
+    "start": "node tools/preview-server.mjs",
+    "build": "node -e \"console.log('Irisoptic native workspace: preview placeholder ready.')\"",
+    "lint": "node --check tools/preview-server.mjs"
+  }
+}

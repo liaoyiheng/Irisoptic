@@ -1,10 +1,13 @@
 package app.irisoptic.player.engine
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import app.irisoptic.player.exo.ExoPlayerEngine
 import app.irisoptic.player.mpv.IrisMpvView
 import app.irisoptic.player.mpv.MpvPlayerEngine
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,12 +23,16 @@ class UnifiedIrisPlayerController(
     preferSoftwareDecoder: Boolean = false,
 ) : IrisPlayerController {
 
+    private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val exoEngine = ExoPlayerEngine(context, preferSoftwareDecoder = preferSoftwareDecoder)
     private val mpvEngine = MpvPlayerEngine(context, preferSoftwareDecoder = preferSoftwareDecoder)
 
     private var activeEngine: PlayerEngineKind = initialEngine
     private var currentSpec: PlaybackMediaSpec? = null
+    private var exoPlayerViewRef: WeakReference<PlayerView>? = null
+    private var lastThumbCaptureTargetKey: String = ""
+    private var lastThumbCaptureElapsedMs: Long = 0L
 
     private val _snapshot = MutableStateFlow(
         PlayerSnapshot(
@@ -71,12 +78,57 @@ class UnifiedIrisPlayerController(
 
     fun exoPlayer(): ExoPlayer = exoEngine.player
 
+    fun attachExoPlayerView(view: PlayerView) {
+        exoPlayerViewRef = WeakReference(view)
+    }
+
+    fun detachExoPlayerView() {
+        exoPlayerViewRef = null
+    }
+
     fun attachMpvView(view: IrisMpvView) {
         mpvEngine.attachView(view)
     }
 
     fun detachMpvView() {
         mpvEngine.detachView()
+    }
+
+    fun captureHistoryThumbnail(siteKey: String, itemId: String, force: Boolean = false) {
+        val cleanSite = siteKey.trim()
+        val cleanItem = itemId.trim()
+        if (cleanSite.isEmpty() || cleanItem.isEmpty()) return
+
+        val snap = _snapshot.value
+        if (!snap.hasRenderedFirstFrame || snap.state != PlaybackLifecycleState.READY) return
+        val posMs = _progress.value.positionMs
+        if (!force && posMs < THUMB_MIN_POSITION_MS) return
+        if (force && posMs < THUMB_FORCE_MIN_POSITION_MS) return
+
+        val targetKey = "$cleanSite|$cleanItem"
+        val now = SystemClock.elapsedRealtime()
+        if (!force && lastThumbCaptureTargetKey == targetKey &&
+            lastThumbCaptureElapsedMs > 0L && (now - lastThumbCaptureElapsedMs) < THUMB_REFRESH_INTERVAL_MS
+        ) {
+            return
+        }
+        lastThumbCaptureTargetKey = targetKey
+        lastThumbCaptureElapsedMs = now
+
+        when (activeEngine) {
+            PlayerEngineKind.EXO -> PlayerFrameCapture.captureFromExo(
+                context = appContext,
+                playerView = exoPlayerViewRef?.get(),
+                siteKey = cleanSite,
+                itemId = cleanItem,
+            )
+            PlayerEngineKind.MPV -> PlayerFrameCapture.captureFromMpv(
+                context = appContext,
+                mpvEngine = mpvEngine,
+                siteKey = cleanSite,
+                itemId = cleanItem,
+            )
+        }
     }
 
     fun setSoftwareDecodePreferred(prefer: Boolean) {
@@ -86,6 +138,8 @@ class UnifiedIrisPlayerController(
 
     override fun load(spec: PlaybackMediaSpec) {
         currentSpec = spec
+        lastThumbCaptureTargetKey = ""
+        lastThumbCaptureElapsedMs = 0L
         when (activeEngine) {
             PlayerEngineKind.EXO -> {
                 mpvEngine.release()
@@ -174,8 +228,15 @@ class UnifiedIrisPlayerController(
     }
 
     override fun release() {
+        exoPlayerViewRef = null
         exoEngine.release()
         mpvEngine.release()
         scope.cancel()
+    }
+
+    private companion object {
+        const val THUMB_MIN_POSITION_MS = 8_000L
+        const val THUMB_FORCE_MIN_POSITION_MS = 3_000L
+        const val THUMB_REFRESH_INTERVAL_MS = 45_000L
     }
 }

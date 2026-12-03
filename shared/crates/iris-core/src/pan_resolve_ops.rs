@@ -1,18 +1,41 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use iris_model::{
     EpisodeItem, IrisError, MediaKey, PanErrorCode, PanNotice, PlayLine, PlayRequest,
     ResolveOutcome, SourcePackDetailOutcome, SourcePackPlayOutcome,
 };
+use iris_pan::ExpandedShareOutcome;
 use iris_pan::detect::parse_share_url;
 use iris_pan::driver::{PanError, PanShareRef, decode_pan_token};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::IrisCore;
 use crate::pan_creds_ops::read_pan_creds_map;
 
+const MAX_PARALLEL_SHARE_EXPANDS: usize = 4;
+
+enum DetailSlot {
+    Passthrough(PlayLine),
+    ShareTask {
+        task_idx: usize,
+        pan: String,
+        fallback_line_name: String,
+        fallback_ep: EpisodeItem,
+    },
+}
+
+struct ShareExpandTask {
+    share: PanShareRef,
+    creds: BTreeMap<String, String>,
+}
+
 impl IrisCore {
     /// Expands raw cloud-drive share links or placeholder tokens in `outcome.detail.lines` via `PanEngine`.
+    /// Distinct share links on a detail page are expanded concurrently (up to 4 in flight) while preserving
+    /// deterministic original line ordering.
     pub(crate) async fn expand_pan_detail(
         &self,
         mut outcome: SourcePackDetailOutcome,
@@ -23,46 +46,73 @@ impl IrisCore {
         }
 
         let original_lines = std::mem::take(&mut outcome.detail.lines);
-        let mut expanded_lines = Vec::with_capacity(original_lines.len());
+        let mut slots = Vec::with_capacity(original_lines.len());
+        let mut tasks = Vec::new();
         let mut seen_shares: HashSet<(String, String, Option<String>)> = HashSet::new();
-        let mut global_line_idx = 0usize;
         let mut pan_lines_processed = 0usize;
-        let mut first_pan_notice: Option<PanNotice> = None;
 
         for line in original_lines {
             let (pending_shares, passthrough) = partition_line_episodes(&line.episodes);
             if pending_shares.is_empty() {
-                expanded_lines.push(line);
+                slots.push(DetailSlot::Passthrough(line));
                 continue;
             }
 
             pan_lines_processed += 1;
             if !passthrough.is_empty() {
-                expanded_lines.push(PlayLine {
+                slots.push(DetailSlot::Passthrough(PlayLine {
                     key: line.key.clone(),
                     name: line.name.clone(),
                     episodes: passthrough,
-                });
+                }));
             }
 
             for (share, fallback_ep) in pending_shares {
-                if cancel.is_cancelled() {
-                    return Err(IrisError::Cancelled);
-                }
                 let dedup_key = (share.pan.clone(), share.share_id.clone(), share.pwd.clone());
                 if !seen_shares.insert(dedup_key) {
                     continue;
                 }
-                self.expand_single_share_into(
-                    &share,
-                    &line.name,
+                let creds = read_pan_creds_map(self.secure_store.as_ref(), &share.pan)?
+                    .unwrap_or_default();
+                let task_idx = tasks.len();
+                let pan = share.pan.clone();
+                tasks.push(ShareExpandTask { share, creds });
+                slots.push(DetailSlot::ShareTask {
+                    task_idx,
+                    pan,
+                    fallback_line_name: line.name.clone(),
                     fallback_ep,
-                    &mut global_line_idx,
-                    &mut expanded_lines,
-                    &mut first_pan_notice,
-                    cancel.clone(),
-                )
-                .await?;
+                });
+            }
+        }
+
+        let mut task_results = self.run_share_expand_tasks(tasks, cancel).await?;
+        let mut expanded_lines = Vec::with_capacity(slots.len());
+        let mut global_line_idx = 0usize;
+        let mut first_pan_notice: Option<PanNotice> = None;
+
+        for slot in slots {
+            match slot {
+                DetailSlot::Passthrough(line) => expanded_lines.push(line),
+                DetailSlot::ShareTask {
+                    task_idx,
+                    pan,
+                    fallback_line_name,
+                    fallback_ep,
+                } => {
+                    let Some(res) = task_results[task_idx].take() else {
+                        continue;
+                    };
+                    self.apply_expanded_share_result(
+                        &pan,
+                        &fallback_line_name,
+                        fallback_ep,
+                        res,
+                        &mut global_line_idx,
+                        &mut expanded_lines,
+                        &mut first_pan_notice,
+                    )?;
+                }
             }
         }
 
@@ -81,6 +131,127 @@ impl IrisCore {
 
         outcome.detail.lines = expanded_lines;
         Ok(outcome)
+    }
+
+    async fn run_share_expand_tasks(
+        &self,
+        tasks: Vec<ShareExpandTask>,
+        cancel: CancellationToken,
+    ) -> Result<Vec<Option<Result<ExpandedShareOutcome, PanError>>>, IrisError> {
+        if tasks.is_empty() {
+            return Ok(Vec::new());
+        }
+        if tasks.len() == 1 {
+            let task = tasks.into_iter().next().unwrap();
+            let res = self
+                .pan_engine
+                .expand_share(self.fetcher.as_ref(), &task.share, &task.creds, cancel)
+                .await;
+            return Ok(vec![Some(res)]);
+        }
+
+        let task_count = tasks.len();
+        let semaphore = Arc::new(Semaphore::new(MAX_PARALLEL_SHARE_EXPANDS));
+        let group_cancel = cancel.child_token();
+        let mut join_set = JoinSet::new();
+
+        for (idx, task) in tasks.into_iter().enumerate() {
+            let sem = Arc::clone(&semaphore);
+            let pan_engine = Arc::clone(&self.pan_engine);
+            let fetcher = Arc::clone(&self.fetcher);
+            let token = group_cancel.clone();
+            join_set.spawn(async move {
+                let _permit = tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return (idx, Err(PanError::Cancelled)),
+                    permit = sem.acquire_owned() => match permit {
+                        Ok(p) => p,
+                        Err(_) => return (idx, Err(PanError::Cancelled)),
+                    },
+                };
+                let res = pan_engine
+                    .expand_share(fetcher.as_ref(), &task.share, &task.creds, token)
+                    .await;
+                (idx, res)
+            });
+        }
+
+        let mut results: Vec<Option<Result<ExpandedShareOutcome, PanError>>> =
+            (0..task_count).map(|_| None).collect();
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok((idx, Err(PanError::Cancelled))) => {
+                    group_cancel.cancel();
+                    join_set.abort_all();
+                    return Err(IrisError::Cancelled);
+                }
+                Ok((idx, res)) => {
+                    results[idx] = Some(res);
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "pan share expand task panicked or was aborted");
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_expanded_share_result(
+        &self,
+        pan: &str,
+        fallback_line_name: &str,
+        fallback_ep: EpisodeItem,
+        res: Result<ExpandedShareOutcome, PanError>,
+        global_line_idx: &mut usize,
+        out_lines: &mut Vec<PlayLine>,
+        first_pan_notice: &mut Option<PanNotice>,
+    ) -> Result<(), IrisError> {
+        match res {
+            Ok(expanded) => {
+                self.persist_updated_pan_creds(pan, expanded.updated_creds);
+                if first_pan_notice.is_none()
+                    && let Some(notice) = expanded.notice
+                {
+                    *first_pan_notice = Some(notice);
+                }
+                for exp_line in expanded.lines {
+                    let line_key = format!("pan_{pan}_{}", *global_line_idx);
+                    *global_line_idx += 1;
+                    let episodes = exp_line
+                        .episodes
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ep_idx, (ep_name, ep_token))| EpisodeItem {
+                            key: format!("{line_key}::ep{ep_idx}"),
+                            name: ep_name,
+                            token: ep_token,
+                        })
+                        .collect();
+                    out_lines.push(PlayLine {
+                        key: line_key,
+                        name: exp_line.line_name,
+                        episodes,
+                    });
+                }
+                Ok(())
+            }
+            Err(PanError::Cancelled) => Err(IrisError::Cancelled),
+            Err(pan_err) => {
+                let notice = pan_error_to_notice(&pan_err);
+                if first_pan_notice.is_none() {
+                    *first_pan_notice = Some(notice);
+                }
+                let line_key = format!("pan_{pan}_{}", *global_line_idx);
+                *global_line_idx += 1;
+                out_lines.push(PlayLine {
+                    key: line_key,
+                    name: fallback_line_name.to_string(),
+                    episodes: vec![fallback_ep],
+                });
+                Ok(())
+            }
+        }
     }
 
     /// Intercepts `iris-pan:`, raw share URLs, or legacy Batch 12 tokens before source-pack / TVBox adapters.
@@ -145,70 +316,6 @@ impl IrisCore {
                     pan_notice: Some(notice),
                     pan: pan_err.pan().map(str::to_string),
                 }))
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn expand_single_share_into(
-        &self,
-        share: &PanShareRef,
-        fallback_line_name: &str,
-        fallback_ep: EpisodeItem,
-        global_line_idx: &mut usize,
-        out_lines: &mut Vec<PlayLine>,
-        first_pan_notice: &mut Option<PanNotice>,
-        cancel: CancellationToken,
-    ) -> Result<(), IrisError> {
-        let creds = read_pan_creds_map(self.secure_store.as_ref(), &share.pan)?
-            .unwrap_or_default();
-        match self
-            .pan_engine
-            .expand_share(self.fetcher.as_ref(), share, &creds, cancel)
-            .await
-        {
-            Ok(expanded) => {
-                self.persist_updated_pan_creds(&share.pan, expanded.updated_creds);
-                if first_pan_notice.is_none()
-                    && let Some(notice) = expanded.notice
-                {
-                    *first_pan_notice = Some(notice);
-                }
-                for exp_line in expanded.lines {
-                    let line_key = format!("pan_{}_{}", share.pan, *global_line_idx);
-                    *global_line_idx += 1;
-                    let episodes = exp_line
-                        .episodes
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ep_idx, (ep_name, ep_token))| EpisodeItem {
-                            key: format!("{line_key}::ep{ep_idx}"),
-                            name: ep_name,
-                            token: ep_token,
-                        })
-                        .collect();
-                    out_lines.push(PlayLine {
-                        key: line_key,
-                        name: exp_line.line_name,
-                        episodes,
-                    });
-                }
-                Ok(())
-            }
-            Err(PanError::Cancelled) => Err(IrisError::Cancelled),
-            Err(pan_err) => {
-                let notice = pan_error_to_notice(&pan_err);
-                if first_pan_notice.is_none() {
-                    *first_pan_notice = Some(notice);
-                }
-                let line_key = format!("pan_{}_{}", share.pan, *global_line_idx);
-                *global_line_idx += 1;
-                out_lines.push(PlayLine {
-                    key: line_key,
-                    name: fallback_line_name.to_string(),
-                    episodes: vec![fallback_ep],
-                });
-                Ok(())
             }
         }
     }

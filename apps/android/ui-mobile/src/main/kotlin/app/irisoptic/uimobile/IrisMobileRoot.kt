@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.irisoptic.designsystem.IrisDarkPalette
+import app.irisoptic.designsystem.IrisHistoryThumbStore
 import app.irisoptic.designsystem.IrisMotion
 import app.irisoptic.designsystem.IrisMotionTokens
 import app.irisoptic.designsystem.IrisOpticBackdrop
@@ -54,6 +55,7 @@ import app.irisoptic.featurestate.IrisUiState
 import app.irisoptic.featurestate.NavTab
 import app.irisoptic.featurestate.TMDB_CONFIG_ID
 import app.irisoptic.featurestate.TMDB_SITE_KEY
+import app.irisoptic.featurestate.isUnplayableSite
 import app.irisoptic.featurestate.parseTmdbItemId
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -321,8 +323,14 @@ fun IrisMobileRoot(
                                     detailSiteMatches = emptyList()
                                     viewModel.resumeWatchHistory(rec)
                                 },
-                                onDeleteWatchHistoryItem = viewModel::deleteWatchHistoryItem,
-                                onClearWatchHistory = viewModel::clearWatchHistory,
+                                onDeleteWatchHistoryItem = { siteKey, itemId ->
+                                    IrisHistoryThumbStore.deleteThumb(context, siteKey, itemId)
+                                    viewModel.deleteWatchHistoryItem(siteKey, itemId)
+                                },
+                                onClearWatchHistory = {
+                                    IrisHistoryThumbStore.clearAll(context)
+                                    viewModel.clearWatchHistory()
+                                },
                                 onRemoveFavorite = viewModel::removeFavorite,
                                 onPickLocalVideo = { localVideoLauncher.launch(arrayOf("video/*", "audio/*")) },
                                 onAddMount = viewModel::addMount,
@@ -495,9 +503,15 @@ fun IrisMobileRoot(
                 (activeNotice?.pan?.let { it in state.panBusyIds } == true)
             val displayDetail = state.detail ?: if (state.detailSiteKey == null) cachedDetail else null
             val displaySiteKey = state.detailSiteKey ?: cachedDetailSiteKey
+            val detailSiteUnplayable = remember(displaySiteKey, state.activeSites) {
+                displaySiteKey?.let { key ->
+                    state.activeSites.firstOrNull { it.key == key }?.isUnplayableSite() == true
+                } == true
+            }
             MobileTitleDetailPage(
                 detail = displayDetail,
                 currentSiteKey = displaySiteKey,
+                siteUnplayable = detailSiteUnplayable,
                 isLoading = state.isLoadingDetail,
                 error = state.detailError,
                 isFavorite = state.detailIsFavorite,
@@ -564,6 +578,8 @@ fun IrisMobileRoot(
                     effectiveStartMs = req.effectiveStartMs,
                     playbackRequestId = req.requestId,
                     isLive = req.isLive,
+                    historySiteKey = req.siteKey,
+                    historyItemId = req.itemId,
                     skipIntroMs = req.skipIntroMs,
                     skipOutroMs = req.skipOutroMs,
                     playbackPrefs = state.playbackPrefs,
