@@ -1,70 +1,94 @@
 import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { FAVICON_SVG, resolveStaticRoute } from './preview-data.mjs';
 
-const PORT = Number(process.env.PORT || 3000);
+const WORKSPACE_ROOT = path.resolve(import.meta.dirname, '..');
+const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 
-const HTML = `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Irisoptic — 原生项目预览占位页</title>
-  <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: #0b0d12;
-      color: #e6eaf2;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      padding: 24px;
-    }
-    main {
-      width: 100%;
-      max-width: 560px;
-      border: 1px solid #1f2633;
-      border-radius: 14px;
-      background: #121620;
-      padding: 28px;
-    }
-    h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 10px; }
-    p { font-size: 14px; line-height: 1.65; color: #9aa4b6; margin-bottom: 18px; }
-    pre {
-      background: #0a0d14;
-      border: 1px solid #1d2432;
-      border-radius: 10px;
-      padding: 14px 16px;
-      font-size: 12.5px;
-      line-height: 1.6;
-      color: #cfd8e8;
-      overflow-x: auto;
-    }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Irisoptic 原生客户端工作区</h1>
-    <p>
-      当前仓库为 Rust 核心（shared/）+ Android（apps/android/）+ Windows Qt/C++（apps/desktop/）原生项目，无 Web 运行界面。此页面仅用于占位以保持预览服务正常启动。
-    </p>
-    <pre>cargo test -p iris-net -p iris-pan -p iris-core
-./gradlew :player:testDebugUnitTest :feature-state:testDebugUnitTest</pre>
-  </main>
-</body>
-</html>`;
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
 
-const server = http.createServer((req, res) => {
-  if (req.url === '/healthz') {
-    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('ok');
+const server = http.createServer(async (req, res) => {
+  const method = req.method || 'GET';
+  if (method !== 'GET' && method !== 'HEAD') {
+    sendJson(res, 405, { error: 'Method Not Allowed' });
     return;
   }
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end(HTML);
+
+  let pathname = '/';
+  try {
+    const parsed = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    pathname = parsed.pathname;
+  } catch {
+    sendJson(res, 400, { error: 'Bad Request' });
+    return;
+  }
+
+  if (pathname === '/health' || pathname === '/api/health') {
+    sendJson(res, 200, {
+      status: 'ok',
+      project: 'Irisoptic',
+      mode: 'static-showcase',
+    });
+    return;
+  }
+
+  if (pathname === '/favicon.ico' || pathname === '/favicon.svg') {
+    res.writeHead(200, {
+      'Content-Type': 'image/svg+xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+    });
+    res.end(method === 'HEAD' ? undefined : FAVICON_SVG);
+    return;
+  }
+
+  const resolved = resolveStaticRoute(pathname, WORKSPACE_ROOT);
+  if (!resolved) {
+    // Fallback to showcase HTML for browser navigation paths without file extensions
+    const hasExtension = path.extname(pathname) !== '';
+    if (!hasExtension) {
+      const indexRoute = resolveStaticRoute('/', WORKSPACE_ROOT);
+      if (indexRoute) {
+        try {
+          const html = await fs.readFile(indexRoute.fullPath);
+          res.writeHead(200, {
+            'Content-Type': indexRoute.contentType,
+            'Cache-Control': 'no-cache',
+            'Content-Length': html.length,
+          });
+          res.end(method === 'HEAD' ? undefined : html);
+          return;
+        } catch {
+          // Fall through to 404
+        }
+      }
+    }
+    sendJson(res, 404, { error: 'Not Found' });
+    return;
+  }
+
+  try {
+    const data = await fs.readFile(resolved.fullPath);
+    res.writeHead(200, {
+      'Content-Type': resolved.contentType,
+      'Cache-Control': resolved.isImmutable ? 'public, max-age=86400' : 'no-cache',
+      'Content-Length': data.length,
+    });
+    res.end(method === 'HEAD' ? undefined : data);
+  } catch {
+    sendJson(res, 404, { error: 'Asset Unavailable' });
+  }
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Irisoptic preview placeholder listening on http://${HOST}:${PORT}`);
+  console.log(`Irisoptic static showcase listening on http://${HOST}:${PORT}`);
 });

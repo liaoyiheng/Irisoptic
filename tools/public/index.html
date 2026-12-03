@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Irisoptic · 原生跨端播放器静态展位页</title>
+    <meta
+      name="description"
+      content="Irisoptic 原生跨端视听播放器代码仓库静态展位页：包含 Rust 共享内核、Android 手机/TV 客户端与 Windows Qt/QML 桌面端。"
+    />
+    <meta property="og:title" content="Irisoptic · 原生跨端播放器静态展位页" />
+    <meta
+      property="og:description"
+      content="Irisoptic 原生跨端视听播放器代码仓库静态展位页：包含 Rust 共享内核、Android 手机/TV 客户端与 Windows Qt/QML 桌面端。"
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="optic-backdrop" aria-hidden="true"></div>
+
+    <!-- 3-Zone Top Bar -->
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="#overview" class="brand-link">
+          <img
+            id="brand-icon"
+            src="/assets/icon-dark.png"
+            alt=""
+            width="28"
+            height="28"
+            referrerpolicy="no-referrer"
+            class="brand-icon"
+          />
+          <span class="brand-wordmark">Irisoptic</span>
+        </a>
+
+        <nav class="top-nav" aria-label="主导航">
+          <a href="#overview" class="nav-link">概览</a>
+          <a href="#architecture" class="nav-link">三端架构</a>
+          <a href="#modules" class="nav-link">目录清单</a>
+          <a href="#build" class="nav-link">本地构建</a>
+        </nav>
+
+        <button
+          id="theme-toggle"
+          type="button"
+          class="theme-btn"
+          aria-label="切换浅色主题"
+        >
+          切换浅色
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero Section -->
+      <section id="overview" class="section hero-section">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">
+              <span>原生跨端工程</span>
+              <span class="sep" aria-hidden="true">·</span>
+              <span>静态展位页面</span>
+              <span class="sep" aria-hidden="true">·</span>
+              <span>非 Web 应用</span>
+            </p>
+            <h1 class="hero-title">
+              Irisoptic 跨端原生视听仓库
+            </h1>
+            <p class="hero-desc">
+              本仓库为面向 Android 手机、Android TV 与 Windows 桌面的原生播放器工程，核心采用 Rust 共享内核搭配 Kotlin Compose 与 Qt/QML 客户端。当前页面仅作为预览端口静态展位展示，避免预览环境将原生工程误判为 HTML 项目而触发修复。
+            </p>
+
+            <div class="hero-actions">
+              <a href="#build" class="btn-primary">查看本地构建命令</a>
+              <a href="#modules" class="btn-secondary">浏览代码目录</a>
+            </div>
+
+            <dl class="hero-metrics" aria-label="仓库规模概览">
+              <div class="metric-item">
+                <dt class="metric-label">原生目标端</dt>
+                <dd class="metric-value">3 端</dd>
+                <dd class="metric-sub">Android 手机 / TV / Windows</dd>
+              </div>
+              <div class="metric-item">
+                <dt class="metric-label">Rust 共享模块</dt>
+                <dd class="metric-value">13</dd>
+                <dd class="metric-sub">shared/crates/*</dd>
+              </div>
+              <div class="metric-item">
+                <dt class="metric-label">架构与调研文档</dt>
+                <dd class="metric-value">8 篇</dd>
+                <dd class="metric-sub">docs/*.md</dd>
+              </div>
+            </dl>
+          </div>
+
+          <figure class="hero-visual">
+            <img
+              src="/assets/splash-wide.jpg"
+              alt="Irisoptic 光学棱镜主视觉展示"
+              referrerpolicy="no-referrer"
+              class="hero-image"
+            />
+            <div class="hero-image-scrim" aria-hidden="true"></div>
+            <figcaption class="hero-caption">
+              <span class="caption-title">Optical Prism 设计语言</span>
+              <span class="caption-meta">共享 Token · shared/design-tokens/tokens.json</span>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- Three-Platform Architecture -->
+      <section id="architecture" class="section">
+        <div class="container">
+          <div class="section-head">
+            <p class="section-kicker">01. 工程结构</p>
+            <h2 class="section-title">一套 Rust 共享内核，驱动三端原生界面</h2>
+            <p class="section-desc">
+              解析、探测、网盘会话与本地存储全部沉淀在 Rust Workspace 中，各端专注于原生渲染、硬件解码与交互体验。
+            </p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="bento-card bento-wide">
+              <div class="card-meta">shared/crates · Rust 2024 Workspace</div>
+              <h3 class="card-title">01. Rust 共享业务与媒体内核</h3>
+              <p class="card-body">
+                统一承载点播聚合搜索、QuickJS 纯脚本沙箱、九大网盘驱动、M3U8 广告切片过滤、Range 本地代理、SQLite 持久化与局域网 DLNA 互联，并通过 UniFFI 与 C-ABI 分别桥接移动端和桌面端。
+              </p>
+              <div class="crate-list" aria-label="核心 Rust Crate">
+                <span>iris-core</span>
+                <span>iris-ffi</span>
+                <span>iris-script</span>
+                <span>iris-pan</span>
+                <span>iris-probe</span>
+                <span>iris-net</span>
+                <span>iris-lan</span>
+                <span>iris-store</span>
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div class="card-meta">apps/android · Kotlin &amp; Compose</div>
+              <h3 class="card-title">02. Android 手机与 TV</h3>
+              <p class="card-body">
+                双风味工程（mobile / tv），集成 Media3 ExoPlayer、FFmpeg 软解、libmpv 渲染与独立沙箱 Spider Host，适配触控悬浮底栏与客厅遥控器 D-Pad 焦点系统。
+              </p>
+            </article>
+
+            <article class="bento-card">
+              <div class="card-meta">apps/desktop · Qt QML &amp; C++</div>
+              <h3 class="card-title">03. Windows 桌面端</h3>
+              <p class="card-body">
+                无边框光学玻璃窗口、libmpv 与原生 HDR 播放器桥接、SMTC 系统媒体控制，并配套独立 JAR / Python 爬虫宿主与 Windows 安装打包脚本。
+              </p>
+            </article>
+
+            <article class="bento-card bento-wide">
+              <div class="card-meta">design / docs · 原型与调研资产</div>
+              <h3 class="card-title">04. 独立设计原型与工程规范</h3>
+              <p class="card-body">
+                仓库内保留了独立的交互原型目录（design/）以及涵盖 TVBox 调研、原生协议 v1、独立采集鉴活、平台直播与动效规范在内的完整技术文档（docs/），与原生构建主链完全隔离。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Workspace Directory -->
+      <section id="modules" class="section">
+        <div class="container">
+          <div class="section-head section-head-row">
+            <div>
+              <p class="section-kicker">02. 模块目录</p>
+              <h2 class="section-title">仓库主要子目录与职责说明</h2>
+            </div>
+
+            <div class="filter-bar" role="tablist" aria-label="按模块类别筛选">
+              <button type="button" class="filter-btn is-active" data-filter="all" role="tab" aria-selected="true">
+                全部
+              </button>
+              <button type="button" class="filter-btn" data-filter="crates" role="tab" aria-selected="false">
+                内核 Crates
+              </button>
+              <button type="button" class="filter-btn" data-filter="clients" role="tab" aria-selected="false">
+                客户端模块
+              </button>
+              <button type="button" class="filter-btn" data-filter="docs" role="tab" aria-selected="false">
+                文档与规范
+              </button>
+            </div>
+          </div>
+
+          <div class="module-summary" id="module-count" aria-live="polite">
+            当前显示 12 个核心模块
+          </div>
+
+          <div id="module-list" class="module-list"></div>
+        </div>
+      </section>
+
+      <!-- Local Build Guide -->
+      <section id="build" class="section">
+        <div class="container">
+          <div class="section-head">
+            <p class="section-kicker">03. 本地开发</p>
+            <h2 class="section-title">在对应原生工具链中编译与测试</h2>
+            <p class="section-desc">
+              请在本机具备 Cargo、Android Studio / JDK 17 或 Qt / CMake 的环境下执行以下构建指令。
+            </p>
+          </div>
+
+          <div class="build-panel">
+            <div class="build-tabs" role="tablist" aria-label="选择构建目标">
+              <button type="button" class="build-tab is-active" data-target="rust" role="tab" aria-selected="true">
+                Rust 内核
+              </button>
+              <button type="button" class="build-tab" data-target="android" role="tab" aria-selected="false">
+                Android 手机 / TV
+              </button>
+              <button type="button" class="build-tab" data-target="desktop" role="tab" aria-selected="false">
+                Windows 桌面端
+              </button>
+              <button type="button" class="build-tab" data-target="design" role="tab" aria-selected="false">
+                独立设计原型
+              </button>
+            </div>
+
+            <div class="build-body">
+              <div class="build-meta-row">
+                <div>
+                  <h3 id="build-title" class="build-title">Rust Workspace 单元测试</h3>
+                  <p id="build-note" class="build-note">
+                    验证 shared/crates 下所有核心解析、脚本沙箱、网盘与探测逻辑。
+                  </p>
+                </div>
+                <button id="copy-cmd-btn" type="button" class="copy-btn">
+                  复制命令
+                </button>
+              </div>
+              <pre class="code-block"><code id="build-command">cargo test --workspace</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span class="footer-brand">Irisoptic · 原生跨端播放器静态展位页</span>
+        <div class="footer-links">
+          <a href="#overview">返回顶部</a>
+          <a href="#architecture">三端架构</a>
+          <a href="#build">本地构建</a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
