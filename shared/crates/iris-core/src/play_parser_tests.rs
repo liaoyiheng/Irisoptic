@@ -117,10 +117,16 @@ async fn resolve_episode_step1_promotes_direct_media_without_network() {
             assert_eq!(req.format_hint.as_deref(), Some("hls"));
             assert_eq!(
                 req.headers,
-                vec![HeaderEntry {
-                    name: "Cookie".to_string(),
-                    value: "a=1".to_string(),
-                }]
+                vec![
+                    HeaderEntry {
+                        name: "Cookie".to_string(),
+                        value: "a=1".to_string(),
+                    },
+                    HeaderEntry {
+                        name: "Referer".to_string(),
+                        value: "https://cdn.test.local/".to_string(),
+                    },
+                ]
             );
         }
         other => panic!("expected Direct, got {other:?}"),

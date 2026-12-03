@@ -11,24 +11,24 @@ use tokio::sync::Mutex;
 use crate::stream_proxy::ProxyStreamSpec;
 use crate::stream_proxy_range::ProbeState;
 
-const DEFAULT_STREAM_TTL_SECS: u64 = 1_800;
-const MIN_STREAM_TTL_SECS: u64 = 30;
-const MAX_STREAM_TTL_SECS: u64 = 7_200;
-const MAX_ACTIVE_STREAMS: usize = 128;
+pub(crate) const DEFAULT_STREAM_TTL_SECS: u64 = 1_800;
+pub(crate) const MIN_STREAM_TTL_SECS: u64 = 30;
+pub(crate) const MAX_STREAM_TTL_SECS: u64 = 7_200;
+pub(crate) const MAX_ACTIVE_STREAMS: usize = 128;
 const MAX_TOMBSTONES: usize = 256;
 const TOMBSTONE_GRACE: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone)]
-struct ActiveStream {
+pub(crate) struct ActiveStream {
     spec: ProxyStreamSpec,
-    expires_at: Instant,
+    pub(crate) expires_at: Instant,
     seq: u64,
     probe: Arc<Mutex<ProbeState>>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct StreamRegistry {
-    active: HashMap<String, ActiveStream>,
+    pub(crate) active: HashMap<String, ActiveStream>,
     tombstones: HashMap<String, Instant>,
     tombstone_order: VecDeque<String>,
     seq_counter: u64,

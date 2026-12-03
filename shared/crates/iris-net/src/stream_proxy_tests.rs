@@ -1,7 +1,11 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::Ordering;
 
 use super::*;
+use crate::stream_proxy_registry::{
+    DEFAULT_STREAM_TTL_SECS, MAX_ACTIVE_STREAMS, MAX_STREAM_TTL_SECS, MIN_STREAM_TTL_SECS,
+};
 
 fn extract_token(proxy_url: &str) -> &str {
     proxy_url
