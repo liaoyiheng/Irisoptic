@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use iris_model::{HeaderEntry, IrisError, PanQrLoginState};
-use iris_net::{BoxFuture, HttpFetcher, IrisHttpClient, NetConfig, RichHttpRequest, RichHttpResponse};
+use iris_net::{
+    BoxFuture, HttpErrorKind, HttpFetcher, IrisHttpClient, NetConfig, RichHttpRequest,
+    RichHttpResponse,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::pan_qr::{PanQrLoginManager, SUPPORTED_QR_PANS, encode_qr_matrix};
@@ -269,7 +272,64 @@ async fn p115_start_waiting_scanned_confirmed_and_expired_code() {
     let reqs = fetcher.take_requests();
     assert_eq!(reqs[4].method, "POST");
     let body_str = String::from_utf8(reqs[4].body.clone().unwrap()).unwrap();
-    assert_eq!(body_str, "account=u115&app=tv");
+    assert_eq!(body_str, "account=u115&app=web");
+}
+
+#[tokio::test]
+async fn p115_fallback_qr_url_timeout_empty_data_waiting_and_cancelled() {
+    let fetcher = MockHttpFetcher::new(vec![
+        json_resp(
+            "https://qrcodeapi.115.com/token",
+            r#"{"state":1,"code":0,"message":"","data":{"uid":"u115-web","time":1700,"sign":"sig"}}"#,
+            vec![],
+        ),
+        RichHttpResponse {
+            status: 0,
+            url: "https://qrcodeapi.115.com/get/status/".to_string(),
+            headers: Vec::new(),
+            set_cookies: Vec::new(),
+            body: Vec::new(),
+            truncated: false,
+            error_kind: Some(HttpErrorKind::Timeout),
+            error_message: Some("request timed out".to_string()),
+        },
+        json_resp(
+            "https://qrcodeapi.115.com/get/status/",
+            r#"{"state":1,"code":0,"message":"","data":{}}"#,
+            vec![],
+        ),
+        json_resp(
+            "https://qrcodeapi.115.com/get/status/",
+            r#"{"state":1,"code":0,"message":"","data":{"status":-1}}"#,
+            vec![],
+        ),
+    ]);
+
+    let mgr = PanQrLoginManager::new();
+    let cancel = CancellationToken::new();
+    let session = mgr.start_login(&fetcher, "p115", cancel.clone()).await.unwrap();
+    assert_eq!(session.qr_url, "https://115.com/scan/dg-u115-web");
+
+    assert_eq!(
+        mgr.poll_login(&fetcher, &session.session_id, cancel.clone())
+            .await
+            .unwrap()
+            .state,
+        PanQrLoginState::Waiting
+    );
+    assert_eq!(
+        mgr.poll_login(&fetcher, &session.session_id, cancel.clone())
+            .await
+            .unwrap()
+            .state,
+        PanQrLoginState::Waiting
+    );
+    let cancelled = mgr
+        .poll_login(&fetcher, &session.session_id, cancel)
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, PanQrLoginState::Cancelled);
+    assert_eq!(cancelled.message.as_deref(), Some("已取消扫码登录"));
 }
 
 #[tokio::test]

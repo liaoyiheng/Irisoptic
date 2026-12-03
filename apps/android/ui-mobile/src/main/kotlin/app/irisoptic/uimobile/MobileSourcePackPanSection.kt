@@ -313,6 +313,13 @@ private fun PanAccountAccordionRow(
                 }
 
                 if (showManualFields) {
+                    if (fields.size > 1) {
+                        Text(
+                            "以下方式二选一填写即可，无需全填（优先账号密码，风控再改填 Token/Cookie）",
+                            fontSize = 11.sp,
+                            color = palette.info,
+                        )
+                    }
                     fields.forEach { field ->
                         val isSecret = isSecretField(field)
                         val showPlain = revealed[field.key] == true

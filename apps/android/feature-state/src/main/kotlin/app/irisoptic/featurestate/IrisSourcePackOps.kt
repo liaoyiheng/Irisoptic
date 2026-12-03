@@ -326,8 +326,13 @@ internal class IrisSourcePackOps(
             }
             else -> {
                 host.updateState { current ->
+                    val nextState = if (current.panQrState == "scanned" && result.state == "waiting" && result.message.isNullOrBlank()) {
+                        "scanned"
+                    } else {
+                        result.state
+                    }
                     current.copy(
-                        panQrState = result.state,
+                        panQrState = nextState,
                         panQrMessage = result.message?.takeIf { m -> m.isNotBlank() } ?: current.panQrMessage,
                         panQrNickname = result.nickname ?: current.panQrNickname,
                     )

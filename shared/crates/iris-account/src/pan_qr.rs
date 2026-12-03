@@ -279,6 +279,31 @@ pub(crate) async fn send_http_and_parse_json(
     body: Option<Vec<u8>>,
     cancel: CancellationToken,
 ) -> Result<(RichHttpResponse, Value), IrisError> {
+    send_http_and_parse_json_with_timeout(
+        fetcher,
+        method,
+        url,
+        extra_headers,
+        body,
+        REQUEST_TIMEOUT_MS,
+        false,
+        cancel,
+    )
+    .await?
+    .ok_or_else(|| IrisError::Internal("unexpected empty response without allow_timeout".to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_http_and_parse_json_with_timeout(
+    fetcher: &dyn HttpFetcher,
+    method: &str,
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<Vec<u8>>,
+    timeout_ms: u64,
+    allow_timeout: bool,
+    cancel: CancellationToken,
+) -> Result<Option<(RichHttpResponse, Value)>, IrisError> {
     if cancel.is_cancelled() {
         return Err(IrisError::Cancelled);
     }
@@ -303,7 +328,7 @@ pub(crate) async fn send_http_and_parse_json(
                 headers,
                 body,
                 follow_redirects: true,
-                timeout_ms: Some(REQUEST_TIMEOUT_MS),
+                timeout_ms: Some(timeout_ms),
                 max_bytes: None,
             },
             cancel.clone(),
@@ -314,6 +339,9 @@ pub(crate) async fn send_http_and_parse_json(
     if let Some(kind) = resp.error_kind {
         if kind == HttpErrorKind::Cancelled || cancel.is_cancelled() {
             return Err(IrisError::Cancelled);
+        }
+        if allow_timeout && kind == HttpErrorKind::Timeout {
+            return Ok(None);
         }
         let detail = resp
             .error_message
@@ -331,7 +359,7 @@ pub(crate) async fn send_http_and_parse_json(
 
     let json = serde_json::from_slice::<Value>(&resp.body)
         .map_err(|e| IrisError::Parse(format!("{label}: invalid JSON response: {e}")))?;
-    Ok((resp, json))
+    Ok(Some((resp, json)))
 }
 
 pub(crate) fn outcome_state(state: PanQrLoginState, message: Option<String>) -> PanQrPollOutcome {

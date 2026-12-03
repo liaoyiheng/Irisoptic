@@ -44,6 +44,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.irisoptic.designsystem.IrisGlassVariant
@@ -57,6 +58,7 @@ import app.irisoptic.designsystem.sheetExit
 import app.irisoptic.designsystem.tabularNums
 import app.irisoptic.featurestate.IrisFormatUtils
 import app.irisoptic.featurestate.IrisUiState
+import java.util.Locale
 import uniffi.iris_ffi.FfiPanAccountSummary
 import uniffi.iris_ffi.FfiPanCapability
 import uniffi.iris_ffi.FfiPanFieldSchema
@@ -329,8 +331,16 @@ private fun TvEditPanCredsModal(capability: FfiPanCapability, onDismiss: () -> U
         val cancelFocus = remember { FocusRequester() }
         Column(Modifier.fillMaxWidth(.54f).irisGlass(IrisGlassVariant.Sheet, RoundedCornerShape(28.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("配置 ${capability.name.ifBlank { IrisFormatUtils.panDisplayName(capability.id) }} 凭证", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, letterSpacing = IrisTracking.heading, color = palette.tx)
+            if (fields.size > 1) {
+                Text(
+                    "以下方式二选一填写即可，无需全填（优先账号密码，风控再改填 Token/Cookie）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.info,
+                )
+            }
             fields.forEach { field ->
                 val labelText = field.label.ifBlank { field.key } + if (field.required) " *" else ""
+                val isSecret = isSecretField(field)
                 OutlinedTextField(
                     value = values[field.key].orEmpty(),
                     onValueChange = { values[field.key] = it },
@@ -339,7 +349,7 @@ private fun TvEditPanCredsModal(capability: FfiPanCapability, onDismiss: () -> U
                     supportingText = field.helpText.takeIf { it.isNotBlank() }?.let { { Text(it) } },
                     singleLine = true,
                     colors = tvOutlinedTextFieldColors(),
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -347,7 +357,7 @@ private fun TvEditPanCredsModal(capability: FfiPanCapability, onDismiss: () -> U
                 TvFocusButton("取消", close, Modifier.focusRequester(cancelFocus))
                 Spacer(Modifier.size(12.dp))
                 TvFocusButton(
-                    text = "保存凭证",
+                    text = "保存并验证",
                     primary = true,
                     enabled = canSave,
                     onClick = { onConfirm(fields.mapNotNull { f -> values[f.key]?.trim()?.takeIf { it.isNotEmpty() }?.let { f.key to it } }.toMap()) },
@@ -356,6 +366,13 @@ private fun TvEditPanCredsModal(capability: FfiPanCapability, onDismiss: () -> U
         }
         LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
     }
+}
+
+private fun isSecretField(field: FfiPanFieldSchema): Boolean {
+    val type = field.fieldType.lowercase(Locale.ROOT)
+    val key = field.key.lowercase(Locale.ROOT)
+    return type in setOf("password", "secret", "cookie", "token") ||
+        "cookie" in key || "token" in key || "secret" in key || "password" in key
 }
 
 @Composable

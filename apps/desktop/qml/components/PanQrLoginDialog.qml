@@ -131,6 +131,7 @@ Popup {
             var msg = (result && result.message) ? String(result.message) : ""
             var nick = (result && result.nickname) ? String(result.nickname) : ""
             if (st === "waiting") {
+                if (dialog.qrState === "scanned" && msg.length === 0) return
                 dialog.qrState = "waiting"; dialog.statusMessage = msg.length > 0 ? msg : "等待扫码…"
             } else if (st === "scanned") {
                 dialog.qrState = "scanned"

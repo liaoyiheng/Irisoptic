@@ -64,7 +64,7 @@ pub(crate) async fn start_baidu_qr(
 
     let sign = extract_non_empty_str(&json, "sign", "baidu")?;
     let qr_url = format!(
-        "https://wappass.baidu.com/wp/?qrlogin=&sign={}&lp=pc&qrloginfrom=pc",
+        "https://wappass.baidu.com/wp/?qrlogin&t={tt}&error=0&sign={}&cmd=login&lp=pc&tpl=netdisk&adapter=3&qrloginfrom=pc",
         url_encode(&sign)
     );
     Ok(StartedQrSession {
@@ -518,7 +518,8 @@ mod tests {
         let cancel = CancellationToken::new();
         let info = mgr.start_login(&fetcher, "baidu", cancel.clone()).await.unwrap();
         assert_eq!(info.pan_id, "baidu");
-        assert_eq!(info.qr_url, "https://wappass.baidu.com/wp/?qrlogin=&sign=bd-sign-1&lp=pc&qrloginfrom=pc");
+        assert!(info.qr_url.starts_with("https://wappass.baidu.com/wp/?qrlogin&t="));
+        assert!(info.qr_url.contains("&error=0&sign=bd-sign-1&cmd=login&lp=pc&tpl=netdisk&adapter=3&qrloginfrom=pc"));
         assert_eq!((info.expires_in_sec, info.tip.as_str()), (180, BAIDU_TIP));
         assert!(info.qr_size >= 21 && info.qr_bits.len() == (info.qr_size as usize).pow(2));
 

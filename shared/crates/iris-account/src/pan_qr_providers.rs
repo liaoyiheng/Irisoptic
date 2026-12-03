@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::pan_qr::{
     PanQrPollOutcome, collect_set_cookies, extract_non_empty_str, extract_scalar_string,
-    format_cookie_jar, outcome_confirmed, outcome_state, send_http_and_parse_json, url_encode,
-    value_to_non_empty_string,
+    format_cookie_jar, outcome_confirmed, outcome_state, send_http_and_parse_json,
+    send_http_and_parse_json_with_timeout, url_encode, value_to_non_empty_string,
 };
 use crate::redact::redact_sensitive_text;
 
@@ -373,9 +373,23 @@ async fn start_115_qr(
     fetcher: &dyn HttpFetcher,
     cancel: CancellationToken,
 ) -> Result<StartedQrSession, IrisError> {
-    // Use TV login channel so scanning does not evict the user's 115 web browser session.
-    const URL: &str = "https://qrcodeapi.115.com/api/1.0/tv/1.0/token/";
-    let (_, json) = send_http_and_parse_json(fetcher, "GET", URL, &[], None, cancel).await?;
+    // Use 115 Web QR channel, which returns an official `https://115.com/scan/dg-...` QR URL
+    // accepted by modern 115 mobile App (the legacy `tv` channel is rejected as expired on scan).
+    const URL: &str = "https://qrcodeapi.115.com/api/1.0/web/1.0/token/";
+    let Some((_, json)) = send_http_and_parse_json_with_timeout(
+        fetcher,
+        "GET",
+        URL,
+        &[("Referer", "https://115.com/")],
+        None,
+        15_000,
+        false,
+        cancel,
+    )
+    .await?
+    else {
+        return Err(IrisError::Network("p115 QR start request timed out".to_string()));
+    };
     let data = json
         .get("data")
         .ok_or_else(|| IrisError::Parse("p115 QR start missing data".to_string()))?;
@@ -389,7 +403,7 @@ async fn start_115_qr(
     Ok(StartedQrSession {
         qr_url,
         expires_in_sec: DEFAULT_EXPIRES_IN_SEC,
-        tip: "请使用 115 App 扫描二维码（TV 通道不顶掉网页端）".to_string(),
+        tip: "请使用 115 生活 App 扫描二维码登录".to_string(),
         data: ProviderSessionData::P115 { uid, time, sign },
     })
 }
@@ -407,7 +421,20 @@ async fn poll_115_qr(
         url_encode(time),
         url_encode(sign)
     );
-    let (_, json) = send_http_and_parse_json(fetcher, "GET", &url, &[], None, cancel.clone()).await?;
+    let Some((_, json)) = send_http_and_parse_json_with_timeout(
+        fetcher,
+        "GET",
+        &url,
+        &[("Referer", "https://115.com/")],
+        None,
+        8_000,
+        true,
+        cancel.clone(),
+    )
+    .await?
+    else {
+        return Ok(outcome_state(PanQrLoginState::Waiting, None));
+    };
 
     let code = json
         .get("code")
@@ -417,15 +444,29 @@ async fn poll_115_qr(
         return Ok(expired_outcome());
     }
 
-    let status = json
+    let status = match json
         .pointer("/data/status")
         .or_else(|| json.get("status"))
         .and_then(Value::as_i64)
-        .ok_or_else(|| IrisError::Parse("p115 QR poll response missing status".to_string()))?;
+    {
+        Some(status) => status,
+        None if json.get("state").and_then(Value::as_i64) == Some(1) => {
+            return Ok(outcome_state(PanQrLoginState::Waiting, None));
+        }
+        None => {
+            return Err(IrisError::Parse(
+                "p115 QR poll response missing status".to_string(),
+            ));
+        }
+    };
 
     match status {
         0 => Ok(outcome_state(PanQrLoginState::Waiting, None)),
         1 => Ok(outcome_state(PanQrLoginState::Scanned, None)),
+        -1 => Ok(outcome_state(
+            PanQrLoginState::Cancelled,
+            Some("已取消扫码登录".to_string()),
+        )),
         -2 => Ok(expired_outcome()),
         2 => exchange_115_login(fetcher, uid, cancel).await,
         other => Ok(outcome_state(
@@ -440,17 +481,20 @@ async fn exchange_115_login(
     uid: &str,
     cancel: CancellationToken,
 ) -> Result<PanQrPollOutcome, IrisError> {
-    const URL: &str = "https://passportapi.115.com/app/1.0/tv/1.0/login/qrcode";
+    const URL: &str = "https://passportapi.115.com/app/1.0/web/1.0/login/qrcode";
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("account", uid)
-        .append_pair("app", "tv")
+        .append_pair("app", "web")
         .finish();
 
     let (_, json) = send_http_and_parse_json(
         fetcher,
         "POST",
         URL,
-        &[("Content-Type", "application/x-www-form-urlencoded")],
+        &[
+            ("Content-Type", "application/x-www-form-urlencoded"),
+            ("Referer", "https://115.com/"),
+        ],
         Some(body.into_bytes()),
         cancel,
     )

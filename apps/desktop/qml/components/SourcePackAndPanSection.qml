@@ -29,10 +29,10 @@ ColumnLayout {
         { id: "aliyun", name: "阿里云盘", supportsCleanup: false, fields: [{ key: "refresh_token", label: "Refresh Token", type: "password", required: true, placeholder: "粘贴阿里云盘 refresh_token", helpText: "支持扫码自动获取，或粘贴阿里云盘 Web refresh_token" }] },
         { id: "baidu", name: "百度网盘", supportsCleanup: false, fields: [{ key: "cookie", label: "Cookie", type: "password", required: true, placeholder: "粘贴包含 BDUSS 与 STOKEN 的百度网盘 Cookie", helpText: "支持扫码自动获取，或粘贴包含 BDUSS 与 STOKEN 的百度网盘 Cookie" }] },
         { id: "p115", name: "115 网盘", supportsCleanup: false, fields: [{ key: "cookie", label: "Cookie", type: "password", required: true, placeholder: "粘贴包含 UID/CID/SEID 的 115 Cookie", helpText: "支持扫码自动获取，或粘贴包含 UID/CID/SEID 的 115 Cookie" }] },
-        { id: "p189", name: "天翼云盘", supportsCleanup: false, fields: [{ key: "cookie", label: "Cookie", type: "password", required: false, placeholder: "可选：粘贴 cloud.189.cn Cookie", helpText: "公开分享免登直取；需登录的分享请粘贴 cloud.189.cn Cookie" }] },
-        { id: "p123", name: "123 云盘", supportsCleanup: false, fields: [{ key: "token", label: "Access Token / Cookie", type: "password", required: false, placeholder: "可选：粘贴 Bearer Token 或在下方填账号密码", helpText: "公开分享免登直取；可选填 Bearer Token 或在下方填账号密码" }, { key: "passport", label: "手机号/账号", type: "text", required: false, placeholder: "输入手机号或账号", helpText: "" }, { key: "password", label: "密码", type: "password", required: false, placeholder: "输入登录密码", helpText: "" }] },
+        { id: "p189", name: "天翼云盘", supportsCleanup: false, fields: [{ key: "cookie", label: "Cookie", type: "password", required: false, placeholder: "可选：粘贴 cloud.189.cn Cookie", helpText: "支持扫码登录（推荐）；公开分享免登直链，也可手动粘贴 cloud.189.cn Cookie" }] },
+        { id: "p123", name: "123 云盘", supportsCleanup: false, fields: [{ key: "passport", label: "手机号 / 邮箱", type: "text", required: false, placeholder: "输入 123 云盘手机号或邮箱", helpText: "填写 123 云盘手机号或邮箱，保存时自动登录换取 Token；公开分享也可免登播放" }, { key: "password", label: "密码", type: "password", required: false, placeholder: "输入登录密码", helpText: "" }, { key: "token", label: "Access Token（风控兜底）", type: "password", required: false, placeholder: "可选：触发风控时粘贴 Bearer Token", helpText: "若账号触发风控要求短信/微信验证，可从网页端登录后复制 Bearer Token 填入" }] },
         { id: "p139", name: "移动云盘", supportsCleanup: false, fields: [{ key: "authorization", label: "Authorization / Cookie", type: "password", required: false, placeholder: "可选：粘贴 yun.139.com Authorization 或 Cookie", helpText: "公开外链支持直取；需登录时填写 yun.139.com Authorization 或 Cookie" }] },
-        { id: "xunlei", name: "迅雷云盘", supportsCleanup: false, fields: [{ key: "refresh_token", label: "Refresh Token", type: "password", required: false, placeholder: "粘贴迅雷云盘 refresh_token 或在下方填 Cookie", helpText: "填写迅雷云盘 refresh_token 或在下方填 Cookie" }, { key: "cookie", label: "Cookie", type: "password", required: false, placeholder: "可选：粘贴迅雷云盘 Cookie", helpText: "" }] }
+        { id: "xunlei", name: "迅雷云盘", supportsCleanup: false, fields: [{ key: "username", label: "账号 / 手机号", type: "text", required: false, placeholder: "输入迅雷账号或手机号", helpText: "推荐填写迅雷账号或手机号与密码自动登录" }, { key: "password", label: "密码", type: "password", required: false, placeholder: "输入迅雷登录密码", helpText: "" }, { key: "refresh_token", label: "Refresh Token", type: "password", required: false, placeholder: "可选：触发风控时粘贴 refresh_token", helpText: "可选，触发风控验证时改用 refresh_token" }, { key: "cookie", label: "Cookie", type: "password", required: false, placeholder: "可选：粘贴迅雷云盘 Cookie", helpText: "可选备用凭证" }] }
     ]
 
     readonly property var packStatus: CoreBridge.sourcePackStatus || ({})
@@ -154,6 +154,7 @@ ColumnLayout {
         }
         function onPanCredsVerified(ok, panId, result, error) {
             root.setPanBusy(panId, false)
+            root.refreshPanAccounts()
             if (ok && result && result.valid !== false) {
                 var next = Object.assign({}, root.verifyResults)
                 next[panId] = result
@@ -573,6 +574,25 @@ ColumnLayout {
                         anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
                         spacing: 10
 
+                        Rectangle {
+                            visible: panRow.fieldsList.length > 1
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: multiHintTxt.implicitHeight + 14
+                            radius: Theme.radiusMd
+                            color: Qt.alpha(Theme.info, Theme.darkMode ? 0.12 : 0.08)
+                            border.width: 1
+                            border.color: Qt.alpha(Theme.info, 0.28)
+
+                            Text {
+                                id: multiHintTxt
+                                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
+                                text: "以下多种方式二选一填写即可，无需全填：优先填账号密码自动登录；仅遇风控或无密码时再改填 Token / Cookie。"
+                                color: root.readableTone(Theme.info)
+                                font.pixelSize: Theme.fontCaption
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
                         Repeater {
                             model: panRow.fieldsList
                             delegate: ColumnLayout {
@@ -711,7 +731,7 @@ ColumnLayout {
                                 iconName: "key"
                                 iconSize: 13
                                 enabled: !panRow.isBusy
-                                text: "保存凭证"
+                                text: panRow.isBusy ? "验证中…" : "保存并验证"
                                 onClicked: {
                                     var payload = {}
                                     var hasAny = false
@@ -737,8 +757,10 @@ ColumnLayout {
                                         panRow.fieldValues = ({})
                                         panRow.clearInputsRequested()
                                         root.refreshPanAccounts()
-                                        root.setPanMessage(panRow.panId, "凭证已加密写入系统凭据库", Theme.ok)
-                                        root.notifyHost(panRow.panName + " 凭证已保存")
+                                        root.setPanBusy(panRow.panId, true)
+                                        root.setPanMessage(panRow.panId, "凭证已保存，正在自动登录校验…", Theme.info)
+                                        root.notifyHost(panRow.panName + " 凭证已保存，正在自动校验")
+                                        CoreBridge.verifyPanCredsAsync(panRow.panId)
                                     } else {
                                         root.setPanMessage(panRow.panId, "保存失败：" + ((res && res.error) ? String(res.error) : "未知错误"), Theme.err)
                                     }
