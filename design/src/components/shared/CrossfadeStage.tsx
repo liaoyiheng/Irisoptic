@@ -67,3 +67,20 @@ export function CrossfadeBackdrop({
     </div>
   );
 }
+
+export function CrossfadeText({
+  k,
+  keyId,
+  children,
+}: {
+  k?: string;
+  keyId?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div key={k ?? keyId} className="animate-backdrop-reveal">
+      {children}
+    </div>
+  );
+}
+

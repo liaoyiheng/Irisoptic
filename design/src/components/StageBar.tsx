@@ -33,7 +33,7 @@ interface StageBarProps {
 const PLATFORMS: Array<{ id: PlatformId; label: string; spec: string; icon: typeof Tv }> = [
   { id: 'tv', label: 'Android TV', spec: '1920×1080', icon: Tv },
   { id: 'phone', label: 'Android 手机', spec: '393×852', icon: Smartphone },
-  { id: 'desktop', label: 'macOS 桌面', spec: '1440×900', icon: Laptop },
+  { id: 'desktop', label: 'Windows 桌面', spec: '1440×900', icon: Laptop },
 ];
 
 export function StageBar({

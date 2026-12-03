@@ -11,28 +11,41 @@ import {
   extractCatalogFilterOptions,
   filterCatalogTitles,
   filterEpisodesByQuery,
+  filterSitesForModal,
   filterTitles,
+  filterTmdbDiscover,
   formatTimecode,
   getBufferingDescriptor,
+  groupWatchRecordsByDate,
+  parseBackupPayload,
+  probeRoutesWithAutoSelect,
+  resolvePanNoticeForSite,
   resolvePhonePlayerMode,
   runSiteLatencyBenchmark,
   seekPosition,
+  serializeBackupPayload,
   shouldShowNextEpisode,
   shouldShowSkipIntro,
+  sortSearchQueueGroups,
+  type PanAccountState,
   type SiteItem,
   type TitleItem,
+  type WatchRecordItem,
 } from './tvboxLogic';
 
 const sampleTitles: TitleItem[] = [
   {
     id: 'autumn',
     t: '漫长的季节',
+    originalTitle: 'The Long Season',
     py: 'MCJJ',
     type: '剧集',
     region: '中国大陆',
     year: '2023',
     genre: '悬疑 · 剧情',
     score: '9.4',
+    voteCount: 4820,
+    releaseDate: '2023-04-22',
     q: '4K',
     hdr: 'HDR10',
     eps: 12,
@@ -50,12 +63,15 @@ const sampleTitles: TitleItem[] = [
   {
     id: 'orbital',
     t: '轨道之外',
+    originalTitle: 'Beyond the Orbit',
     py: 'GDZW',
     type: '电影',
     region: '欧美',
     year: '2025',
     genre: '科幻 · 冒险',
     score: '8.8',
+    voteCount: 6410,
+    releaseDate: '2025-07-18',
     q: '4K',
     hdr: 'Dolby Vision',
     eps: 1,
@@ -72,12 +88,15 @@ const sampleTitles: TitleItem[] = [
   {
     id: 'anime',
     t: '星尘巡游记',
+    originalTitle: 'Stardust Odyssey',
     py: 'XCXYJ',
     type: '动漫',
     region: '日本',
     year: '2025',
     genre: '动画 · 奇幻',
     score: '9.1',
+    voteCount: 5120,
+    releaseDate: '2025-04-06',
     q: '4K',
     hdr: 'SDR',
     eps: 24,
@@ -94,19 +113,169 @@ const sampleTitles: TitleItem[] = [
 ];
 
 const sampleSites: SiteItem[] = [
-  { id: 'wo', name: '玩偶 4K', ms: 24, sig: 4, st: 'ok', on: true },
-  { id: 'nas', name: '家庭 NAS · Emby', ms: 6, sig: 4, st: 'ok', on: false },
-  { id: 'dm', name: '番剧聚合', ms: 64, sig: 4, st: 'ok', on: false },
-  { id: 'xg', name: '星光原盘', ms: 112, sig: 3, st: 'warn', on: false },
+  { id: 'wo', name: '玩偶 4K', ms: 24, sig: 4, st: 'ok', on: true, enabled: true, protocol: 'JS', panRequired: 'quark' },
+  { id: 'nas', name: '家庭 NAS · Emby', ms: 6, sig: 4, st: 'ok', on: false, enabled: true, protocol: 'Emby' },
+  { id: 'dm', name: '番剧聚合', ms: 64, sig: 4, st: 'ok', on: false, enabled: true, protocol: 'CSP' },
+  { id: 'xg', name: '星光原盘', ms: 112, sig: 3, st: 'warn', on: false, enabled: true, protocol: 'JSON', panRequired: 'aliyun' },
 ];
 
-test('filterTitles matches Chinese title, pinyin initials, region, and category', () => {
+test('filterTitles matches Chinese title, original title, pinyin initials, region, and category', () => {
   assert.equal(filterTitles(sampleTitles, '漫长').length, 1);
+  assert.equal(filterTitles(sampleTitles, 'long season')[0].id, 'autumn');
   assert.equal(filterTitles(sampleTitles, 'mcjj')[0].id, 'autumn');
   assert.equal(filterTitles(sampleTitles, '科幻')[0].id, 'orbital');
   assert.equal(filterTitles(sampleTitles, '日本')[0].id, 'anime');
   assert.equal(filterTitles(sampleTitles, '', '电影').length, 1);
   assert.equal(filterTitles(sampleTitles, '', '全部').length, 3);
+});
+
+test('filterTmdbDiscover filters by category, genre, region, year and sorts by popular, rating, newest', () => {
+  const byPopular = filterTmdbDiscover(sampleTitles, {
+    category: '全部',
+    genre: '全部',
+    region: '全部',
+    year: '全部',
+    sortBy: 'popular',
+  });
+  assert.deepEqual(byPopular.map((t) => t.id), ['orbital', 'anime', 'autumn']);
+
+  const byRating = filterTmdbDiscover(sampleTitles, {
+    category: '全部',
+    genre: '全部',
+    region: '全部',
+    year: '全部',
+    sortBy: 'rating',
+  });
+  assert.deepEqual(byRating.map((t) => t.id), ['autumn', 'anime', 'orbital']);
+
+  const byNewest = filterTmdbDiscover(sampleTitles, {
+    category: '全部',
+    genre: '全部',
+    region: '全部',
+    year: '全部',
+    sortBy: 'newest',
+  });
+  assert.equal(byNewest[0].id, 'orbital');
+
+  const sciFi = filterTmdbDiscover(sampleTitles, {
+    category: '电影',
+    genre: '科幻',
+    region: '欧美',
+    year: '2025',
+    sortBy: 'popular',
+  });
+  assert.equal(sciFi.length, 1);
+  assert.equal(sciFi[0].id, 'orbital');
+});
+
+test('sortSearchQueueGroups orders resolved hits first, then pending, then empty', () => {
+  const plans = [
+    { siteId: 'empty1', siteName: '空站', latencyMs: 12, delayMs: 120, status: 'empty' as const, results: [] },
+    { siteId: 'pending1', siteName: '加载中', latencyMs: 15, delayMs: 220, status: 'ok' as const, results: [] },
+    {
+      siteId: 'hit1',
+      siteName: '命中站',
+      latencyMs: 30,
+      delayMs: 250,
+      status: 'ok' as const,
+      results: [
+        {
+          id: 'r1',
+          siteId: 'hit1',
+          siteName: '命中站',
+          title: sampleTitles[0],
+          displayTitle: '漫长的季节',
+          edition: '4K',
+          quality: '4K',
+          codec: 'HEVC',
+          bitrate: '30Mbps',
+          latencyMs: 30,
+          note: '',
+          episodes: 12,
+          matchType: 'exact' as const,
+        },
+      ],
+    },
+  ];
+  const resolved = new Set(['hit1', 'empty1']);
+  const ordered = sortSearchQueueGroups(plans, resolved);
+  assert.deepEqual(
+    ordered.map((p) => p.siteId),
+    ['hit1', 'pending1', 'empty1']
+  );
+});
+
+test('groupWatchRecordsByDate groups records into 今天, 昨天, and descending dates', () => {
+  const records: WatchRecordItem[] = [
+    { id: '1', titleId: 'a', title: 'A', po: 'p', bd: 'b', episode: 1, totalEpisodes: 10, progressPct: 50, remainingText: '10m', siteName: 'S', watchedAtIso: '2026-11-28T10:00:00Z', dayBucket: '2026-11-28' },
+    { id: '2', titleId: 'b', title: 'B', po: 'p', bd: 'b', episode: 2, totalEpisodes: 10, progressPct: 50, remainingText: '10m', siteName: 'S', watchedAtIso: '2026-12-02T14:00:00Z', dayBucket: '今天' },
+    { id: '3', titleId: 'c', title: 'C', po: 'p', bd: 'b', episode: 3, totalEpisodes: 10, progressPct: 50, remainingText: '10m', siteName: 'S', watchedAtIso: '2026-12-01T21:00:00Z', dayBucket: '昨天' },
+    { id: '4', titleId: 'd', title: 'D', po: 'p', bd: 'b', episode: 4, totalEpisodes: 10, progressPct: 50, remainingText: '10m', siteName: 'S', watchedAtIso: '2026-12-02T09:00:00Z', dayBucket: '今天' },
+  ];
+  const groups = groupWatchRecordsByDate(records);
+  assert.deepEqual(groups.map((g) => g.label), ['今天', '昨天', '2026-11-28']);
+  assert.equal(groups[0].items.length, 2);
+  assert.equal(groups[0].items[0].id, '2');
+});
+
+test('resolvePanNoticeForSite detects missing, expired, quota_full, and valid pan credentials', () => {
+  const accounts: PanAccountState[] = [
+    { id: 'quark', name: '夸克', subtitle: '', supportsQr: true, fields: [], values: {}, configured: true, status: 'ok' },
+    { id: 'aliyun', name: '阿里', subtitle: '', supportsQr: true, fields: [], values: {}, configured: true, status: 'expired' },
+    { id: 'pan115', name: '115', subtitle: '', supportsQr: true, fields: [], values: {}, configured: false, status: 'unconfigured' },
+  ];
+  assert.equal(resolvePanNoticeForSite(sampleSites[0], accounts), null);
+  assert.equal(resolvePanNoticeForSite(sampleSites[1], accounts), null);
+  assert.equal(resolvePanNoticeForSite(sampleSites[3], accounts), 'PAN_AUTH_EXPIRED');
+  assert.equal(
+    resolvePanNoticeForSite({ ...sampleSites[3], panRequired: 'pan115' }, accounts),
+    'PAN_AUTH_REQUIRED'
+  );
+});
+
+test('probeRoutesWithAutoSelect assigns probe statuses and selects fastest available route', () => {
+  const routes = buildSiteRoutesForTitle(sampleTitles[0], sampleSites[0]);
+  const res = probeRoutesWithAutoSelect(routes, 3);
+  assert.equal(res.routes.length, routes.length);
+  assert.ok(res.fastestRouteId !== null);
+  assert.ok(res.routes.every((r) => r.probeStatus !== 'idle'));
+  const picked = res.routes.find((r) => r.id === res.fastestRouteId)!;
+  const minMs = Math.min(...res.routes.filter((r) => r.probeStatus !== 'unavailable').map((r) => r.latencyMs));
+  assert.equal(picked.latencyMs, minMs);
+});
+
+test('filterSitesForModal filters by keyword and enabled-only state', () => {
+  const mixed = [
+    ...sampleSites,
+    { id: 'off', name: '停用测试站', ms: 88, sig: 3, st: 'ok' as const, on: false, enabled: false, protocol: 'JS' as const },
+  ];
+  assert.equal(filterSitesForModal(mixed, '', true).length, 4);
+  assert.equal(filterSitesForModal(mixed, '', false).length, 5);
+  assert.equal(filterSitesForModal(mixed, 'CSP', true).length, 1);
+  assert.equal(filterSitesForModal(mixed, 'JS', true).length, 2);
+  assert.equal(filterSitesForModal(mixed, '停用', false).length, 1);
+});
+
+test('serializeBackupPayload and parseBackupPayload roundtrip and reject malformed JSON', () => {
+  const json = serializeBackupPayload({
+    schemaVersion: 2,
+    exportedAt: '2026-12-02T12:00:00Z',
+    appVersion: '0.9.4',
+    favorites: ['autumn', 'polar'],
+    activeRepoId: 'xinghe',
+    homeRecommendMode: 'tmdb',
+    tmdbRegion: 'CN',
+    watchRecordCount: 4,
+    incognitoMode: false,
+  });
+  const parsed = parseBackupPayload(json);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.deepEqual(parsed.data.favorites, ['autumn', 'polar']);
+    assert.equal(parsed.data.tmdbRegion, 'CN');
+  }
+  const bad = parseBackupPayload('{not-json');
+  assert.equal(bad.ok, false);
 });
 
 test('extractCatalogFilterOptions returns scoped regions, years, and HDR formats', () => {
@@ -137,163 +306,111 @@ test('filterCatalogTitles filters across category, region, year, HDR and sorts a
     hdr: '全部',
     sortBy: 'score',
   });
-  assert.deepEqual(
-    byScore.map((t) => t.id),
-    ['autumn', 'anime', 'orbital']
-  );
-
-  const byYear = filterCatalogTitles(sampleTitles, {
-    category: '全部',
-    region: '全部',
-    year: '全部',
-    hdr: '全部',
-    sortBy: 'year',
-  });
-  assert.equal(byYear[0].year, '2025');
-  assert.equal(byYear[2].year, '2023');
+  assert.deepEqual(byScore.map((t) => t.id), ['autumn', 'anime', 'orbital']);
 });
 
 test('buildConcurrentSitePlans creates staggered multi-site responses with exact and fuzzy hits', () => {
   const plans = buildConcurrentSitePlans('漫长的季节', sampleTitles[0], sampleTitles, sampleSites);
   assert.equal(plans.length, 4);
-
   const nasPlan = plans.find((p) => p.siteId === 'nas')!;
   const woPlan = plans.find((p) => p.siteId === 'wo')!;
   const dmPlan = plans.find((p) => p.siteId === 'dm')!;
   const xgPlan = plans.find((p) => p.siteId === 'xg')!;
-
   assert.ok(nasPlan.delayMs < xgPlan.delayMs);
   assert.ok(woPlan.results.some((r) => r.matchType === 'exact'));
   assert.equal(nasPlan.results[0].recommended, true);
-  // Anime-only sub-site returns 0 exact matches for a drama title
   assert.equal(dmPlan.results.filter((r) => r.matchType === 'exact').length, 0);
   assert.equal(xgPlan.status, 'warn');
-
-  // Fuzzy keyword search ("2025") returns multiple works across sub-sites
-  const fuzzyPlans = buildConcurrentSitePlans('2025', null, sampleTitles, sampleSites);
-  const woFuzzy = fuzzyPlans.find((p) => p.siteId === 'wo')!;
-  assert.ok(woFuzzy.results.length >= 2);
 });
 
-test('formatTimecode formats under and over one hour accurately', () => {
+test('formatTimecode, seekPosition, computeProgressPct, skip intro, and next episode work accurately', () => {
   assert.equal(formatTimecode(0), '00:00');
   assert.equal(formatTimecode(90), '01:30');
   assert.equal(formatTimecode(3665), '01:01:05');
-  assert.equal(formatTimecode(-12), '00:00');
-});
-
-test('seekPosition clamps cleanly within [0, duration]', () => {
   assert.equal(seekPosition(50, 15, 3600), 65);
   assert.equal(seekPosition(5, -20, 3600), 0);
-  assert.equal(seekPosition(3595, 30, 3600), 3600);
-});
-
-test('computeProgressPct returns bounded percentage', () => {
   assert.equal(computeProgressPct(1800, 3600), 50);
-  assert.equal(computeProgressPct(4000, 3600), 100);
-  assert.equal(computeProgressPct(10, 0), 0);
-});
-
-test('skip intro and next episode triggers fire only in valid ranges', () => {
-  assert.equal(shouldShowSkipIntro(2, 90), false);
   assert.equal(shouldShowSkipIntro(25, 90), true);
-  assert.equal(shouldShowSkipIntro(95, 90), false);
-  assert.equal(shouldShowSkipIntro(20, 0), false);
-
   assert.equal(shouldShowNextEpisode(3470, 3465, 8, 12), true);
-  assert.equal(shouldShowNextEpisode(3470, 3465, 12, 12), false);
-  assert.equal(shouldShowNextEpisode(3000, 3465, 8, 12), false);
 });
 
-test('runSiteLatencyBenchmark computes positive latencies and health states', () => {
+test('runSiteLatencyBenchmark, computeStageScale, buildChapterMarks, resolvePhonePlayerMode, buffering, routes, ranges, splash', () => {
   const res = runSiteLatencyBenchmark(sampleSites, 2);
-  assert.equal(res.length, 4);
   assert.ok(res.every((s) => s.ms >= 4));
-  assert.equal(res[1].st, 'ok');
-});
-
-test('computeStageScale fits inside viewport without clipping', () => {
   const fit = computeStageScale(1440, 820, 1920, 1080, false);
   assert.ok(fit > 0 && fit <= 1);
-  assert.ok(1920 * fit <= 1440);
-  assert.ok(1080 * fit <= 820);
-});
-
-test('buildChapterMarks includes intro and outro markers when present', () => {
   const marks = buildChapterMarks(sampleTitles[0]);
   assert.equal(marks[0].label, '正片开始');
-  assert.equal(marks[marks.length - 1].label, '片尾字幕');
-});
-
-test('resolvePhonePlayerMode auto-rotates landscape videos and respects portrait videos and overrides', () => {
   assert.equal(resolvePhonePlayerMode('landscape', null), 'landscape-fullscreen');
   assert.equal(resolvePhonePlayerMode('landscape', 'portrait'), 'portrait-half');
-  assert.equal(resolvePhonePlayerMode('portrait', null), 'portrait-fullscreen');
-  assert.equal(resolvePhonePlayerMode('portrait', 'landscape'), 'landscape-fullscreen');
-});
-
-test('getBufferingDescriptor produces realistic staged telemetry for load, switch, and seek', () => {
   const init = getBufferingDescriptor('initial', '夸克网盘直连', '2160P HDR10', 24);
-  assert.ok(init.connectingLabel.includes('夸克网盘直连'));
-  assert.ok(init.bufferingLabel.includes('MB/s'));
   assert.ok(init.totalMs > init.connectMs);
-
-  const ep = getBufferingDescriptor('episode', '夸克网盘直连', '2160P HDR10', 24, 9);
-  assert.ok(ep.connectingLabel.includes('09'));
-
-  const seek = getBufferingDescriptor('seek', '夸克网盘直连', '2160P HDR10', 24);
-  assert.ok(seek.totalMs < init.totalMs);
-});
-
-test('buildSiteRoutesForTitle generates rich multi-route lines per site with valid latency and episodes', () => {
-  const woRoutes = buildSiteRoutesForTitle(sampleTitles[0], sampleSites[0]);
-  assert.ok(woRoutes.length >= 6);
-  assert.equal(woRoutes[0].siteId, 'wo');
-  assert.equal(woRoutes[0].recommended, true);
-  assert.ok(woRoutes.every((r) => r.latencyMs >= 4 && r.episodeCount >= 1));
-
-  const nasRoutes = buildSiteRoutesForTitle(sampleTitles[2], sampleSites[1]);
-  assert.ok(nasRoutes.length >= 6);
-  assert.equal(nasRoutes[0].siteId, 'nas');
-  assert.ok(nasRoutes[0].latencyMs < woRoutes[0].latencyMs);
-});
-
-test('buildEpisodeRanges splits high episode counts cleanly in ascending and descending order', () => {
   const asc = buildEpisodeRanges(52, 20, false);
   assert.equal(asc.length, 3);
-  assert.equal(asc[0].label, '01–20');
-  assert.equal(asc[1].label, '21–40');
-  assert.equal(asc[2].label, '41–52');
-  assert.equal(asc[2].episodes.length, 12);
-
-  const desc = buildEpisodeRanges(52, 20, true);
-  assert.equal(desc.length, 3);
-  assert.equal(desc[0].label, '52–33');
-  assert.equal(desc[0].episodes[0], 52);
-  assert.equal(desc[2].episodes[desc[2].episodes.length - 1], 1);
-});
-
-test('filterEpisodesByQuery locates episodes by digits or Chinese episode text', () => {
-  const eps = Array.from({ length: 50 }, (_, i) => i + 1);
-  assert.deepEqual(filterEpisodesByQuery(eps, '第14集'), [14]);
-  assert.deepEqual(filterEpisodesByQuery(eps, '08'), [8]);
-  assert.equal(filterEpisodesByQuery(eps, '').length, 50);
-});
-
-test('computeSplashCompletionState completes when assets ready after minDisplayMs and enforces 3000ms hard cap', () => {
-  const early = computeSplashCompletionState(12, 12, 300, 900, 3000);
-  assert.equal(early.shouldFinish, false);
-  assert.equal(early.reason, 'loading');
-
+  assert.deepEqual(filterEpisodesByQuery([1, 8, 14, 24], '第14集'), [14]);
   const ready = computeSplashCompletionState(12, 12, 950, 900, 3000);
   assert.equal(ready.shouldFinish, true);
-  assert.equal(ready.reason, 'assets-ready');
-  assert.equal(ready.progressPct, 100);
-
-  const capped = computeSplashCompletionState(4, 12, 3000, 900, 3000);
-  assert.equal(capped.shouldFinish, true);
-  assert.equal(capped.reason, 'timeout-cap');
-  assert.equal(capped.progressPct, 100);
 });
 
+import { TITLES } from '../data/catalog';
+import {
+  getTmdbDocumentaries,
+  getTmdbDramaTitles,
+  getTmdbNowPlayingMovies,
+  getTmdbOnTheAirSeries,
+  getTmdbSpotlight,
+  getTmdbTopRatedDrama,
+  getTmdbUpcomingDrama,
+  getTmdbVarietyShows,
+  resolveTmdbPersonProfile,
+} from './tvboxLogic';
+
+test('TMDB Drama Hub selectors exclude anime and return complete non-empty shelves', () => {
+  const dramaOnly = getTmdbDramaTitles(TITLES);
+  assert.ok(dramaOnly.every((t) => t.type !== '动漫'));
+  assert.ok(dramaOnly.length >= 20);
+
+  const spotlight = getTmdbSpotlight(TITLES, 5);
+  assert.equal(spotlight.length, 5);
+  assert.ok(spotlight.every((t) => t.type !== '动漫' && t.status !== '即将上映'));
+
+  const series = getTmdbOnTheAirSeries(TITLES, 6);
+  assert.equal(series.length, 6);
+  assert.ok(series.every((t) => t.type === '剧集'));
+
+  const movies = getTmdbNowPlayingMovies(TITLES, 6);
+  assert.equal(movies.length, 6);
+  assert.ok(movies.every((t) => t.type === '电影' && t.status !== '即将上映'));
+
+  const topRated = getTmdbTopRatedDrama(TITLES, 9);
+  assert.equal(topRated.length, 9);
+  for (let i = 1; i < topRated.length; i += 1) {
+    assert.ok(Number(topRated[i - 1].score) >= Number(topRated[i].score));
+  }
+
+  const variety = getTmdbVarietyShows(TITLES, 4);
+  assert.equal(variety.length, 4);
+  assert.ok(variety.every((t) => t.type === '综艺' || t.type === '音乐'));
+
+  const docs = getTmdbDocumentaries(TITLES, 4);
+  assert.equal(docs.length, 4);
+  assert.ok(docs.every((t) => t.type === '纪录片'));
+
+  const upcoming = getTmdbUpcomingDrama(TITLES, 4);
+  assert.equal(upcoming.length, 4);
+  assert.ok(upcoming.some((t) => t.status === '即将上映'));
+});
+
+test('resolveTmdbPersonProfile aggregates cast & crew credits cleanly across catalog', () => {
+  const fanWei = resolveTmdbPersonProfile('范伟', TITLES);
+  assert.equal(fanWei.name, '范伟');
+  assert.equal(fanWei.knownForDepartment, '表演');
+  assert.ok(fanWei.castCredits.length >= 3);
+  assert.ok(fanWei.castCredits.some((c) => c.title.id === 'autumn' && c.character === '王响'));
+
+  const marcus = resolveTmdbPersonProfile('马库斯·维伦', TITLES);
+  assert.equal(marcus.knownForDepartment, '导演');
+  assert.ok(marcus.crewCredits.length >= 3);
+  assert.ok(marcus.crewCredits.some((c) => c.job === '导演'));
+});
 

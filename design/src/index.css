@@ -23,7 +23,7 @@
     --hairline-strong: rgba(17, 19, 26, 0.16);
     --soft-fill: rgba(17, 19, 26, 0.045);
     --soft-fill-hover: rgba(17, 19, 26, 0.08);
-    --active-fill: rgba(91, 108, 245, 0.11);
+    --active-fill: rgba(37, 99, 235, 0.10);
 
     /* Optical Frosted Glass Panels (Continue Watching, Popovers, Floating Bars) */
     --glass-bg: rgba(255, 255, 255, 0.76);
@@ -57,13 +57,13 @@
       linear-gradient(180deg, rgba(8, 9, 14, 0.64) 0%, rgba(8, 9, 14, 0.10) 24%, rgba(8, 9, 14, 0.20) 56%, rgba(8, 9, 14, 0.94) 90%, #08090c 100%),
       linear-gradient(90deg, rgba(8, 9, 14, 0.82) 0%, rgba(8, 9, 14, 0.36) 46%, rgba(8, 9, 14, 0.04) 100%);
 
-    /* Irisoptic Signature Optical Prism Spectrum & Accent */
-    --prism-gradient: linear-gradient(90deg, #9b7bff 0%, #f5b36d 50%, #5ee0ea 100%);
-    --prism-gradient-soft: linear-gradient(120deg, rgba(155, 123, 255, 0.28) 0%, rgba(245, 179, 109, 0.22) 50%, rgba(94, 224, 234, 0.32) 100%);
-    --accent: #4f5ef0;
-    --accent-hover: #3e4ce0;
-    --accent-soft: rgba(79, 94, 240, 0.11);
-    --cinema-accent: #7ae2ec;
+    /* Irisoptic Canonical Optical Prism Spectrum & Accent (synced with Theme.qml / tokens.json) */
+    --prism-gradient: linear-gradient(90deg, #64748b 0%, #3b82f6 50%, #0ea5e9 100%);
+    --prism-gradient-soft: linear-gradient(120deg, rgba(100, 116, 139, 0.18) 0%, rgba(59, 130, 246, 0.18) 50%, rgba(14, 165, 233, 0.22) 100%);
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.10);
+    --cinema-accent: #6ccff6;
     --progress-fill: var(--prism-gradient);
     --ok: #169c5d;
     --warn: #d4830a;
@@ -88,7 +88,7 @@
     --hairline-strong: rgba(245, 247, 252, 0.18);
     --soft-fill: rgba(245, 247, 252, 0.06);
     --soft-fill-hover: rgba(245, 247, 252, 0.11);
-    --active-fill: rgba(139, 124, 255, 0.18);
+    --active-fill: rgba(108, 207, 246, 0.16);
 
     /* Smoked Optical Glass Panels */
     --glass-bg: rgba(18, 20, 29, 0.68);
@@ -121,10 +121,12 @@
       linear-gradient(180deg, rgba(8, 9, 14, 0.64) 0%, rgba(8, 9, 14, 0.08) 24%, rgba(8, 9, 14, 0.22) 56%, rgba(8, 9, 14, 0.94) 88%, #090a0e 100%),
       linear-gradient(90deg, rgba(8, 9, 14, 0.82) 0%, rgba(8, 9, 14, 0.36) 46%, rgba(8, 9, 14, 0.04) 100%);
 
-    --accent: #8c82ff;
-    --accent-hover: #a299ff;
-    --accent-soft: rgba(140, 130, 255, 0.16);
-    --cinema-accent: #7ae2ec;
+    --prism-gradient: linear-gradient(90deg, #e2e8f0 0%, #9adbf6 50%, #6ccff6 100%);
+    --prism-gradient-soft: linear-gradient(120deg, rgba(226, 232, 240, 0.18) 0%, rgba(154, 219, 246, 0.20) 50%, rgba(108, 207, 246, 0.24) 100%);
+    --accent: #6ccff6;
+    --accent-hover: #8cddfb;
+    --accent-soft: rgba(108, 207, 246, 0.14);
+    --cinema-accent: #6ccff6;
     --progress-fill: var(--prism-gradient);
     --ok: #34d399;
     --warn: #fbbf24;
@@ -195,7 +197,10 @@
   .prism-underline {
     background: var(--prism-gradient);
     border-radius: 9999px;
-    box-shadow: 0 2px 10px rgba(155, 123, 255, 0.35);
+    box-shadow: 0 2px 10px rgba(37, 99, 235, 0.32);
+  }
+  .dark .prism-underline {
+    box-shadow: 0 2px 10px rgba(108, 207, 246, 0.36);
   }
 
   .prism-progress {
@@ -203,7 +208,7 @@
     border-radius: 9999px;
   }
 
-  /* Optical Frosted Glass Surface (Hero Continue-Watching Panel, Floating Nav) */
+  /* Optical Frosted Glass Surface (Continue Watching, Popovers, Floating Bars) */
   .surface-glass {
     background: var(--glass-bg);
     backdrop-filter: blur(22px) saturate(165%);
@@ -212,9 +217,17 @@
     box-shadow: var(--glass-shadow);
   }
 
+  .surface-glass-strong {
+    background: var(--glass-bg-strong);
+    backdrop-filter: blur(26px) saturate(175%);
+    -webkit-backdrop-filter: blur(26px) saturate(175%);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--sheet-shadow);
+  }
+
   /* Dark Smoked Glass Panel over Full-Bleed Cinema Art */
   .surface-cinema-glass {
-    background: rgba(16, 18, 28, 0.56);
+    background: rgba(16, 18, 28, 0.58);
     backdrop-filter: blur(24px) saturate(160%);
     -webkit-backdrop-filter: blur(24px) saturate(160%);
     border: 1px solid rgba(255, 255, 255, 0.16);
@@ -245,40 +258,32 @@
 
   /* Phone Signature Floating Liquid-Glass Bottom Dock */
   .phone-liquid-dock {
-    background: rgba(255, 255, 255, 0.62);
+    background: rgba(255, 255, 255, 0.72);
     backdrop-filter: blur(28px) saturate(195%);
     -webkit-backdrop-filter: blur(28px) saturate(195%);
-    border: 1px solid rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.88);
     box-shadow:
-      0 18px 42px -10px rgba(15, 23, 42, 0.22),
-      0 2px 10px -2px rgba(15, 23, 42, 0.08),
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
-      inset 0 -1px 0 rgba(155, 123, 255, 0.16);
+      0 18px 42px -10px rgba(15, 23, 42, 0.18),
+      0 2px 10px -2px rgba(15, 23, 42, 0.06),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
   }
 
   .dark .phone-liquid-dock {
-    background: rgba(20, 23, 34, 0.66);
+    background: rgba(20, 23, 34, 0.72);
     border: 1px solid rgba(255, 255, 255, 0.18);
     box-shadow:
       0 22px 48px -10px rgba(0, 0, 0, 0.82),
-      inset 0 1px 0 rgba(255, 255, 255, 0.22),
-      inset 0 -1px 0 rgba(94, 224, 234, 0.14);
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
   }
 
   .phone-dock-active-pill {
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(238, 244, 255, 0.86) 55%, rgba(232, 252, 255, 0.88) 100%);
-    box-shadow:
-      0 4px 14px -4px rgba(91, 108, 245, 0.28),
-      0 0 0 1px rgba(255, 255, 255, 0.95),
-      inset 0 1px 0 rgba(255, 255, 255, 1);
+    background: rgba(37, 99, 235, 0.10);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
   }
 
   .dark .phone-dock-active-pill {
-    background: linear-gradient(135deg, rgba(155, 123, 255, 0.28) 0%, rgba(255, 255, 255, 0.14) 55%, rgba(94, 224, 234, 0.26) 100%);
-    box-shadow:
-      0 6px 18px -4px rgba(0, 0, 0, 0.55),
-      0 0 0 1px rgba(255, 255, 255, 0.22),
-      inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    background: rgba(108, 207, 246, 0.16);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
   }
 
   /* Segmented Control Wells */
@@ -304,15 +309,14 @@
     color: #090a0e;
   }
 
-  /* Primary Hero Cinema Play Button (Pure Crisp White + Subtle Irisoptic Prism Rim Halo) */
+  /* Primary Hero Cinema Play Button (Pure Crisp White matching HomeHeroBanner.qml & TmdbDetailPage.qml) */
   .btn-primary-cinema {
     background: #ffffff;
     color: #0b0d14;
     border: 1px solid rgba(255, 255, 255, 0.92);
     box-shadow:
-      0 12px 30px -8px rgba(0, 0, 0, 0.55),
-      0 0 0 1.5px rgba(155, 123, 255, 0.36),
-      0 4px 18px -4px rgba(94, 224, 234, 0.34);
+      0 10px 26px -6px rgba(0, 0, 0, 0.48),
+      0 2px 8px -2px rgba(0, 0, 0, 0.24);
     transition:
       background-color 150ms var(--ease-precision),
       transform 150ms var(--ease-precision),
@@ -323,39 +327,38 @@
     background: #ffffff;
     transform: translateY(-1px);
     box-shadow:
-      0 16px 36px -8px rgba(0, 0, 0, 0.62),
-      0 0 0 2px rgba(155, 123, 255, 0.62),
-      0 6px 24px -4px rgba(94, 224, 234, 0.48);
+      0 14px 32px -6px rgba(0, 0, 0, 0.56),
+      0 0 0 1.5px rgba(108, 207, 246, 0.45);
   }
 
   .btn-primary-cinema:active {
     transform: translateY(0) scale(0.98);
   }
 
-  /* TV 10ft Iridescent Focus Ring (Buttons & Focused Cards) */
+  /* TV 10ft Iridescent Focus Ring (Buttons & Focused Cards — Cyan/Ice Blue) */
   .prism-focus-cta {
     background: #ffffff;
     color: #090a0e;
     box-shadow:
-      0 0 0 2.5px rgba(155, 123, 255, 0.85),
-      0 0 0 5px rgba(94, 224, 234, 0.25),
-      0 14px 36px -8px rgba(155, 123, 255, 0.48);
+      0 0 0 2px rgba(108, 207, 246, 0.85),
+      0 0 0 5px rgba(108, 207, 246, 0.22),
+      0 14px 34px -8px rgba(0, 0, 0, 0.58);
     transition: transform 160ms var(--ease-precision), box-shadow 180ms var(--ease-precision);
   }
 
   .prism-focus-cta:hover {
     transform: translateY(-1.5px) scale(1.015);
     box-shadow:
-      0 0 0 2.5px rgba(155, 123, 255, 0.95),
-      0 0 0 6px rgba(94, 224, 234, 0.36),
-      0 18px 42px -8px rgba(94, 224, 234, 0.48);
+      0 0 0 2.5px rgba(108, 207, 246, 0.95),
+      0 0 0 6px rgba(108, 207, 246, 0.30),
+      0 18px 40px -8px rgba(108, 207, 246, 0.40);
   }
 
   .prism-focus-card {
     box-shadow:
       0 22px 46px -12px rgba(0, 0, 0, 0.85),
-      0 0 0 2px rgba(155, 123, 255, 0.90),
-      0 0 22px -2px rgba(94, 224, 234, 0.46);
+      0 0 0 2px rgba(108, 207, 246, 0.90),
+      0 0 22px -2px rgba(108, 207, 246, 0.38);
   }
 
   /* Secondary Frosted Cinema Button */
@@ -386,7 +389,7 @@
     background: var(--thumb-bg);
     color: var(--thumb-ink);
     border: 1px solid transparent;
-    box-shadow: 0 6px 18px -6px rgba(17, 19, 26, 0.28);
+    box-shadow: 0 4px 14px -4px rgba(17, 19, 26, 0.24);
     transition:
       opacity 140ms var(--ease-precision),
       transform 140ms var(--ease-precision),
@@ -396,8 +399,8 @@
   .btn-primary-ui:hover {
     opacity: 0.92;
     box-shadow:
-      0 8px 22px -6px rgba(79, 94, 240, 0.34),
-      0 0 0 1.5px rgba(155, 123, 255, 0.45);
+      0 6px 18px -4px rgba(37, 99, 235, 0.28),
+      0 0 0 1.5px rgba(37, 99, 235, 0.32);
   }
 
   .btn-primary-ui:active {
@@ -632,6 +635,71 @@
 
 .animate-buffer-shimmer {
   animation: bufferShimmer 1.3s ease-in-out infinite;
+}
+
+/* =========================================================================
+   IRISOPTIC ACG POP-PRISM SYSTEM (追番频道专属年轻二次元活力光谱)
+   ========================================================================= */
+:root {
+  --acg-pink: #f43f7d;
+  --acg-pink-hover: #e11d64;
+  --acg-pink-soft: rgba(244, 63, 125, 0.10);
+  --acg-sky: #0284c7;
+  --acg-sky-soft: rgba(2, 132, 199, 0.10);
+  --acg-gold: #d97706;
+  --acg-gold-soft: rgba(217, 119, 6, 0.12);
+  --acg-gradient: linear-gradient(125deg, #f43f7d 0%, #fb7185 45%, #38bdf8 100%);
+  --acg-gradient-subtle: linear-gradient(135deg, rgba(244, 63, 125, 0.08) 0%, rgba(56, 189, 248, 0.09) 100%);
+  --acg-surface: #ffffff;
+  --acg-surface-tint: #fcfaff;
+  --acg-border: rgba(17, 19, 26, 0.08);
+  --acg-border-strong: rgba(244, 63, 125, 0.28);
+}
+
+.dark {
+  --acg-pink: #ff6b9e;
+  --acg-pink-hover: #ff4d8d;
+  --acg-pink-soft: rgba(255, 107, 158, 0.16);
+  --acg-sky: #38bdf8;
+  --acg-sky-soft: rgba(56, 189, 248, 0.16);
+  --acg-gold: #fbbf24;
+  --acg-gold-soft: rgba(251, 191, 36, 0.16);
+  --acg-gradient: linear-gradient(125deg, #ff4d8d 0%, #ff7aa8 46%, #38bdf8 100%);
+  --acg-gradient-subtle: linear-gradient(135deg, rgba(255, 77, 141, 0.14) 0%, rgba(56, 189, 248, 0.12) 100%);
+  --acg-surface: #151822;
+  --acg-surface-tint: #191d2b;
+  --acg-border: rgba(245, 247, 252, 0.10);
+  --acg-border-strong: rgba(255, 107, 158, 0.36);
+}
+
+.acg-halftone {
+  background-image: radial-gradient(currentColor 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.acg-btn-primary {
+  background: linear-gradient(120deg, #f43f7d 0%, #ff5c8a 58%, #fb7185 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 22px -6px rgba(244, 63, 125, 0.45);
+  transition: transform 0.18s var(--ease-precision), box-shadow 0.18s var(--ease-precision), filter 0.18s ease;
+}
+
+.acg-btn-primary:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.05);
+  box-shadow: 0 12px 26px -6px rgba(244, 63, 125, 0.56);
+}
+
+.acg-btn-primary:active {
+  transform: translateY(0) scale(0.98);
+}
+
+.acg-poster-lift {
+  transition: transform 0.24s var(--ease-precision), box-shadow 0.24s var(--ease-precision);
+}
+
+.acg-poster-lift:hover {
+  transform: translateY(-4px);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -12,6 +12,7 @@ import {
 import { ART_URL } from '../../data/catalog';
 import {
   buildConcurrentSitePlans,
+  sortSearchQueueGroups,
   type SiteItem,
   type SubSiteFetchPlan,
   type SubSiteResultItem,
@@ -30,6 +31,10 @@ interface MultiSiteSearchPageProps {
   platform: PlatformId;
   titles: TitleItem[];
   sites: SiteItem[];
+  searchHistory?: string[];
+  onAddHistory?: (q: string) => void;
+  onRemoveHistory?: (q: string) => void;
+  onClearHistory?: () => void;
   onSelectResult: (result: SubSiteResultItem) => void;
   onClose: () => void;
 }
@@ -39,6 +44,10 @@ export function MultiSiteSearchPage({
   platform,
   titles,
   sites,
+  searchHistory = [],
+  onAddHistory,
+  onRemoveHistory,
+  onClearHistory,
   onSelectResult,
   onClose,
 }: MultiSiteSearchPageProps) {
@@ -114,15 +123,27 @@ export function MultiSiteSearchPage({
     return count;
   }, [plans, resolvedIds]);
 
-  const handleSubmitSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = inputQuery.trim();
+  const sortedPlans = useMemo(
+    () => sortSearchQueueGroups(plans, resolvedIds),
+    [plans, resolvedIds]
+  );
+
+  const runNewQuery = (raw: string) => {
+    const cleaned = raw.trim();
+    if (!cleaned) return;
     const exactMatch =
       titles.find((t) => t.t === cleaned || t.py.toLowerCase() === cleaned.toLowerCase()) ?? null;
+    setInputQuery(cleaned);
     setActiveQuery(cleaned);
     setActiveAnchor(exactMatch);
     setSelectedSiteId('all');
+    onAddHistory?.(cleaned);
     setRunSeed((n) => n + 1);
+  };
+
+  const handleSubmitSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    runNewQuery(inputQuery);
   };
 
   if (!target) return null;
@@ -221,12 +242,52 @@ export function MultiSiteSearchPage({
             style={{ width: `${progressPct}%` }}
           />
         </div>
+
+        {/* Search History Chips */}
+        {searchHistory.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11.5px] font-medium text-[var(--ink-3)]">搜索历史:</span>
+            {searchHistory.slice(0, 8).map((term) => (
+              <span
+                key={term}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface-elevated)] px-2.5 py-0.5 text-[11.5px] text-[var(--ink-2)]"
+              >
+                <button
+                  type="button"
+                  onClick={() => runNewQuery(term)}
+                  className="hover:text-[var(--accent)]"
+                >
+                  {term}
+                </button>
+                {onRemoveHistory && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveHistory(term)}
+                    aria-label={`删除历史 ${term}`}
+                    className="text-[var(--ink-3)] hover:text-[var(--ink-1)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </span>
+            ))}
+            {onClearHistory && (
+              <button
+                type="button"
+                onClick={onClearHistory}
+                className="ml-1 text-[11.5px] font-medium text-[var(--ink-3)] hover:text-[var(--danger)]"
+              >
+                清空
+              </button>
+            )}
+          </div>
+        )}
       </header>
 
-      {/* Main Split Workspace: Left Sub-Site Index + Right Contact-Sheet Poster Grid */}
+      {/* Main Split Workspace: Left Sub-Site Index + Right Compact Contact-Sheet Poster Grid */}
       <div
         className={`relative z-20 flex min-h-0 flex-1 ${
-          isPhone ? 'flex-col' : isTV ? 'flex-row gap-10 px-14 py-6' : 'flex-row gap-8 px-8 py-5'
+          isPhone ? 'flex-col' : isTV ? 'flex-row gap-8 px-14 py-6' : 'flex-row gap-6 px-8 py-5'
         }`}
       >
         {isPhone ? (
@@ -242,7 +303,7 @@ export function MultiSiteSearchPage({
             >
               全部 ({totalArrivedCount})
             </button>
-            {plans.map((plan) => {
+            {sortedPlans.map((plan) => {
               const done = resolvedIds.has(plan.siteId);
               const active = selectedSiteId === plan.siteId;
               return (
@@ -278,8 +339,8 @@ export function MultiSiteSearchPage({
         ) : (
           <aside
             aria-label="子站响应列表"
-            className={`thin-scrollbar shrink-0 overflow-y-auto border-r border-[var(--hairline)] pr-5 ${
-              isTV ? 'w-[280px]' : 'w-[244px]'
+            className={`thin-scrollbar shrink-0 overflow-y-auto border-r border-[var(--hairline)] pr-4 ${
+              isTV ? 'w-[264px]' : 'w-[224px]'
             }`}
           >
             <div className="mb-3 flex items-center gap-2 text-[12px] font-semibold tracking-[0.02em] text-[var(--ink-3)]">
@@ -303,7 +364,7 @@ export function MultiSiteSearchPage({
                 </span>
               </button>
 
-              {plans.map((plan) => {
+              {sortedPlans.map((plan) => {
                 const done = resolvedIds.has(plan.siteId);
                 const active = selectedSiteId === plan.siteId;
                 return (
@@ -399,10 +460,10 @@ export function MultiSiteSearchPage({
             <div
               className={`grid ${
                 isPhone
-                  ? 'grid-cols-2 gap-4'
+                  ? 'grid-cols-3 gap-2.5'
                   : isTV
-                    ? 'grid-cols-5 gap-6'
-                    : 'grid-cols-4 gap-5'
+                    ? 'grid-cols-7 gap-4'
+                    : 'grid-cols-7 gap-3.5'
               }`}
             >
               {arrivedResults.map((item) => (
@@ -412,39 +473,47 @@ export function MultiSiteSearchPage({
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.18 }}
-                  whileHover={isPhone ? undefined : { y: -3 }}
+                  whileHover={isPhone ? undefined : { y: -2 }}
                   whileTap={{ scale: 0.98 }}
                   onClick={() => onSelectResult(item)}
                   className="group text-left"
                 >
-                  {/* Crisp Optical 2:3 Poster Frame */}
-                  <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-[0_8px_22px_-12px_rgba(15,23,42,0.28)] transition-all duration-200 group-hover:border-[var(--accent)]">
+                  {/* Compact Crisp Optical 2:3 Poster Frame */}
+                  <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] border border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-[0_6px_16px_-10px_rgba(15,23,42,0.26)] transition-all duration-200 group-hover:border-[var(--accent)]">
                     <img
                       src={ART_URL[item.title.po]}
                       alt={item.displayTitle}
                       referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-104"
+                      className="h-full w-full object-cover transition-transform duration-400 group-hover:scale-104"
                     />
                     <div
-                      className="pointer-events-none absolute inset-x-0 bottom-0 h-16"
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-12"
                       style={{
                         background:
-                          'linear-gradient(180deg, transparent 0%, rgba(10,10,9,0.88) 100%)',
+                          'linear-gradient(180deg, transparent 0%, rgba(10,10,9,0.86) 100%)',
                       }}
                     />
-                    <div className="font-tech absolute right-2.5 bottom-2 left-2.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[#f4f3ee]">
+                    <div className="font-tech absolute right-2 bottom-1.5 left-2 flex items-center justify-between gap-1.5 text-[10px] font-medium text-[#f4f3ee]">
                       <span className="truncate">{item.quality}</span>
                       {item.episodes > 1 && (
-                        <span className="shrink-0 opacity-75">{item.episodes} 集</span>
+                        <span className="shrink-0 opacity-80">{item.episodes}集</span>
                       )}
                     </div>
                   </div>
 
-                  {/* Clean Unboxed Typographic Metadata Below Poster (Zero Pill Badges) */}
-                  <div className="mt-2.5 truncate text-[14.5px] font-bold text-[var(--ink-1)] group-hover:text-[var(--accent)]">
+                  {/* Compact Unboxed Typographic Metadata Below Poster */}
+                  <div
+                    className={`mt-1.5 truncate font-bold text-[var(--ink-1)] group-hover:text-[var(--accent)] ${
+                      isTV ? 'text-[13.5px]' : isPhone ? 'text-[12px]' : 'text-[13px]'
+                    }`}
+                  >
                     {item.displayTitle}
                   </div>
-                  <div className="font-tech mt-0.5 flex items-center justify-between gap-2 text-[11.5px] text-[var(--ink-3)]">
+                  <div
+                    className={`font-tech mt-0.5 flex items-center justify-between gap-1.5 text-[var(--ink-3)] tabular-nums ${
+                      isTV ? 'text-[11px]' : isPhone ? 'text-[10px]' : 'text-[10.5px]'
+                    }`}
+                  >
                     <span className="truncate">
                       {item.siteName} · {item.title.year}
                     </span>

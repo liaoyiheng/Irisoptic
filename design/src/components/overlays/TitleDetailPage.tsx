@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Airplay,
+  AlertTriangle,
   ArrowLeft,
   ArrowUpDown,
   Bookmark,
@@ -16,6 +17,7 @@ import {
   Layers,
   List,
   Play,
+  RefreshCw,
   Search,
   Server,
   Wifi,
@@ -28,6 +30,9 @@ import {
   buildSiteRoutesForTitle,
   filterEpisodesByQuery,
   formatTimecode,
+  probeRoutesWithAutoSelect,
+  resolvePanNoticeForSite,
+  type PanAccountState,
   type SiteItem,
   type TitleItem,
   type TitleRouteItem,
@@ -47,11 +52,14 @@ interface TitleDetailPageProps {
   target: DossierTarget | null;
   platform: PlatformId;
   sites: SiteItem[];
+  panAccounts?: PanAccountState[];
   favorite: boolean;
   onToggleFavorite: (id: string) => void;
   onPlay: (title: TitleItem, episode?: number, routeLabel?: string) => void;
   onCast: (title: TitleItem, deviceName: string) => void;
   onOpenMultiSite?: (title: TitleItem) => void;
+  onOpenPanSettings?: () => void;
+  onNotify?: (msg: string) => void;
   onClose: () => void;
 }
 
@@ -61,11 +69,14 @@ export function TitleDetailPage({
   target,
   platform,
   sites,
+  panAccounts = [],
   favorite,
   onToggleFavorite,
   onPlay,
   onCast,
   onOpenMultiSite,
+  onOpenPanSettings,
+  onNotify,
   onClose,
 }: TitleDetailPageProps) {
   const isPhone = platform === 'phone';
@@ -92,6 +103,8 @@ export function TitleDetailPage({
   const [epViewMode, setEpViewMode] = useState<'grid' | 'list'>('grid');
   const [phoneRoutesExpanded, setPhoneRoutesExpanded] = useState(false);
   const [castOpen, setCastOpen] = useState(false);
+  const [probingRoutes, setProbingRoutes] = useState(false);
+  const [probeSeed, setProbeSeed] = useState(0);
 
   const tvRouteRailRef = useRef<HTMLDivElement | null>(null);
 
@@ -107,6 +120,7 @@ export function TitleDetailPage({
     setEpViewMode('grid');
     setPhoneRoutesExpanded(false);
     setCastOpen(false);
+    setProbeSeed(0);
   }, [target, defaultSiteId]);
 
   const activeSite = useMemo(
@@ -114,10 +128,104 @@ export function TitleDetailPage({
     [sites, selectedSiteId]
   );
 
-  const allRoutes: TitleRouteItem[] = useMemo(() => {
+  const panNotice = useMemo(
+    () => resolvePanNoticeForSite(activeSite, panAccounts),
+    [activeSite, panAccounts]
+  );
+
+  const baseRoutes: TitleRouteItem[] = useMemo(() => {
     if (!title || !activeSite) return [];
     return buildSiteRoutesForTitle(title, activeSite);
   }, [title, activeSite]);
+
+  const allRoutes: TitleRouteItem[] = useMemo(() => {
+    if (probeSeed === 0) return baseRoutes;
+    return probeRoutesWithAutoSelect(baseRoutes, probeSeed).routes;
+  }, [baseRoutes, probeSeed]);
+
+  const handleProbeRoutes = () => {
+    setProbingRoutes(true);
+    window.setTimeout(() => {
+      const nextSeed = probeSeed + 1;
+      const result = probeRoutesWithAutoSelect(baseRoutes, nextSeed);
+      setProbeSeed(nextSeed);
+      if (result.fastestRouteId) {
+        setSelectedRouteId(result.fastestRouteId);
+      }
+      setProbingRoutes(false);
+      onNotify?.('线路测速完成，已自动切换至最快可用线路');
+    }, 360);
+  };
+
+  const renderPanNoticeBanner = (darkSurface: boolean) => {
+    if (!panNotice) return null;
+    const copy =
+      panNotice === 'PAN_AUTH_EXPIRED'
+        ? { title: '网盘登录令牌已过期', desc: '当前站源依赖阿里云盘等凭证，请重新扫码续签后播放原画流。' }
+        : panNotice === 'PAN_QUOTA_FULL'
+          ? { title: '网盘转存临时空间不足', desc: '请清理网盘临时目录或切换免登录线路。' }
+          : { title: '需要配置网盘账号凭证', desc: '该站源为网盘直连源，请先在设置中扫码登录对应网盘。' };
+    return (
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-[14px] border px-4 py-3 ${
+          darkSurface
+            ? 'border-[#fbbf24]/45 bg-[#fbbf24]/14 text-white'
+            : 'border-[var(--warn)]/40 bg-[var(--warn)]/10 text-[var(--ink-1)]'
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warn)]" />
+          <div className="min-w-0">
+            <div className="text-[13px] font-bold">{copy.title}</div>
+            <div className={`mt-0.5 text-[11.5px] ${darkSurface ? 'text-white/75' : 'text-[var(--ink-2)]'}`}>
+              {copy.desc}
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {onOpenPanSettings && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenPanSettings();
+              }}
+              className={
+                darkSurface
+                  ? 'btn-primary-cinema h-8 rounded-full px-3.5 text-[12px] font-semibold'
+                  : 'btn-primary-ui h-8 rounded-full px-3.5 text-[12px] font-semibold'
+              }
+            >
+              前往网盘设置
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleProbeRoutes}
+            className={`h-8 rounded-full px-3 text-[12px] font-semibold ${
+              darkSurface ? 'btn-cinema-frosted' : 'btn-ui-subtle'
+            }`}
+          >
+            重试
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderProbeTag = (route: TitleRouteItem) => {
+    if (!route.probeStatus || route.probeStatus === 'idle') return null;
+    if (route.probeStatus === 'fast') {
+      return <span className="font-tech rounded bg-[var(--ok)]/16 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ok)]">极速</span>;
+    }
+    if (route.probeStatus === 'slow') {
+      return <span className="font-tech rounded bg-[var(--warn)]/16 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--warn)]">较慢</span>;
+    }
+    if (route.probeStatus === 'unavailable') {
+      return <span className="font-tech rounded bg-[var(--danger)]/16 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--danger)]">不可用</span>;
+    }
+    return null;
+  };
 
   const filteredRoutes = useMemo(() => {
     if (routeFilter === '4k') {
@@ -141,10 +249,11 @@ export function TitleDetailPage({
 
   // Reset selectedRouteId when site changes
   useEffect(() => {
-    if (allRoutes.length > 0) {
-      setSelectedRouteId(allRoutes[0].id);
+    if (baseRoutes.length > 0) {
+      setSelectedRouteId(baseRoutes[0].id);
+      setProbeSeed(0);
     }
-  }, [selectedSiteId, allRoutes]);
+  }, [selectedSiteId, baseRoutes]);
 
   const totalEps = activeRoute?.episodeCount ?? title?.eps ?? 1;
   const clampedActiveEp = Math.min(Math.max(1, activeEp), totalEps);
@@ -319,12 +428,15 @@ export function TitleDetailPage({
             </div>
           </section>
 
-          {/* Synopsis */}
-          <div className="px-4 pt-3.5">
+          {/* Synopsis & Pan Notice */}
+          <div className="space-y-3 px-4 pt-3.5">
             <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">{title.desc}</p>
-            {title.skip && (
-              <div className="font-tech mt-1.5 text-[11px] text-[var(--ink-3)]">{title.skip}</div>
+            {title.left && (
+              <div className="font-tech inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-3 py-1 text-[11px] font-semibold text-[var(--accent)]">
+                上次看到 第 {String(title.ep ?? 1).padStart(2, '0')} 集 · {title.left}
+              </div>
             )}
+            {renderPanNoticeBanner(false)}
           </div>
 
           {/* Site Switcher Strip */}
@@ -373,18 +485,29 @@ export function TitleDetailPage({
                   · {filteredRoutes.length} 条
                 </span>
               </h2>
-              <button
-                type="button"
-                onClick={() => setPhoneRoutesExpanded((v) => !v)}
-                className="flex h-8 items-center gap-1 text-[12px] font-semibold text-[var(--accent)]"
-              >
-                <span>{phoneRoutesExpanded ? '收起列表' : `展开全部 (${filteredRoutes.length})`}</span>
-                {phoneRoutesExpanded ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleProbeRoutes}
+                  disabled={probingRoutes}
+                  className="btn-ui-subtle flex h-7.5 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold"
+                >
+                  <RefreshCw className={`h-3 w-3 ${probingRoutes ? 'animate-spin' : ''}`} />
+                  <span>{probingRoutes ? '测速中' : '测速'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPhoneRoutesExpanded((v) => !v)}
+                  className="flex h-8 items-center gap-1 text-[12px] font-semibold text-[var(--accent)]"
+                >
+                  <span>{phoneRoutesExpanded ? '收起' : `全部 (${filteredRoutes.length})`}</span>
+                  {phoneRoutesExpanded ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
 
             {phoneRoutesExpanded ? (
@@ -416,6 +539,7 @@ export function TitleDetailPage({
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
+                        {renderProbeTag(route)}
                         <span
                           className={`font-tech text-[11.5px] font-semibold ${
                             route.status === 'ok' ? 'text-[var(--ok)]' : 'text-[var(--warn)]'
@@ -446,6 +570,7 @@ export function TitleDetailPage({
                     >
                       <div className="flex items-center justify-between gap-1.5">
                         <span className="truncate text-[12.5px] font-semibold">{route.name}</span>
+                        {renderProbeTag(route)}
                       </div>
                       <div className="font-tech mt-1.5 truncate text-[11px] text-[var(--ink-3)]">
                         {route.quality} · {route.bitrate}
@@ -814,6 +939,8 @@ export function TitleDetailPage({
             </div>
           </section>
 
+          {panNotice && <div className="mt-6">{renderPanNoticeBanner(true)}</div>}
+
           {/* Band 1: Site Tabs + Spacious Horizontal Route Rail */}
           <section className="mt-8">
             <div className="mb-3.5 flex items-center justify-between gap-4">
@@ -847,8 +974,17 @@ export function TitleDetailPage({
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                <span className="font-tech mr-2 text-[14px] text-white/55">
-                  共 {filteredRoutes.length} 条线路
+                <button
+                  type="button"
+                  onClick={handleProbeRoutes}
+                  disabled={probingRoutes}
+                  className="btn-cinema-frosted flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold text-white"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${probingRoutes ? 'animate-spin' : ''}`} />
+                  <span>{probingRoutes ? '线路测速中…' : '全线路测速'}</span>
+                </button>
+                <span className="font-tech mr-1 text-[14px] text-white/55">
+                  共 {filteredRoutes.length} 条
                 </span>
                 <button
                   type="button"
@@ -891,11 +1027,14 @@ export function TitleDetailPage({
                       <span className="truncate text-[16px] font-bold text-white">
                         {route.name}
                       </span>
-                      {route.recommended && (
-                        <span className="shrink-0 text-[12px] font-semibold text-[#7ae2ec]">
-                          推荐
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {renderProbeTag(route)}
+                        {route.recommended && (
+                          <span className="shrink-0 text-[12px] font-semibold text-[#7ae2ec]">
+                            推荐
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div className="font-tech mt-2 truncate text-[13px] text-white/70">
                       {route.quality} · {route.codec} · {route.bitrate}
@@ -1249,40 +1388,53 @@ export function TitleDetailPage({
             )}
           </div>
 
+          {panNotice && <div className="mt-4">{renderPanNoticeBanner(false)}</div>}
+
           {/* Spacious 12-Col Two-Column Workspace */}
           <div className="mt-6 grid grid-cols-12 items-start gap-8">
             {/* LEFT 4 COLS: Dedicated Multi-Route Selector (Scales cleanly to 10-20+ routes) */}
             <section className="col-span-4 flex flex-col">
-              <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="flex items-center gap-2 text-[15px] font-bold">
                   <Gauge className="h-4 w-4 text-[var(--accent)]" />
                   <span>播放线路</span>
                   <span className="font-tech text-[12px] font-normal text-[var(--ink-3)]">
-                    · 共 {filteredRoutes.length} 条
+                    · {filteredRoutes.length} 条
                   </span>
                 </h2>
 
-                <div className="flex items-center gap-1 rounded-full bg-[var(--surface-well)] p-0.5 ring-1 ring-[var(--hairline)]">
-                  {(
-                    [
-                      { id: 'all', label: '全部' },
-                      { id: '4k', label: '4K' },
-                      { id: 'fast', label: '低延迟' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setRouteFilter(opt.id)}
-                      className={`rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition-colors ${
-                        routeFilter === opt.id
-                          ? 'metal-thumb'
-                          : 'text-[var(--ink-3)] hover:text-[var(--ink-1)]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleProbeRoutes}
+                    disabled={probingRoutes}
+                    className="btn-ui-subtle flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${probingRoutes ? 'animate-spin' : ''}`} />
+                    <span>{probingRoutes ? '测速中' : '测速'}</span>
+                  </button>
+                  <div className="flex items-center gap-0.5 rounded-full bg-[var(--surface-well)] p-0.5 ring-1 ring-[var(--hairline)]">
+                    {(
+                      [
+                        { id: 'all', label: '全部' },
+                        { id: '4k', label: '4K' },
+                        { id: 'fast', label: '低延迟' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setRouteFilter(opt.id)}
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                          routeFilter === opt.id
+                            ? 'metal-thumb'
+                            : 'text-[var(--ink-3)] hover:text-[var(--ink-1)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -1317,6 +1469,7 @@ export function TitleDetailPage({
                               推荐
                             </span>
                           )}
+                          {renderProbeTag(route)}
                         </div>
                         <div className="font-tech mt-1 truncate pl-4 text-[11.5px] text-[var(--ink-3)]">
                           {route.quality} · {route.bitrate} ·{' '}

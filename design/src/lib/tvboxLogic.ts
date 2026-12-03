@@ -1,8 +1,50 @@
+export type PanProviderId =
+  | 'quark'
+  | 'uc'
+  | 'aliyun'
+  | 'baidu'
+  | 'pan115'
+  | 'pan189'
+  | 'pan123'
+  | 'pan139'
+  | 'xunlei';
+
+export type TmdbShelfKey =
+  | 'trending'
+  | 'now_playing'
+  | 'on_the_air'
+  | 'top_rated'
+  | 'upcoming';
+
+export interface TmdbCastMember {
+  name: string;
+  character: string;
+  role?: string;
+  artKey?: string;
+  tone?: string;
+}
+
+export interface TmdbCrewMember {
+  name: string;
+  job: string;
+  department?: string;
+  artKey?: string;
+  tone?: string;
+}
+
+export interface TmdbSeasonInfo {
+  seasonNumber: number;
+  name: string;
+  episodeCount: number;
+  airYear: string;
+  overview: string;
+}
+
 export interface TitleItem {
   id: string;
   t: string;
   py: string;
-  type: '剧集' | '电影' | '纪录片' | '动漫' | '音乐';
+  type: '剧集' | '电影' | '纪录片' | '动漫' | '音乐' | '综艺';
   region: string;
   year: string;
   genre: string;
@@ -23,6 +65,35 @@ export interface TitleItem {
   introEndSec: number;
   outroStartSec: number;
   ambientHue: string;
+  // 1:1 TMDB dossier metadata
+  tmdbId?: number;
+  mediaType?: 'movie' | 'tv';
+  originalTitle?: string;
+  tagline?: string;
+  voteCount?: number;
+  certification?: string;
+  runtimeMinutes?: number;
+  status?: string;
+  releaseDate?: string;
+  language?: string;
+  country?: string;
+  studios?: string[];
+  networks?: string[];
+  watchProviders?: { flatrate?: string[]; free?: string[] };
+  directors?: string[];
+  writers?: string[];
+  cast?: TmdbCastMember[];
+  crew?: TmdbCrewMember[];
+  seasons?: TmdbSeasonInfo[];
+  collectionName?: string;
+  collectionOverview?: string;
+  collectionIds?: string[];
+  budget?: string;
+  revenue?: string;
+  imdbId?: string;
+  shelves?: TmdbShelfKey[];
+  stills?: string[];
+  trailerTitle?: string;
 }
 
 export interface SiteItem {
@@ -32,6 +103,13 @@ export interface SiteItem {
   sig: number;
   st: 'ok' | 'warn';
   on: boolean;
+  enabled?: boolean;
+  protocol?: 'JS' | 'CSP' | 'JSON' | 'Emby';
+  searchable?: boolean;
+  filterable?: boolean;
+  changeable?: boolean;
+  panRequired?: PanProviderId;
+  supportReason?: string;
 }
 
 export interface PlayerLine {
@@ -64,6 +142,14 @@ export interface CatalogFilterOptions {
   hdrs: string[];
 }
 
+export interface TmdbDiscoverFilter {
+  category: '全部' | '电影' | '剧集' | '动漫' | '纪录片' | '综艺';
+  genre: string;
+  region: string;
+  year: string;
+  sortBy: 'popular' | 'rating' | 'newest';
+}
+
 export interface SubSiteResultItem {
   id: string;
   siteId: string;
@@ -90,8 +176,94 @@ export interface SubSiteFetchPlan {
   results: SubSiteResultItem[];
 }
 
+export interface WatchRecordItem {
+  id: string;
+  titleId: string;
+  title: string;
+  po: string;
+  bd: string;
+  episode: number;
+  totalEpisodes: number;
+  progressPct: number;
+  remainingText: string;
+  siteName: string;
+  watchedAtIso: string;
+  dayBucket: string;
+}
+
+export interface WatchRecordDateGroup {
+  label: string;
+  items: WatchRecordItem[];
+}
+
+export interface PanAccountField {
+  key: string;
+  label: string;
+  placeholder: string;
+  secret?: boolean;
+}
+
+export interface PanAccountState {
+  id: PanProviderId;
+  name: string;
+  subtitle: string;
+  supportsQr: boolean;
+  fields: PanAccountField[];
+  values: Record<string, string>;
+  configured: boolean;
+  status: 'unconfigured' | 'ok' | 'expired' | 'quota_full' | 'verifying';
+  accountLabel?: string;
+  quotaText?: string;
+  lastVerified?: string;
+}
+
+export type PanNoticeCode =
+  | null
+  | 'PAN_AUTH_REQUIRED'
+  | 'PAN_AUTH_EXPIRED'
+  | 'PAN_QUOTA_FULL';
+
+export type RouteProbeStatus = 'idle' | 'probing' | 'fast' | 'slow' | 'unavailable';
+
+export interface TitleRouteItem {
+  id: string;
+  siteId: string;
+  siteName: string;
+  name: string;
+  provider: string;
+  quality: string;
+  codec: string;
+  bitrate: string;
+  latencyMs: number;
+  episodeCount: number;
+  status: 'ok' | 'warn';
+  probeStatus?: RouteProbeStatus;
+  recommended?: boolean;
+  note: string;
+}
+
+export interface EpisodeRangeChunk {
+  id: string;
+  label: string;
+  start: number;
+  end: number;
+  episodes: number[];
+}
+
+export interface BackupPayload {
+  schemaVersion: number;
+  exportedAt: string;
+  appVersion: string;
+  favorites: string[];
+  activeRepoId: string;
+  homeRecommendMode: 'tmdb' | 'off';
+  tmdbRegion: string;
+  watchRecordCount: number;
+  incognitoMode: boolean;
+}
+
 /**
- * Filter titles by search query (supports Chinese title, pinyin initials, genre, region, type, or site)
+ * Filter titles by search query (supports Chinese title, pinyin initials, original title, genre, region, type, or site)
  * and optional category filter ('全部' returns all categories).
  */
 export function filterTitles(
@@ -106,6 +278,7 @@ export function filterTitles(
     if (!q) return true;
     return (
       item.t.toLowerCase().includes(q) ||
+      (item.originalTitle ?? '').toLowerCase().includes(q) ||
       item.py.toLowerCase().includes(q) ||
       item.genre.toLowerCase().includes(q) ||
       item.region.toLowerCase().includes(q) ||
@@ -127,7 +300,7 @@ export function extractCatalogFilterOptions(
     activeCategory === '全部' ? titles : titles.filter((item) => item.type === activeCategory);
   const source = scoped.length > 0 ? scoped : titles;
 
-  const regionOrder = ['中国大陆', '欧美', '日本', '欧洲', '全球'];
+  const regionOrder = ['中国大陆', '中国香港', '中国台湾', '欧美', '日本', '韩国', '欧洲', '全球'];
   const regionSet = new Set(source.map((t) => t.region));
   const regions = ['全部', ...regionOrder.filter((r) => regionSet.has(r))];
 
@@ -170,6 +343,50 @@ export function filterCatalogTitles(
 }
 
 /**
+ * TMDB Discover filtering & sorting matching Desktop/TV/Mobile CatalogPage.
+ */
+export function filterTmdbDiscover(
+  titles: TitleItem[],
+  filter: TmdbDiscoverFilter
+): TitleItem[] {
+  const matched = titles.filter((item) => {
+    if (filter.category !== '全部') {
+      if (filter.category === '综艺') {
+        if (item.type !== '综艺' && item.type !== '音乐') return false;
+      } else if (item.type !== filter.category) {
+        return false;
+      }
+    }
+    if (filter.genre !== '全部' && !item.genre.includes(filter.genre)) return false;
+    if (filter.region !== '全部' && item.region !== filter.region) return false;
+    if (filter.year !== '全部') {
+      if (filter.year === '2022及更早') {
+        if (Number(item.year) > 2022) return false;
+      } else if (item.year !== filter.year) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (filter.sortBy === 'rating') {
+    return [...matched].sort(
+      (a, b) => Number(b.score) - Number(a.score) || (b.voteCount ?? 0) - (a.voteCount ?? 0)
+    );
+  }
+  if (filter.sortBy === 'newest') {
+    return [...matched].sort(
+      (a, b) =>
+        (b.releaseDate ?? b.year).localeCompare(a.releaseDate ?? a.year) ||
+        Number(b.score) - Number(a.score)
+    );
+  }
+  return [...matched].sort(
+    (a, b) => (b.voteCount ?? 0) - (a.voteCount ?? 0) || Number(b.score) - Number(a.score)
+  );
+}
+
+/**
  * Find fuzzy/related titles for TVBox concurrent multi-site search so sub-sites return
  * both exact matches and realistic fuzzy/related results (same genre, type, or partial character overlap).
  */
@@ -186,7 +403,7 @@ function findFuzzyRelatedTitles(
     .filter((t) => !primaryIds.has(t.id))
     .map((t) => {
       let score = 0;
-      const hay = `${t.t} ${t.genre} ${t.type} ${t.region} ${t.desc}`.toLowerCase();
+      const hay = `${t.t} ${t.originalTitle ?? ''} ${t.genre} ${t.type} ${t.region} ${t.desc}`.toLowerCase();
       qChars.forEach((ch) => {
         if (hay.includes(ch)) score += 2;
       });
@@ -206,8 +423,6 @@ function findFuzzyRelatedTitles(
 
 /**
  * Build realistic concurrent multi-site aggregation plans for TVBox sub-site queries.
- * Each sub-site responds asynchronously with staggered network latency and returns
- * a realistic mix of exact and fuzzy/related works (mirroring real TVBox multi-site search).
  */
 export function buildConcurrentSitePlans(
   query: string,
@@ -216,15 +431,16 @@ export function buildConcurrentSitePlans(
   sites: SiteItem[]
 ): SubSiteFetchPlan[] {
   const trimmed = query.trim();
+  const enabledSites = sites.filter((s) => s.enabled !== false);
+  const activeSites = enabledSites.length > 0 ? enabledSites : sites;
+
   const exactTitles = anchorTitle
     ? [anchorTitle]
     : trimmed
       ? filterTitles(titles, trimmed, '全部')
       : titles.slice(0, 4);
 
-  const fuzzyTitles = trimmed
-    ? findFuzzyRelatedTitles(trimmed, exactTitles, titles)
-    : [];
+  const fuzzyTitles = trimmed ? findFuzzyRelatedTitles(trimmed, exactTitles, titles) : [];
 
   const SITE_SPEFILES: Record<
     string,
@@ -291,7 +507,7 @@ export function buildConcurrentSitePlans(
     },
   };
 
-  return sites.map((site, idx) => {
+  return activeSites.map((site, idx) => {
     const profile = SITE_SPEFILES[site.id] ?? {
       edition: '站源默认直连',
       quality: '1080P',
@@ -391,6 +607,166 @@ export function buildConcurrentSitePlans(
 }
 
 /**
+ * Sort concurrent search sub-site queue matching native sortSearchQueueGroups:
+ * 1) Resolved with results (fastest first)
+ * 2) Still pending
+ * 3) Resolved empty
+ * 4) Warn / slow empty
+ */
+export function sortSearchQueueGroups(
+  plans: SubSiteFetchPlan[],
+  resolvedIds: Set<string>
+): SubSiteFetchPlan[] {
+  const rank = (p: SubSiteFetchPlan): number => {
+    const done = resolvedIds.has(p.siteId);
+    if (done && p.results.length > 0) return 0;
+    if (!done) return 1;
+    if (p.status === 'empty') return 2;
+    return 3;
+  };
+  return [...plans].sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    return a.latencyMs - b.latencyMs;
+  });
+}
+
+/**
+ * Group watch history records by date bucket (今天 -> 昨天 -> descending dates).
+ */
+export function groupWatchRecordsByDate(records: WatchRecordItem[]): WatchRecordDateGroup[] {
+  const buckets = new Map<string, WatchRecordItem[]>();
+  const sorted = [...records].sort((a, b) => b.watchedAtIso.localeCompare(a.watchedAtIso));
+
+  for (const rec of sorted) {
+    const key = rec.dayBucket || rec.watchedAtIso.slice(0, 10);
+    const list = buckets.get(key) ?? [];
+    list.push(rec);
+    buckets.set(key, list);
+  }
+
+  const orderWeight = (label: string) => (label === '今天' ? 0 : label === '昨天' ? 1 : 2);
+  return Array.from(buckets.entries())
+    .sort(([a], [b]) => {
+      const wa = orderWeight(a);
+      const wb = orderWeight(b);
+      if (wa !== wb) return wa - wb;
+      return b.localeCompare(a);
+    })
+    .map(([label, items]) => ({ label, items }));
+}
+
+/**
+ * Determine if a site triggers a cloud drive PanNoticeBanner based on user's PanAccountState.
+ */
+export function resolvePanNoticeForSite(
+  site: SiteItem | undefined,
+  panAccounts: PanAccountState[]
+): PanNoticeCode {
+  if (!site?.panRequired) return null;
+  const account = panAccounts.find((a) => a.id === site.panRequired);
+  if (!account || !account.configured || account.status === 'unconfigured') {
+    return 'PAN_AUTH_REQUIRED';
+  }
+  if (account.status === 'expired') return 'PAN_AUTH_EXPIRED';
+  if (account.status === 'quota_full') return 'PAN_QUOTA_FULL';
+  return null;
+}
+
+/**
+ * Probe all routes for a title and auto-select the fastest available route.
+ */
+export function probeRoutesWithAutoSelect(
+  routes: TitleRouteItem[],
+  seed: number = 1
+): { routes: TitleRouteItem[]; fastestRouteId: string | null } {
+  if (routes.length === 0) return { routes: [], fastestRouteId: null };
+
+  const probed: TitleRouteItem[] = routes.map((route, idx) => {
+    const jitter = ((idx * 11 + seed * 7) % 19) - 9;
+    const nextMs = Math.max(4, route.latencyMs + jitter);
+    const isUnavailable = route.status === 'warn' && nextMs > 165;
+    const probeStatus: RouteProbeStatus = isUnavailable
+      ? 'unavailable'
+      : nextMs < 65
+        ? 'fast'
+        : 'slow';
+    return {
+      ...route,
+      latencyMs: nextMs,
+      status: probeStatus === 'fast' ? 'ok' : 'warn',
+      probeStatus,
+    };
+  });
+
+  const available = probed.filter((r) => r.probeStatus !== 'unavailable');
+  const fastest = (available.length > 0 ? available : probed).reduce((best, cur) =>
+    cur.latencyMs < best.latencyMs ? cur : best
+  );
+
+  return { routes: probed, fastestRouteId: fastest?.id ?? null };
+}
+
+/**
+ * Filter sites in Desktop SourceModal by search keyword and enabled-only toggle.
+ */
+export function filterSitesForModal(
+  sites: SiteItem[],
+  query: string,
+  onlyEnabled: boolean
+): SiteItem[] {
+  const q = query.trim().toLowerCase();
+  return sites.filter((s) => {
+    if (onlyEnabled && s.enabled === false) return false;
+    if (!q) return true;
+    return (
+      s.name.toLowerCase().includes(q) ||
+      s.id.toLowerCase().includes(q) ||
+      (s.protocol ?? '').toLowerCase().includes(q)
+    );
+  });
+}
+
+/**
+ * Serialize & parse local JSON backup payload for Settings Backup/Restore.
+ */
+export function serializeBackupPayload(payload: BackupPayload): string {
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseBackupPayload(
+  rawJson: string
+): { ok: true; data: BackupPayload } | { ok: false; error: string } {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ok: false, error: 'JSON 根节点必须是对象' };
+    }
+    if (!Array.isArray(parsed.favorites)) {
+      return { ok: false, error: '缺少 favorites 收藏列表字段' };
+    }
+    const mode = parsed.homeRecommendMode === 'off' ? 'off' : 'tmdb';
+    return {
+      ok: true,
+      data: {
+        schemaVersion: Number(parsed.schemaVersion) || 2,
+        exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
+        appVersion: typeof parsed.appVersion === 'string' ? parsed.appVersion : '0.9.4',
+        favorites: parsed.favorites.filter((x: unknown): x is string => typeof x === 'string'),
+        activeRepoId: typeof parsed.activeRepoId === 'string' ? parsed.activeRepoId : 'xinghe',
+        homeRecommendMode: mode,
+        tmdbRegion: typeof parsed.tmdbRegion === 'string' ? parsed.tmdbRegion : 'CN',
+        watchRecordCount: Number(parsed.watchRecordCount) || 0,
+        incognitoMode: Boolean(parsed.incognitoMode),
+      },
+    };
+  } catch {
+    return { ok: false, error: '无效的 JSON 格式，请检查粘贴内容' };
+  }
+}
+
+/**
  * Format seconds into clean MM:SS or HH:MM:SS timecode.
  */
 export function formatTimecode(totalSeconds: number): string {
@@ -425,10 +801,7 @@ export function computeProgressPct(currentSec: number, durationSec: number): num
 /**
  * Determine if the "Skip Intro" floating prompt should appear.
  */
-export function shouldShowSkipIntro(
-  currentSec: number,
-  introEndSec: number
-): boolean {
+export function shouldShowSkipIntro(currentSec: number, introEndSec: number): boolean {
   return introEndSec > 15 && currentSec >= 4 && currentSec < introEndSec;
 }
 
@@ -534,12 +907,6 @@ export interface BufferingDescriptor {
   totalMs: number;
 }
 
-/**
- * Resolve the Android phone player layout mode based on the video's native aspect orientation
- * and any explicit user rotation override:
- * - Landscape video (16:9 / 21:9) auto-enters landscape fullscreen; user can collapse to portrait half-screen.
- * - Portrait video (9:16) auto-plays in upright portrait fullscreen.
- */
 export function resolvePhonePlayerMode(
   videoOrientation: VideoOrientation,
   userPreferredOrientation: VideoOrientation | null = null
@@ -554,9 +921,6 @@ export function resolvePhonePlayerMode(
     : 'landscape-fullscreen';
 }
 
-/**
- * Build realistic Chinese streaming handshake & buffering telemetry copy for the optical loader.
- */
 export function getBufferingDescriptor(
   trigger: BufferingTrigger,
   lineName: string,
@@ -612,33 +976,8 @@ export function getBufferingDescriptor(
   };
 }
 
-export interface TitleRouteItem {
-  id: string;
-  siteId: string;
-  siteName: string;
-  name: string;
-  provider: string;
-  quality: string;
-  codec: string;
-  bitrate: string;
-  latencyMs: number;
-  episodeCount: number;
-  status: 'ok' | 'warn';
-  recommended?: boolean;
-  note: string;
-}
-
-export interface EpisodeRangeChunk {
-  id: string;
-  label: string;
-  start: number;
-  end: number;
-  episodes: number[];
-}
-
 /**
  * Generate a realistic multi-route list belonging to a single TVBox site for a given title.
- * Mirrors real TVBox sites where one site can expose 6-8+ cloud drive, Remux, and CDN routes.
  */
 export function buildSiteRoutesForTitle(
   title: TitleItem,
@@ -718,16 +1057,13 @@ export function buildSiteRoutesForTitle(
       latencyMs,
       episodeCount: tpl.useAltEps ? altEps : baseEps,
       status,
+      probeStatus: 'idle',
       recommended: tpl.recommended,
       note: tpl.note,
     };
   });
 }
 
-/**
- * Split any total episode count into clean navigable range chunks (ascending or descending)
- * so high-episode-count series (30, 50, 100+ eps) remain effortless to scan and pick.
- */
 export function buildEpisodeRanges(
   totalEps: number,
   chunkSize: number = 20,
@@ -769,9 +1105,6 @@ export function buildEpisodeRanges(
   return chunks;
 }
 
-/**
- * Filter an episode number array by a quick-jump query (e.g. "14", "08", "第8集").
- */
 export function filterEpisodesByQuery(episodes: number[], query: string): number[] {
   const digits = query.replace(/[^\d]/g, '');
   if (!digits) return episodes;
@@ -789,10 +1122,6 @@ export interface SplashCompletionState {
   reason: 'loading' | 'assets-ready' | 'timeout-cap';
 }
 
-/**
- * Pure deterministic splash screen readiness & hard timeout cap calculator.
- * Ensures home assets have time to load cleanly while guaranteeing completion <= maxDurationMs (3000ms).
- */
 export function computeSplashCompletionState(
   loadedCount: number,
   totalCount: number,
@@ -822,7 +1151,6 @@ export function computeSplashCompletionState(
     };
   }
 
-  // Smoothly blend real asset progress with time floor so progress bar feels responsive and honest
   const blended = Math.max(assetRatio * 0.88 + timeRatio * 0.12, timeRatio * 0.65);
   const progressPct = Math.min(allLoaded ? 98 : 95, Math.max(8, Math.round(blended * 100)));
 
@@ -833,4 +1161,402 @@ export function computeSplashCompletionState(
   };
 }
 
+/* ==========================================================================
+   TMDB v3 Drama Hub Aggregation Selectors (追剧聚合页，排除动漫)
+   ========================================================================== */
+
+export interface TmdbPersonCastCredit {
+  title: TitleItem;
+  character: string;
+}
+
+export interface TmdbPersonCrewCredit {
+  title: TitleItem;
+  job: string;
+  department: string;
+}
+
+/** Mirrors TMDB v3 GET /person/{person_id} + GET /person/{person_id}/combined_credits */
+export interface TmdbPersonProfile {
+  id: number;
+  name: string;
+  originalName: string;
+  knownForDepartment: string;
+  gender: '男' | '女' | '未公开';
+  birthday: string;
+  placeOfBirth: string;
+  alsoKnownAs: string[];
+  popularity: number;
+  biography: string;
+  artKey: string;
+  castCredits: TmdbPersonCastCredit[];
+  crewCredits: TmdbPersonCrewCredit[];
+  knownFor: TitleItem[];
+}
+
+/** Exclude anime from TMDB 「追剧」 hub (anime is served by Bangumi 「追番」). */
+export function getTmdbDramaTitles(titles: TitleItem[]): TitleItem[] {
+  return titles.filter((t) => t.type !== '动漫');
+}
+
+/** GET /trending/all/week (non-anime spotlight) */
+export function getTmdbSpotlight(titles: TitleItem[], limit = 5): TitleItem[] {
+  const drama = getTmdbDramaTitles(titles).filter((t) => t.status !== '即将上映');
+  const trending = drama.filter((t) => t.shelves?.includes('trending'));
+  const pool = trending.length >= limit ? trending : drama;
+  return [...pool]
+    .sort((a, b) => (b.voteCount ?? 0) - (a.voteCount ?? 0) || Number(b.score) - Number(a.score))
+    .slice(0, limit);
+}
+
+/** GET /tv/on_the_air (剧集热播) */
+export function getTmdbOnTheAirSeries(titles: TitleItem[], limit = 8): TitleItem[] {
+  return getTmdbDramaTitles(titles)
+    .filter((t) => t.type === '剧集' && t.status !== '即将上映')
+    .sort((a, b) => (b.voteCount ?? 0) - (a.voteCount ?? 0) || Number(b.score) - Number(a.score))
+    .slice(0, limit);
+}
+
+/** GET /movie/now_playing (院线正在热映) */
+export function getTmdbNowPlayingMovies(titles: TitleItem[], limit = 6): TitleItem[] {
+  return getTmdbDramaTitles(titles)
+    .filter((t) => t.type === '电影' && t.status !== '即将上映')
+    .sort((a, b) => {
+      const aNow = a.shelves?.includes('now_playing') ? 1 : 0;
+      const bNow = b.shelves?.includes('now_playing') ? 1 : 0;
+      if (aNow !== bNow) return bNow - aNow;
+      return (b.voteCount ?? 0) - (a.voteCount ?? 0) || Number(b.score) - Number(a.score);
+    })
+    .slice(0, limit);
+}
+
+/** GET /movie/top_rated + GET /tv/top_rated */
+export function getTmdbTopRatedDrama(titles: TitleItem[], limit = 9): TitleItem[] {
+  return getTmdbDramaTitles(titles)
+    .filter((t) => t.status !== '即将上映')
+    .sort((a, b) => Number(b.score) - Number(a.score) || (b.voteCount ?? 0) - (a.voteCount ?? 0))
+    .slice(0, limit);
+}
+
+/** GET /discover/tv?with_genres=10764|10767 (综艺) */
+export function getTmdbVarietyShows(titles: TitleItem[], limit = 4): TitleItem[] {
+  return getTmdbDramaTitles(titles)
+    .filter((t) => t.type === '综艺' || t.type === '音乐')
+    .sort((a, b) => (b.voteCount ?? 0) - (a.voteCount ?? 0) || Number(b.score) - Number(a.score))
+    .slice(0, limit);
+}
+
+/** GET /discover/tv|movie?with_genres=99 (纪录片) */
+export function getTmdbDocumentaries(titles: TitleItem[], limit = 4): TitleItem[] {
+  return getTmdbDramaTitles(titles)
+    .filter((t) => t.type === '纪录片')
+    .sort((a, b) => Number(b.score) - Number(a.score) || (b.voteCount ?? 0) - (a.voteCount ?? 0))
+    .slice(0, limit);
+}
+
+/** GET /movie/upcoming (即将上映 · 院线/新剧前瞻) */
+export function getTmdbUpcomingDrama(titles: TitleItem[], limit = 4): TitleItem[] {
+  const explicit = getTmdbDramaTitles(titles).filter((t) => t.status === '即将上映');
+  const shelf = getTmdbDramaTitles(titles).filter(
+    (t) => t.status !== '即将上映' && t.shelves?.includes('upcoming')
+  );
+  const merged = [...explicit, ...shelf];
+  const seen = new Set<string>();
+  const deduped: TitleItem[] = [];
+  for (const item of merged) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      deduped.push(item);
+    }
+  }
+  return deduped
+    .sort((a, b) => (b.releaseDate ?? b.year).localeCompare(a.releaseDate ?? a.year))
+    .slice(0, limit);
+}
+
+const KNOWN_TMDB_PERSON_META: Record<
+  string,
+  Partial<Omit<TmdbPersonProfile, 'castCredits' | 'crewCredits' | 'knownFor'>>
+> = {
+  范伟: {
+    id: 141782,
+    originalName: 'Fan Wei',
+    knownForDepartment: '表演',
+    gender: '男',
+    birthday: '1962-09-02',
+    placeOfBirth: '中国辽宁省沈阳市',
+    alsoKnownAs: ['Fan Wei', '范伟'],
+    popularity: 42.6,
+    artKey: 'p_autumn',
+    biography:
+      '中国内地著名男演员、国家一级演员。凭借细腻克制的现实主义表演风格广受赞誉，代表作包括《漫长的季节》《白桦林来信》《不成问题的问题》等，多次斩获国内外重要影展最佳男主角奖。',
+  },
+  秦昊: {
+    id: 118546,
+    originalName: 'Qin Hao',
+    knownForDepartment: '表演',
+    gender: '男',
+    birthday: '1978-05-19',
+    placeOfBirth: '中国辽宁省沈阳市',
+    alsoKnownAs: ['Qin Hao', '秦昊'],
+    popularity: 38.4,
+    artKey: 'p_noir',
+    biography:
+      '毕业于中央戏剧学院表演系。早期多次随娄烨等导演作品入围戛纳国际电影节主竞赛单元，近年在《漫长的季节》《隐秘的角落》等悬疑剧集中展现出极具张力的角色塑造力。',
+  },
+  辛爽: {
+    id: 2641092,
+    originalName: 'Xin Shuang',
+    knownForDepartment: '导演',
+    gender: '男',
+    birthday: '1981-04-12',
+    placeOfBirth: '中国吉林省吉林市',
+    alsoKnownAs: ['Xin Shuang', '辛爽'],
+    popularity: 31.8,
+    artKey: 'p_autumn',
+    biography:
+      '中国内地导演、编剧、音乐人。擅长将类型片叙事、东方生活质感与强烈的配乐美学结合，执导的《漫长的季节》《隐秘的角落》成为华语精品短剧标杆之作。',
+  },
+  胡歌: {
+    id: 109432,
+    originalName: 'Hu Ge',
+    knownForDepartment: '表演',
+    gender: '男',
+    birthday: '1982-09-20',
+    placeOfBirth: '中国上海市',
+    alsoKnownAs: ['Hu Ge', 'Hugh Hu'],
+    popularity: 49.2,
+    artKey: 'p_shanghai',
+    biography:
+      '毕业于上海戏剧学院表演系，中国内地知名男演员。凭《繁花 · 沪上夜曲》《琅琊榜》等作品多次获得白玉兰奖最佳男主角，擅长以松弛而富有分寸感的演绎刻画时代人物。',
+  },
+  王家卫: {
+    id: 12453,
+    originalName: 'Wong Kar-wai',
+    knownForDepartment: '导演',
+    gender: '男',
+    birthday: '1958-07-17',
+    placeOfBirth: '中国上海市',
+    alsoKnownAs: ['Wong Kar-wai', '王家衛'],
+    popularity: 54.1,
+    artKey: 'p_shanghai',
+    biography:
+      '国际著名电影导演、编剧及监制，首位获得戛纳电影节最佳导演奖的华人导演。以独树一帜的抽帧光影、色彩构图与都市疏离美学著称，近年执导首部剧集《繁花 · 沪上夜曲》。',
+  },
+  辛芷蕾: {
+    id: 1621408,
+    originalName: 'Xin Zhilei',
+    knownForDepartment: '表演',
+    gender: '女',
+    birthday: '1986-04-08',
+    placeOfBirth: '中国黑龙江省鹤岗市',
+    alsoKnownAs: ['Xin Zhilei'],
+    popularity: 40.5,
+    artKey: 'p_bamboo2',
+    biography:
+      '中国内地女演员，凭借锋利沉稳的气场与层次分明的银幕表现力活跃于电影与剧集领域，代表作涵盖《繁花 · 沪上夜曲》《青冥剑影 II：雪夜残谱》《绣春刀 II》等。',
+  },
+  张震: {
+    id: 1621,
+    originalName: 'Chang Chen',
+    knownForDepartment: '表演',
+    gender: '男',
+    birthday: '1976-10-14',
+    placeOfBirth: '中国台湾台北市',
+    alsoKnownAs: ['Chang Chen', '张震'],
+    popularity: 44.7,
+    artKey: 'p_bamboo',
+    biography:
+      '华语影坛实力派男演员，少年时期因《牯岭街少年杀人事件》步入影坛，长期与多位华语及国际名导合作，在《青冥剑影》系列与多部武侠、科幻大片中均有亮眼表现。',
+  },
+  程墨: {
+    id: 3102845,
+    originalName: 'Cheng Mo',
+    knownForDepartment: '导演',
+    gender: '男',
+    birthday: '1980-11-03',
+    placeOfBirth: '中国四川省成都市',
+    alsoKnownAs: ['Cheng Mo'],
+    popularity: 28.9,
+    artKey: 'p_bamboo',
+    biography:
+      '新生代东方动作美学导演，专注于实景武侠影像与杜比视界高动态摄影，执导《青冥剑影》与《青冥剑影 II：雪夜残谱》，重塑当代华语武侠银幕视觉语言。',
+  },
+  马库斯·维伦: {
+    id: 1842901,
+    originalName: 'Marcus Velen',
+    knownForDepartment: '导演',
+    gender: '男',
+    birthday: '1975-06-14',
+    placeOfBirth: '英国伦敦',
+    alsoKnownAs: ['Marcus Velen'],
+    popularity: 46.3,
+    artKey: 'p_orbital',
+    biography:
+      '英国科幻与硬核实拍导演，偏好胶片大画幅摄影与极简电子交响配乐，执导的《轨道之外》《零号轨道：黎明前哨》以极高的太空工业质感获得全球口碑与票房双丰收。',
+  },
+  拉尔夫·费因斯: {
+    id: 5469,
+    originalName: 'Ralph Fiennes',
+    knownForDepartment: '表演',
+    gender: '男',
+    birthday: '1962-12-22',
+    placeOfBirth: '英国萨福克郡伊普斯威奇',
+    alsoKnownAs: ['Ralph Nathaniel Twisleton-Wykeham-Fiennes'],
+    popularity: 56.8,
+    artKey: 'p_orbital',
+    biography:
+      '英国著名演员、导演，皇家莎士比亚剧团出身，曾获奥斯卡金像奖多次提名与英国电影学院奖，擅长诠释内敛复杂且极具压迫感的银幕角色。',
+  },
+  艾丽·范宁: {
+    id: 18050,
+    originalName: 'Elle Fanning',
+    knownForDepartment: '表演',
+    gender: '女',
+    birthday: '1998-04-09',
+    placeOfBirth: '美国佐治亚州科尼尔斯',
+    alsoKnownAs: ['Mary Elle Fanning'],
+    popularity: 51.4,
+    artKey: 'p_arctic',
+    biography:
+      '美国女演员，童星出道并迅速成长为兼具艺术片灵气与商业大片驾驭力的青年演员，在《轨道之外》《零号轨道：黎明前哨》中表现出色。',
+  },
+  杰西·普莱蒙: {
+    id: 88124,
+    originalName: 'Jesse Plemons',
+    knownForDepartment: '表演',
+    gender: '男',
+    birthday: '1988-04-02',
+    placeOfBirth: '美国德克萨斯州达拉斯',
+    alsoKnownAs: ['Jesse Lon Plemons'],
+    popularity: 47.9,
+    artKey: 'p_arctic',
+    biography:
+      '美国实力派男演员，曾获奥斯卡最佳男配角提名及戛纳电影节最佳男演员奖，以沉静精准的台词节奏和极具反差感的角色跨度著称。',
+  },
+  大卫·阿滕伯勒: {
+    id: 10912,
+    originalName: 'David Attenborough',
+    knownForDepartment: '表演',
+    gender: '男',
+    birthday: '1926-05-08',
+    placeOfBirth: '英国伦敦',
+    alsoKnownAs: ['Sir David Attenborough'],
+    popularity: 45.2,
+    artKey: 'p_ocean',
+    biography:
+      '英国自然历史纪录片先驱、广播员与博物学家，逾七十年来为 BBC Earth 等机构制作并献声多部殿堂级自然纪录片，是全球自然影像的标志性声音。',
+  },
+};
+
+function hashStringToId(input: string, base: number): number {
+  let h = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    h = (h * 31 + input.charCodeAt(i)) >>> 0;
+  }
+  return base + (h % 890000);
+}
+
+/**
+ * Resolve TMDB Person profile + combined_credits from real catalog relationships.
+ * Mirrors TMDB v3: GET /person/{person_id} + GET /person/{person_id}/combined_credits.
+ */
+export function resolveTmdbPersonProfile(
+  personName: string,
+  allTitles: TitleItem[]
+): TmdbPersonProfile {
+  const clean = personName.trim();
+  const castCredits: TmdbPersonCastCredit[] = [];
+  const crewCredits: TmdbPersonCrewCredit[] = [];
+  const castSeen = new Set<string>();
+  const crewSeen = new Set<string>();
+
+  for (const title of allTitles) {
+    const castHit = title.cast?.find((c) => c.name === clean);
+    if (castHit && !castSeen.has(title.id)) {
+      castSeen.add(title.id);
+      castCredits.push({ title, character: castHit.character });
+    }
+
+    if (title.directors?.includes(clean)) {
+      const k = `${title.id}-导演`;
+      if (!crewSeen.has(k)) {
+        crewSeen.add(k);
+        crewCredits.push({ title, job: '导演', department: 'Directing' });
+      }
+    }
+    if (title.writers?.includes(clean)) {
+      const k = `${title.id}-编剧`;
+      if (!crewSeen.has(k)) {
+        crewSeen.add(k);
+        crewCredits.push({ title, job: '编剧', department: 'Writing' });
+      }
+    }
+    for (const c of title.crew ?? []) {
+      if (c.name === clean) {
+        const k = `${title.id}-${c.job}`;
+        if (!crewSeen.has(k)) {
+          crewSeen.add(k);
+          crewCredits.push({ title, job: c.job, department: c.department ?? 'Production' });
+        }
+      }
+    }
+  }
+
+  castCredits.sort(
+    (a, b) => Number(b.title.year) - Number(a.title.year) || Number(b.title.score) - Number(a.title.score)
+  );
+  crewCredits.sort(
+    (a, b) => Number(b.title.year) - Number(a.title.year) || Number(b.title.score) - Number(a.title.score)
+  );
+
+  const combinedMap = new Map<string, TitleItem>();
+  for (const item of [...castCredits.map((c) => c.title), ...crewCredits.map((c) => c.title)]) {
+    if (!combinedMap.has(item.id)) combinedMap.set(item.id, item);
+  }
+  const knownFor = Array.from(combinedMap.values())
+    .sort((a, b) => Number(b.score) - Number(a.score) || (b.voteCount ?? 0) - (a.voteCount ?? 0))
+    .slice(0, 6);
+
+  const meta = KNOWN_TMDB_PERSON_META[clean];
+  const primaryTitle = knownFor[0];
+  const inferredDept =
+    meta?.knownForDepartment ??
+    (crewCredits.length > castCredits.length
+      ? crewCredits[0]?.job === '导演'
+        ? '导演'
+        : crewCredits[0]?.job === '编剧'
+          ? '编剧'
+          : crewCredits[0]?.job ?? '制作'
+      : '表演');
+
+  const artKey =
+    meta?.artKey ??
+    primaryTitle?.po ??
+    'p_autumn';
+
+  const worksLabel = knownFor
+    .slice(0, 3)
+    .map((t) => `《${t.t}》`)
+    .join('、');
+
+  return {
+    id: meta?.id ?? hashStringToId(clean, 100000),
+    name: clean,
+    originalName: meta?.originalName ?? clean,
+    knownForDepartment: inferredDept,
+    gender: meta?.gender ?? '未公开',
+    birthday: meta?.birthday ?? '1984-08-15',
+    placeOfBirth: meta?.placeOfBirth ?? (primaryTitle?.country ?? primaryTitle?.region ?? '中国大陆'),
+    alsoKnownAs: meta?.alsoKnownAs ?? [clean],
+    popularity: meta?.popularity ?? Number((22 + knownFor.length * 6.4).toFixed(1)),
+    biography:
+      meta?.biography ??
+      `${clean}，活跃于${primaryTitle?.region ?? '华语及国际'}影视领域的${inferredDept}创作者。在 TMDB 演职员档案中收录有${worksLabel || '多部高分影视作品'}，以鲜明的风格与稳定的作品口碑受到观众喜爱。`,
+    artKey,
+    castCredits,
+    crewCredits,
+    knownFor,
+  };
+}
 

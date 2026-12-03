@@ -1,322 +1,215 @@
 import { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown, RotateCcw } from 'lucide-react';
-import type { CatalogFilterOptions, CatalogFilterState } from '../../lib/tvboxLogic';
-import type { PlatformId } from '../StageBar';
 
-interface LibraryFilterBarProps {
-  platform: PlatformId;
-  categories: string[];
-  options: CatalogFilterOptions;
-  filters: CatalogFilterState;
-  totalCount: number;
-  layoutPrefix: string;
-  onChange: (next: CatalogFilterState) => void;
+export interface FilterOptionItem {
+  value: string;
+  label: string;
 }
 
-type OpenMenuKey = 'region' | 'year' | 'hdr' | 'sort' | null;
+export interface FilterGroupDef {
+  key: string;
+  name: string;
+  defaultValue: string;
+  options: FilterOptionItem[];
+}
 
-const SORT_OPTIONS: Array<{ id: CatalogFilterState['sortBy']; label: string }> = [
-  { id: 'default', label: '默认排序' },
-  { id: 'score', label: '评分最高' },
-  { id: 'year', label: '最新上线' },
-];
+export interface CategoryTabDef {
+  id: string;
+  name: string;
+}
 
+interface LibraryFilterBarProps {
+  categories: CategoryTabDef[];
+  selectedCategory: string;
+  onSelectCategory: (id: string) => void;
+  filterGroups: FilterGroupDef[];
+  selectedFilters: Record<string, string>;
+  onSelectFilter: (groupKey: string, value: string) => void;
+  onResetFilters: () => void;
+  totalCount: number;
+  compact?: boolean;
+  showBottomLine?: boolean;
+}
+
+/**
+ * 1:1 implementation of Desktop `LibraryFilterBar.qml` and Mobile `MobileCatalogFilterBar.kt`:
+ * - Left: Connected segmented category capsule with solid primary active pill (#11131A light / #F5F7FC dark)
+ * - Right: Compact dropdown triggers (`类型 ∨`, `地区 ∨`, `年代 ∨`, `排序 ∨`) with frosted popovers,
+ *          active blue dot, circular reset button, and tabular `共 N 部` count.
+ */
 export function LibraryFilterBar({
-  platform,
   categories,
-  options,
-  filters,
+  selectedCategory,
+  onSelectCategory,
+  filterGroups,
+  selectedFilters,
+  onSelectFilter,
+  onResetFilters,
   totalCount,
-  layoutPrefix,
-  onChange,
+  compact = false,
+  showBottomLine = true,
 }: LibraryFilterBarProps) {
-  const isPhone = platform === 'phone';
-  const isTV = platform === 'tv';
-  const [openMenu, setOpenMenu] = useState<OpenMenuKey>(null);
-  const barRef = useRef<HTMLDivElement | null>(null);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
-      if (barRef.current && !barRef.current.contains(e.target as Node)) {
-        setOpenMenu(null);
+    if (!openKey) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) {
+        setOpenKey(null);
       }
     };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+    const handleKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setOpenKey(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [openKey]);
 
-  const hasSecondaryFilter =
-    filters.region !== '全部' ||
-    filters.year !== '全部' ||
-    filters.hdr !== '全部' ||
-    filters.sortBy !== 'default';
+  const hasActiveFilter = filterGroups.some((g) => {
+    const cur = selectedFilters[g.key] ?? g.defaultValue;
+    return cur !== g.defaultValue;
+  });
 
-  const updateCategory = (category: string) => {
-    setOpenMenu(null);
-    onChange({
-      ...filters,
-      category,
-      region: '全部',
-      year: '全部',
-      hdr: '全部',
-    });
-  };
-
-  const resetSecondary = () => {
-    setOpenMenu(null);
-    onChange({
-      ...filters,
-      region: '全部',
-      year: '全部',
-      hdr: '全部',
-      sortBy: 'default',
-    });
-  };
-
-  const activeSortLabel =
-    SORT_OPTIONS.find((s) => s.id === filters.sortBy)?.label ?? '默认排序';
-
-  const dropdowns: Array<{
-    key: Exclude<OpenMenuKey, null>;
-    title: string;
-    activeValue: string;
-    isFiltered: boolean;
-    items: Array<{ value: string; label: string }>;
-    onSelect: (val: string) => void;
-  }> = [
-    {
-      key: 'region',
-      title: '地区',
-      activeValue: filters.region,
-      isFiltered: filters.region !== '全部',
-      items: options.regions.map((r) => ({ value: r, label: r })),
-      onSelect: (region) => onChange({ ...filters, region }),
-    },
-    {
-      key: 'year',
-      title: '年份',
-      activeValue: filters.year,
-      isFiltered: filters.year !== '全部',
-      items: options.years.map((y) => ({ value: y, label: y })),
-      onSelect: (year) => onChange({ ...filters, year }),
-    },
-    ...(!isPhone
-      ? [
-          {
-            key: 'hdr' as const,
-            title: '规格',
-            activeValue: filters.hdr,
-            isFiltered: filters.hdr !== '全部',
-            items: options.hdrs.map((h) => ({ value: h, label: h })),
-            onSelect: (hdr: string) => onChange({ ...filters, hdr }),
-          },
-        ]
-      : []),
-    {
-      key: 'sort',
-      title: '排序',
-      activeValue: activeSortLabel,
-      isFiltered: filters.sortBy !== 'default',
-      items: SORT_OPTIONS.map((s) => ({ value: s.id, label: s.label })),
-      onSelect: (val) =>
-        onChange({ ...filters, sortBy: val as CatalogFilterState['sortBy'] }),
-    },
-  ];
-
-  const renderDropdown = (d: (typeof dropdowns)[number], alignRight = false) => {
-    const isOpen = openMenu === d.key;
-    const buttonLabel = d.isFiltered
-      ? d.key === 'sort' || isPhone
-        ? d.activeValue
-        : `${d.title} · ${d.activeValue}`
-      : d.title;
-
-    return (
-      <div key={d.key} className="relative shrink-0">
-        <button
-          type="button"
-          onClick={() => setOpenMenu(isOpen ? null : d.key)}
-          aria-expanded={isOpen}
-          aria-haspopup="listbox"
-          className={`flex shrink-0 items-center gap-1.5 rounded-full font-medium tabular-nums whitespace-nowrap transition-colors duration-150 ${
-            isTV
-              ? 'h-10 px-4 text-[14px]'
-              : isPhone
-                ? 'h-8 px-3 text-[12px]'
-                : 'h-8.5 px-3.5 text-[12.5px]'
-          } ${
-            d.isFiltered || isOpen
-              ? 'btn-primary-ui'
-              : 'btn-ui-subtle'
+  return (
+    <div
+      ref={rootRef}
+      className={`relative z-20 ${showBottomLine ? 'border-b border-[var(--hairline)] pb-3.5' : ''}`}
+    >
+      <div
+        className={`flex ${
+          compact ? 'flex-col gap-2.5' : 'flex-wrap items-center justify-between gap-3'
+        }`}
+      >
+        {/* Left: Connected Category Capsule */}
+        <div
+          className={`no-scrollbar inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border border-[var(--hairline)] bg-[var(--surface-elevated)] p-0.5 shadow-[0_2px_10px_-4px_rgba(17,24,39,0.08)] dark:bg-[var(--surface-subtle)] ${
+            compact ? 'self-start' : ''
           }`}
         >
-          <span className={isPhone ? 'max-w-[74px] truncate whitespace-nowrap' : 'whitespace-nowrap'}>
-            {buttonLabel}
-          </span>
-          <ChevronDown
-            className={`h-3.5 w-3.5 shrink-0 opacity-70 transition-transform duration-150 ${
-              isOpen ? 'rotate-180' : ''
-            }`}
-          />
-        </button>
-
-        <AnimatePresence>
-          {isOpen && (
-            <motion.div
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 3 }}
-              transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-              role="listbox"
-              aria-label={`选择${d.title}`}
-              className={`surface-sheet absolute top-full z-40 mt-2 min-w-[148px] overflow-hidden rounded-[14px] p-1.5 text-[var(--ink-1)] ${
-                alignRight ? 'right-0' : 'left-0'
-              }`}
-            >
-              {d.items.map((opt) => {
-                const selected =
-                  d.key === 'sort'
-                    ? opt.value === filters.sortBy
-                    : opt.value === d.activeValue;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    onClick={() => {
-                      d.onSelect(opt.value);
-                      setOpenMenu(null);
-                    }}
-                    className={`flex w-full items-center justify-between gap-3 rounded-[9px] px-2.5 py-1.5 text-left text-[12.5px] font-medium tabular-nums transition-colors duration-120 ${
-                      selected
-                        ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
-                        : 'text-[var(--ink-1)] hover:bg-[var(--soft-fill)]'
-                    }`}
-                  >
-                    <span className="whitespace-nowrap">{opt.label}</span>
-                    {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
-                  </button>
-                );
-              })}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-    );
-  };
-
-  if (isPhone) {
-    return (
-      <div ref={barRef} className="mt-3 space-y-3">
-        {/* Clean Architectural Underline Category Bar */}
-        <div className="no-scrollbar flex items-center gap-5 overflow-x-auto border-b border-[var(--hairline)]">
           {categories.map((cat) => {
-            const active = filters.category === cat;
+            const active = cat.id === selectedCategory;
             return (
               <button
-                key={cat}
+                key={cat.id}
                 type="button"
-                onClick={() => updateCategory(cat)}
-                className={`relative shrink-0 pb-2.5 text-[13.5px] font-medium whitespace-nowrap transition-colors duration-150 ${
-                  active ? 'font-semibold text-[var(--ink-1)]' : 'text-[var(--ink-3)] hover:text-[var(--ink-1)]'
+                onClick={() => onSelectCategory(cat.id)}
+                className={`shrink-0 rounded-full transition-colors ${
+                  compact ? 'h-[30px] px-3.5 text-[12px]' : 'h-[32px] px-4 text-[13px]'
+                } font-medium ${
+                  active
+                    ? 'bg-[var(--thumb-bg)] font-semibold text-[var(--thumb-ink)] shadow-xs'
+                    : 'text-[var(--ink-2)] hover:bg-[var(--soft-fill)] hover:text-[var(--ink-1)]'
                 }`}
               >
-                <span>{cat}</span>
-                {active && (
-                  <motion.span
-                    layoutId={`${layoutPrefix}-cat-rule`}
-                    transition={{ type: 'spring', stiffness: 480, damping: 38 }}
-                    className="prism-underline absolute right-0 bottom-0 left-0 h-[2.5px]"
-                  />
-                )}
+                {cat.name}
               </button>
             );
           })}
         </div>
 
-        {/* Crisp Optical Filter Triggers */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {dropdowns.map((d, idx) => renderDropdown(d, idx === dropdowns.length - 1))}
-            {hasSecondaryFilter && (
+        {/* Right: Compact Filter Dropdown Triggers + Reset + Tabular Count */}
+        <div
+          className={`flex items-center gap-1.5 ${
+            compact ? 'w-full justify-between' : 'flex-wrap justify-end'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {filterGroups.map((group, idx) => {
+              const curVal = selectedFilters[group.key] ?? group.defaultValue;
+              const isFiltered = curVal !== group.defaultValue;
+              const isOpen = openKey === group.key;
+              const curOpt = group.options.find((o) => o.value === curVal);
+              const label = isFiltered
+                ? group.key === 'sort'
+                  ? curOpt?.label ?? group.name
+                  : `${group.name} · ${curOpt?.label ?? curVal}`
+                : group.name;
+              const alignRight = !compact && idx >= filterGroups.length - 2;
+
+              return (
+                <div key={group.key} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenKey((prev) => (prev === group.key ? null : group.key))}
+                    className={`inline-flex h-[30px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors ${
+                      isFiltered || isOpen
+                        ? 'border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border border-transparent bg-[var(--soft-fill)] text-[var(--ink-2)] hover:bg-[var(--soft-fill-hover)] hover:text-[var(--ink-1)]'
+                    }`}
+                  >
+                    {isFiltered && (
+                      <span className="h-[5px] w-[5px] rounded-full bg-[var(--accent)]" />
+                    )}
+                    <span className="font-tech">{label}</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 opacity-70 transition-transform duration-150 ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {isOpen && (
+                    <div
+                      role="listbox"
+                      aria-label={group.name}
+                      className={`surface-glass-strong absolute top-[36px] z-50 max-h-[268px] min-w-[152px] overflow-y-auto rounded-[14px] p-1.5 shadow-xl ${
+                        alignRight ? 'right-0' : 'left-0'
+                      }`}
+                    >
+                      {group.options.map((opt) => {
+                        const selected = opt.value === curVal;
+                        return (
+                          <button
+                            key={opt.value || '__all__'}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            onClick={() => {
+                              onSelectFilter(group.key, opt.value);
+                              setOpenKey(null);
+                            }}
+                            className={`flex h-[34px] w-full items-center justify-between gap-2 rounded-[9px] px-2.5 text-left text-[13px] transition-colors ${
+                              selected
+                                ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+                                : 'font-medium text-[var(--ink-1)] hover:bg-[var(--soft-fill)]'
+                            }`}
+                          >
+                            <span className="truncate">{opt.label}</span>
+                            {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {hasActiveFilter && (
               <button
                 type="button"
-                onClick={resetSecondary}
-                aria-label="重置筛选"
-                className="btn-ui-subtle flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-2)]"
+                onClick={() => {
+                  setOpenKey(null);
+                  onResetFilters();
+                }}
+                aria-label="重置筛选条件"
+                title="重置筛选条件"
+                className="flex h-[30px] w-[30px] items-center justify-center rounded-[8px] bg-[var(--soft-fill)] text-[var(--ink-2)] transition-colors hover:bg-[var(--soft-fill-hover)] hover:text-[var(--ink-1)]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
-          <span className="font-tech shrink-0 whitespace-nowrap text-[11.5px] text-[var(--ink-3)]">
-            {String(totalCount).padStart(2, '0')} 部
+
+          <span className="font-tech pl-1 text-[12px] text-[var(--ink-3)]">
+            {compact ? `${totalCount} 部` : `共 ${totalCount} 部`}
           </span>
         </div>
-      </div>
-    );
-  }
-
-  return (
-    <div
-      ref={barRef}
-      className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--hairline)]"
-    >
-      {/* Left: Typographic Underline Category Index */}
-      <div className="flex items-center gap-7">
-        {categories.map((cat) => {
-          const active = filters.category === cat;
-          return (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => updateCategory(cat)}
-              className={`relative shrink-0 pb-3.5 font-medium whitespace-nowrap transition-colors duration-150 ${
-                isTV ? 'text-[16px]' : 'text-[14px]'
-              } ${
-                active
-                  ? 'font-semibold text-[var(--ink-1)]'
-                  : 'text-[var(--ink-3)] hover:text-[var(--ink-1)]'
-              }`}
-            >
-              <span>{cat}</span>
-              {active && (
-                <motion.span
-                  layoutId={`${layoutPrefix}-cat-rule`}
-                  transition={{ type: 'spring', stiffness: 480, damping: 38 }}
-                  className="prism-underline absolute right-0 bottom-0 left-0 h-[2.5px]"
-                />
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Right: Crisp Optical Dropdown Triggers + Monospace Counter */}
-      <div className="flex shrink-0 items-center gap-2 pb-2.5">
-        {dropdowns.map((d, idx) => renderDropdown(d, idx >= dropdowns.length - 2))}
-        {hasSecondaryFilter && (
-          <button
-            type="button"
-            onClick={resetSecondary}
-            aria-label="重置筛选条件"
-            title="重置筛选条件"
-            className={`btn-ui-subtle flex shrink-0 items-center justify-center rounded-full text-[var(--ink-2)] ${
-              isTV ? 'h-10 w-10' : 'h-8.5 w-8.5'
-            }`}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
-        )}
-        <span
-          className={`font-tech ml-1 shrink-0 whitespace-nowrap border-l border-[var(--hairline)] pl-3 text-[var(--ink-3)] ${
-            isTV ? 'text-[13px]' : 'text-[12px]'
-          }`}
-        >
-          {String(totalCount).padStart(2, '0')} 部
-        </span>
       </div>
     </div>
   );

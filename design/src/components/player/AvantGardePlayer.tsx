@@ -75,6 +75,9 @@ interface AvantGardePlayerProps {
   target: PlayerTarget;
   platform: PlatformId;
   favorite?: boolean;
+  incognitoMode?: boolean;
+  nativeHdrOutput?: boolean;
+  onToggleNativeHdr?: () => void;
   onToggleFavorite?: (id: string) => void;
   onPhoneOrientationChange?: (orientation: VideoOrientation) => void;
   onClose: () => void;
@@ -83,6 +86,7 @@ interface AvantGardePlayerProps {
 }
 
 const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
+const QUALITIES = ['原画', '4K', '1080P'] as const;
 const SUB_TRACKS = ['简体 ASS', '中英双语', '关闭字幕'];
 const AUDIO_TRACKS = ['Dolby Atmos 7.1.4', 'DTS-HD MA 5.1', 'AAC 2.0'];
 const HDR_MODES = ['Dolby Vision 影院', 'HDR10 导演', 'SDR 自然'];
@@ -92,6 +96,9 @@ export function AvantGardePlayer({
   target,
   platform,
   favorite = false,
+  incognitoMode = false,
+  nativeHdrOutput = true,
+  onToggleNativeHdr,
   onToggleFavorite,
   onPhoneOrientationChange,
   onClose,
@@ -154,6 +161,8 @@ export function AvantGardePlayer({
   const [flash, setFlash] = useState<FlashNotice | null>(null);
   const [activePillar, setActivePillar] = useState<'brightness' | 'volume' | null>(null);
   const [buffering, setBuffering] = useState<BufferingStatus | null>(null);
+  const [qualityIdx, setQualityIdx] = useState(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const scrubRef = useRef<HTMLDivElement | null>(null);
   const flashTimeoutRef = useRef<number | null>(null);
@@ -330,6 +339,9 @@ export function AvantGardePlayer({
         e.preventDefault();
         setVolume((v) => Math.max(0, v - 8));
         flashPillar('volume');
+      } else if (e.key === '?' && platform === 'desktop') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       } else if (e.key.toLowerCase() === 'm') {
         setMuted((m) => {
           triggerFlash(!m ? '已静音' : '恢复音量', !m ? 'mute' : 'unmute');
@@ -339,7 +351,7 @@ export function AvantGardePlayer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [morphTab, onClose, isLive, performSeek, togglePlayPause, triggerFlash, flashPillar]);
+  }, [morphTab, onClose, isLive, performSeek, togglePlayPause, triggerFlash, flashPillar, platform]);
 
   const progressPct = computeProgressPct(currentSec, durationSec);
   const showSkipIntro =
@@ -481,7 +493,10 @@ export function AvantGardePlayer({
           <p className="font-tech mt-0.5 truncate text-[11.5px] text-[#f4f3ee]/55">
             {tab === 'lines' && `${activeLine.name} · ${activeMs} ms`}
             {tab === 'episodes' && `${title?.t} · 自动续播并同步进度`}
-            {tab === 'cinema' && (isPhone ? 'Android ExoPlayer 硬件解码管线' : 'Android ExoPlayer / macOS libmpv 硬件管线')}
+            {tab === 'cinema' &&
+              (isPhone
+                ? 'Android ExoPlayer 硬件解码管线'
+                : 'Android ExoPlayer / Windows libmpv 硬件管线')}
             {tab === 'cast' && '局域网零转码直推当前 4K 原盘流'}
           </p>
         </div>
@@ -2015,6 +2030,54 @@ export function AvantGardePlayer({
                     </button>
                   )}
 
+                  {!isPhone && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = (qualityIdx + 1) % QUALITIES.length;
+                        setQualityIdx(next);
+                        triggerFlash(`画质：${QUALITIES[next]}`, 'info');
+                      }}
+                      className="font-tech flex h-8.5 shrink-0 items-center rounded-full px-3 text-[11.5px] font-semibold text-white/85 transition-colors hover:bg-white/12 hover:text-white"
+                    >
+                      {QUALITIES[qualityIdx]}
+                    </button>
+                  )}
+
+                  {platform === 'desktop' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleNativeHdr?.();
+                          triggerFlash(nativeHdrOutput ? '关闭原生 HDR' : '开启原生 HDR10', 'info');
+                        }}
+                        className={`font-tech flex h-8.5 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold transition-colors ${
+                          nativeHdrOutput
+                            ? 'bg-[#7ae2ec]/20 text-[#7ae2ec]'
+                            : 'text-white/65 hover:bg-white/12 hover:text-white'
+                        }`}
+                      >
+                        HDR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShortcutsOpen((v) => !v)}
+                        aria-label="快捷键一览"
+                        title="快捷键一览 (?)"
+                        className="font-tech flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full text-[12px] font-bold text-white/75 hover:bg-white/12 hover:text-white"
+                      >
+                        ?
+                      </button>
+                    </>
+                  )}
+
+                  {incognitoMode && (
+                    <span className="font-tech shrink-0 rounded-full bg-white/12 px-2.5 py-1 text-[10.5px] font-semibold text-[#7ae2ec]">
+                      无痕
+                    </span>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setMorphTab((cur) => (cur === 'cinema' ? null : 'cinema'))}
@@ -2033,6 +2096,58 @@ export function AvantGardePlayer({
                     )}
                   </button>
                 </div>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* DESKTOP KEYBOARD SHORTCUTS CHEAT SHEET (?) */}
+      <AnimatePresence>
+        {shortcutsOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setShortcutsOpen(false);
+            }}
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="surface-player-dock w-[460px] max-w-[92%] rounded-[20px] p-6 text-white"
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <h3 className="text-[16px] font-bold">桌面端播放器快捷键 (libmpv)</h3>
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(false)}
+                  className="btn-cinema-frosted flex h-8 w-8 items-center justify-center rounded-full"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 text-[12.5px]">
+                {[
+                  ['Space', '播放 / 暂停'],
+                  ['← / →', '快退 / 快进 10 秒'],
+                  ['↑ / ↓', '调节音量 ±8%'],
+                  ['M', '静音切换'],
+                  ['?', '打开 / 关闭快捷键表'],
+                  ['Esc', '收起抽屉 / 退出播放'],
+                ].map(([k, v]) => (
+                  <div
+                    key={k}
+                    className="flex items-center justify-between rounded-[10px] bg-white/[0.06] px-3 py-2"
+                  >
+                    <kbd className="font-tech rounded bg-white/14 px-2 py-0.5 text-[11px] font-semibold text-[#7ae2ec]">
+                      {k}
+                    </kbd>
+                    <span className="text-white/80">{v}</span>
+                  </div>
+                ))}
               </div>
             </div>
           </motion.div>
