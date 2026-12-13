@@ -1,0 +1,32 @@
+[package]
+name = "iris-source-pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+cbc.workspace = true
+cipher.workspace = true
+encoding_rs = "0.8.44"
+hex.workspace = true
+hmac.workspace = true
+iris-model.workspace = true
+md-5.workspace = true
+parking_lot.workspace = true
+rquickjs.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }

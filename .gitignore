@@ -1,0 +1,35 @@
+# Rust
+/target/
+**/target/
+
+# Android / Gradle
+/apps/android/.gradle/
+/apps/android/local.properties
+/apps/android/**/build/
+/apps/android/core-bridge/src/main/jniLibs/
+*.apk
+*.aab
+*.iml
+.idea/
+
+# Windows Desktop / CMake / Qt
+/apps/desktop/build/
+/apps/desktop/third_party/libmpv/*.dll
+/apps/desktop/third_party/libmpv/*.lib
+/apps/desktop/third_party/libmpv/*.def
+/apps/desktop/third_party/libmpv/*.a
+/apps/desktop/third_party/libmpv/include/
+/dist/
+
+# Logs & temp
+*.log
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db
+
+# Local test credentials (NEVER commit)
+irisoptic-pan-creds.json
+/target-test/
+

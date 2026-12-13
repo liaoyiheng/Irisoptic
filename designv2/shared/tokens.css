@@ -1,0 +1,304 @@
+/* ==========================================================================
+   Irisoptic v2 — Unified Apple Liquid Glass (tvOS 27 & macOS 27) Tokens
+   - Redesigned Shared Palette: ZERO muddy electric blue!
+   - Neutral Smoked Obsidian (Dark) & Warm Alabaster Porcelain (Light)
+   - True 1.25px diagonal masked specular crystal rim (mask-composite: exclude)
+   - Four Luxurious Signature Realm Colors:
+       1. 追剧 (Drama):  Champagne Cinema Gold  (#E5A93C / #F5C469)
+       2. 追番 (Anime):  Sakura Blossom Rose    (#F25590 / #FF85B3)
+       3. 直播 (Live):   Vermilion Stage Ember  (#F04A36 / #FF745E)
+       4. 电视 (TV):     Jade Broadcast Teal    (#1DB99C / #4CE0C5)
+   ========================================================================== */
+
+:root {
+  --font-sans: "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+    "Segoe UI Variable Display", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
+
+  /* Apple Physical Spring & Cinema Deceleration */
+  --ease-cinema: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-liquid: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.28, 1.18, 0.48, 1);
+  --dur-instant: 80ms;
+  --dur-fast: 150ms;
+  --dur-base: 240ms;
+  --dur-liquid: 340ms;
+  --dur-ambient: 540ms;
+
+  /* Continuous Apple Corner Scale */
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-slab: 32px;
+  --radius-pill: 999px;
+
+  /* Active Realm Binding */
+  --accent-fg: var(--sec-drama-fg);
+  --accent-solid: var(--sec-drama-solid);
+  --accent-tint: var(--sec-drama-tint);
+  --accent-rim: var(--sec-drama-rim);
+}
+
+/* ---------- DARK THEME: CINEMA OBSIDIAN + CRYSTAL LIQUID GLASS ---------- */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #09090B;
+  --bg-elevated: #16161A;
+  --player-bg: #050507;
+
+  /* True Apple Liquid Glass (Dark) — crystal-clear water-drop optics, ZERO frosted fog */
+  --glass-fill: linear-gradient(
+    162deg,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.03) 42%,
+    rgba(255, 255, 255, 0.01) 70%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  --glass-fill-hover: rgba(255, 255, 255, 0.16);
+  --glass-slab-fill: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(14, 15, 20, 0.28) 42%,
+    rgba(10, 11, 16, 0.42) 100%
+  );
+  --glass-blur: blur(4px) saturate(215%) brightness(1.08);
+  --glass-slab-blur: blur(12px) saturate(205%) brightness(1.05);
+
+  /* Prismatic Specular Liquid Rim (subtle chromatic edge dispersion + convex meniscus glint) */
+  --glass-rim-grad: linear-gradient(
+    132deg,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(180, 236, 255, 0.36) 22%,
+    rgba(255, 255, 255, 0.05) 48%,
+    rgba(255, 198, 224, 0.24) 76%,
+    rgba(255, 255, 255, 0.62) 100%
+  );
+  --glass-rim-subtle: linear-gradient(
+    132deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(180, 236, 255, 0.18) 28%,
+    rgba(255, 255, 255, 0.03) 56%,
+    rgba(255, 255, 255, 0.28) 100%
+  );
+  --glass-meniscus-sheen: radial-gradient(
+    115% 62% at 50% 0%,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.05) 48%,
+    transparent 74%
+  );
+
+  --text-primary: rgba(255, 255, 255, 0.96);
+  --text-secondary: rgba(255, 255, 255, 0.72);
+  --text-muted: rgba(255, 255, 255, 0.48);
+
+  /* Crisp Pure Neutral Apple TV Focus Elevation + 3D Convex Liquid Glass Inner Meniscus Shadows */
+  --focus-bg: #FFFFFF;
+  --focus-ink: #0B0B0E;
+  --shadow-glass:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.52),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.14),
+    inset 1.5px 0 2px rgba(255, 255, 255, 0.16),
+    inset -1.5px 0 2px rgba(255, 255, 255, 0.07),
+    0 14px 38px rgba(0, 0, 0, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.22);
+  --shadow-slab:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.40),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.10),
+    inset 1px 0 2px rgba(255, 255, 255, 0.12),
+    0 28px 72px rgba(0, 0, 0, 0.52),
+    0 4px 14px rgba(0, 0, 0, 0.24);
+  --shadow-poster: 0 14px 32px rgba(0, 0, 0, 0.46);
+  --shadow-poster-focus: 0 32px 64px rgba(0, 0, 0, 0.76), 0 8px 20px rgba(0, 0, 0, 0.46);
+  --shadow-focus-pill: 0 14px 34px rgba(0, 0, 0, 0.44);
+
+  /* Four Luxurious Non-Blue Realm Signature Colors */
+  /* 1. 追剧 Drama — Champagne Cinema Gold */
+  --sec-drama-fg: #F5C66D;
+  --sec-drama-solid: #E5A93C;
+  --sec-drama-tint: rgba(229, 169, 60, 0.22);
+  --sec-drama-rim: rgba(245, 198, 109, 0.54);
+
+  /* 2. 追番 Anime — Sakura Blossom Rose */
+  --sec-anime-fg: #FF85B3;
+  --sec-anime-solid: #F25590;
+  --sec-anime-tint: rgba(242, 85, 144, 0.24);
+  --sec-anime-rim: rgba(255, 133, 179, 0.54);
+
+  /* 3. 直播 Live — Vermilion Stage Ember */
+  --sec-live-fg: #FF7862;
+  --sec-live-solid: #F04A36;
+  --sec-live-tint: rgba(240, 74, 54, 0.24);
+  --sec-live-rim: rgba(255, 120, 98, 0.54);
+
+  /* 4. 电视 TV — Jade Broadcast Teal */
+  --sec-tv-fg: #4DE0C5;
+  --sec-tv-solid: #1DB99C;
+  --sec-tv-tint: rgba(29, 185, 156, 0.24);
+  --sec-tv-rim: rgba(77, 224, 197, 0.54);
+
+  /* Quiet Semantic Status (strictly independent from realm accents) */
+  --status-success-fg: #52E58E;
+  --status-success-bg: rgba(82, 229, 142, 0.16);
+  --status-warning-fg: #FBBF24;
+  --status-warning-bg: rgba(251, 191, 36, 0.16);
+  --status-error-fg: #F87171;
+  --status-error-bg: rgba(248, 113, 113, 0.18);
+  --status-info-fg: rgba(255, 255, 255, 0.80);
+  --status-info-bg: rgba(255, 255, 255, 0.10);
+}
+
+/* ---------- LIGHT THEME: MACOS 27 WARM PORCELAIN CRYSTAL LIQUID GLASS ---------- */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #F2F1EE;
+  --bg-elevated: #FFFFFF;
+  --player-bg: #050507;
+
+  /* True Apple Liquid Glass (Light) — crystal-clear water-drop refraction, ZERO opaque white boxes! */
+  --glass-fill: linear-gradient(
+    162deg,
+    rgba(255, 255, 255, 0.36) 0%,
+    rgba(255, 255, 255, 0.10) 44%,
+    rgba(255, 255, 255, 0.05) 70%,
+    rgba(255, 255, 255, 0.28) 100%
+  );
+  --glass-fill-hover: rgba(255, 255, 255, 0.48);
+  --glass-slab-fill: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.42) 0%,
+    rgba(255, 255, 255, 0.18) 48%,
+    rgba(255, 255, 255, 0.28) 100%
+  );
+  --glass-blur: blur(4px) saturate(210%) brightness(1.05);
+  --glass-slab-blur: blur(12px) saturate(200%) brightness(1.04);
+
+  --glass-rim-grad: linear-gradient(
+    132deg,
+    rgba(255, 255, 255, 1.0) 0%,
+    rgba(165, 226, 255, 0.58) 24%,
+    rgba(24, 24, 27, 0.08) 52%,
+    rgba(255, 188, 218, 0.44) 78%,
+    rgba(255, 255, 255, 0.96) 100%
+  );
+  --glass-rim-subtle: linear-gradient(
+    132deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(170, 224, 255, 0.36) 28%,
+    rgba(24, 24, 27, 0.07) 58%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  --glass-meniscus-sheen: radial-gradient(
+    115% 62% at 50% 0%,
+    rgba(255, 255, 255, 0.68) 0%,
+    rgba(255, 255, 255, 0.16) 48%,
+    transparent 74%
+  );
+
+  --text-primary: rgba(20, 20, 22, 0.94);
+  --text-secondary: rgba(20, 20, 22, 0.68);
+  --text-muted: rgba(20, 20, 22, 0.48);
+
+  --focus-bg: #141416;
+  --focus-ink: #FFFFFF;
+  --shadow-glass:
+    inset 0 2px 1px rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.58),
+    inset 1.5px 0 2px rgba(255, 255, 255, 0.62),
+    inset -1.5px 0 2px rgba(20, 20, 24, 0.06),
+    0 0 0 0.5px rgba(20, 20, 24, 0.08),
+    0 12px 30px rgba(24, 22, 18, 0.10);
+  --shadow-slab:
+    inset 0 2px 1px rgba(255, 255, 255, 0.96),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.48),
+    inset 1.5px 0 2px rgba(255, 255, 255, 0.52),
+    0 0 0 0.5px rgba(20, 20, 24, 0.07),
+    0 24px 58px rgba(24, 22, 18, 0.14);
+  --shadow-poster: 0 12px 26px rgba(24, 22, 18, 0.13);
+  --shadow-poster-focus: 0 28px 56px rgba(24, 22, 18, 0.26), 0 6px 16px rgba(24, 22, 18, 0.12);
+  --shadow-focus-pill: 0 12px 28px rgba(24, 22, 18, 0.20);
+
+  /* Four Refined Non-Blue Realm Accents (WCAG AA+ on Warm Porcelain Crystal) */
+  --sec-drama-fg: #9A6300;
+  --sec-drama-solid: #C4820A;
+  --sec-drama-tint: rgba(196, 130, 10, 0.14);
+  --sec-drama-rim: rgba(196, 130, 10, 0.36);
+
+  --sec-anime-fg: #B8235E;
+  --sec-anime-solid: #D93675;
+  --sec-anime-tint: rgba(217, 54, 117, 0.14);
+  --sec-anime-rim: rgba(217, 54, 117, 0.36);
+
+  --sec-live-fg: #C22D1C;
+  --sec-live-solid: #DC3B28;
+  --sec-live-tint: rgba(220, 59, 40, 0.14);
+  --sec-live-rim: rgba(220, 59, 40, 0.36);
+
+  --sec-tv-fg: #0B7A67;
+  --sec-tv-solid: #0F9981;
+  --sec-tv-tint: rgba(15, 153, 129, 0.14);
+  --sec-tv-rim: rgba(15, 153, 129, 0.36);
+
+  --status-success-fg: #15803D;
+  --status-success-bg: rgba(21, 128, 61, 0.12);
+  --status-warning-fg: #B45309;
+  --status-warning-bg: rgba(180, 83, 9, 0.12);
+  --status-error-fg: #B91C1C;
+  --status-error-bg: rgba(185, 28, 28, 0.12);
+  --status-info-fg: rgba(20, 20, 22, 0.72);
+  --status-info-bg: rgba(20, 20, 22, 0.065);
+}
+
+/* ---------- ACTIVE REALM ---------- */
+[data-section="drama"] { --accent-fg: var(--sec-drama-fg); --accent-solid: var(--sec-drama-solid); --accent-tint: var(--sec-drama-tint); --accent-rim: var(--sec-drama-rim); }
+[data-section="anime"] { --accent-fg: var(--sec-anime-fg); --accent-solid: var(--sec-anime-solid); --accent-tint: var(--sec-anime-tint); --accent-rim: var(--sec-anime-rim); }
+[data-section="live"]  { --accent-fg: var(--sec-live-fg);  --accent-solid: var(--sec-live-solid);  --accent-tint: var(--sec-live-tint);  --accent-rim: var(--sec-live-rim); }
+[data-section="tv"]    { --accent-fg: var(--sec-tv-fg);    --accent-solid: var(--sec-tv-solid);    --accent-tint: var(--sec-tv-tint);    --accent-rim: var(--sec-tv-rim); }
+
+/* ---------- REDUCED MOTION ---------- */
+[data-reduced-motion="true"],
+[data-reduced-motion="true"] * {
+  --dur-instant: 0ms;
+  --dur-fast: 0ms;
+  --dur-base: 50ms;
+  --dur-liquid: 60ms;
+  --dur-ambient: 80ms;
+}
+[data-reduced-motion="true"] *,
+[data-reduced-motion="true"] *::before,
+[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduced-motion="false"]) {
+    --dur-instant: 0ms;
+    --dur-fast: 0ms;
+    --dur-base: 50ms;
+    --dur-liquid: 60ms;
+    --dur-ambient: 80ms;
+  }
+  :root:not([data-reduced-motion="false"]) *,
+  :root:not([data-reduced-motion="false"]) *::before,
+  :root:not([data-reduced-motion="false"]) *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+.tabular { font-variant-numeric: tabular-nums; }
+button, input, select, textarea { font: inherit; color: inherit; }
+img { display: block; max-width: 100%; }

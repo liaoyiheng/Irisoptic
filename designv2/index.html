@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-section="drama">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Irisoptic — 三端独立交互原型入口</title>
+  <link rel="stylesheet" href="./shared/tokens.css" />
+  <style>
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 40px 24px;
+      background:
+        radial-gradient(ellipse 75% 55% at 18% 12%, rgba(229, 169, 60, 0.14), transparent 65%),
+        radial-gradient(ellipse 65% 50% at 84% 18%, rgba(242, 85, 144, 0.10), transparent 65%),
+        radial-gradient(ellipse 60% 45% at 50% 92%, rgba(29, 185, 156, 0.10), transparent 65%),
+        var(--bg-canvas);
+    }
+
+    .portal-shell {
+      width: 100%;
+      max-width: 1120px;
+    }
+
+    .portal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 34px;
+    }
+
+    .portal-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .portal-brand img {
+      width: 46px;
+      height: 46px;
+      border-radius: 13px;
+    }
+
+    .portal-title {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 760;
+      letter-spacing: -0.025em;
+    }
+
+    .portal-sub {
+      margin: 4px 0 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    .theme-pill {
+      height: 38px;
+      padding: 0 16px;
+      border-radius: 999px;
+      background: var(--glass-fill);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: var(--shadow-glass);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 140ms var(--ease-liquid), background 180ms ease, border-color 180ms ease;
+    }
+    .theme-pill:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.32);
+    }
+    .theme-pill:active {
+      transform: scale(0.95);
+    }
+    [data-theme="light"] .theme-pill {
+      border-color: rgba(15, 16, 20, 0.14);
+      background: rgba(255, 255, 255, 0.82);
+    }
+    [data-theme="light"] .theme-pill:hover {
+      background: #FFFFFF;
+      border-color: rgba(15, 16, 20, 0.24);
+    }
+
+    .portal-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+    }
+
+    @media (max-width: 900px) {
+      .portal-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .entry-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 26px 24px 24px;
+      border-radius: 28px;
+      text-decoration: none;
+      color: var(--text-primary);
+      background: var(--glass-slab-fill);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: var(--shadow-slab);
+      transition: transform 220ms var(--ease-liquid), border-color 220ms ease, box-shadow 220ms ease;
+    }
+
+    [data-theme="light"] .entry-card {
+      background: rgba(255, 255, 255, 0.78);
+      border-color: rgba(255, 255, 255, 0.90);
+      box-shadow: 0 18px 42px rgba(15, 18, 28, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    }
+
+    .entry-card:hover {
+      transform: translateY(-6px);
+      border-color: var(--card-accent, var(--accent-solid));
+    }
+    .entry-card:active {
+      transform: translateY(-2px) scale(0.985);
+    }
+
+    .entry-badge {
+      align-self: flex-start;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      background: var(--card-tint);
+      color: var(--card-accent);
+    }
+
+    .entry-name {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 740;
+      letter-spacing: -0.02em;
+    }
+
+    .entry-desc {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+      flex: 1;
+    }
+
+    .entry-points {
+      margin: 0;
+      padding: 12px 0 4px 16px;
+      font-size: 12.5px;
+      line-height: 1.75;
+      color: var(--text-muted);
+      border-top: 1px solid rgba(128, 128, 136, 0.16);
+    }
+
+    .entry-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 680;
+      background: var(--card-accent);
+      color: #0B0B0E;
+    }
+
+    [data-theme="light"] .entry-cta {
+      color: #FFFFFF;
+    }
+
+    .portal-foot {
+      margin-top: 26px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="portal-shell">
+    <header class="portal-head">
+      <div class="portal-brand">
+        <img id="p-logo" src="./shared/assets/brand/brand_mark_transparent_dark.png" alt="Irisoptic" />
+        <div>
+          <h1 class="portal-title">Irisoptic v2</h1>
+          <p class="portal-sub">统一 Apple Liquid Glass 设计语言 · 三端完全原生架构（非响应式缩放）</p>
+        </div>
+      </div>
+      <button id="p-theme" class="theme-pill" type="button">切换浅色主题</button>
+    </header>
+
+    <main class="portal-grid">
+      <a class="entry-card" href="./tv/" style="--card-accent:#E5A93C;--card-tint:rgba(229,169,60,0.18)">
+        <span class="entry-badge">10-FOOT LIVING ROOM · 遥控器主导</span>
+        <h2 class="entry-name">Android TV</h2>
+        <p class="entry-desc">客厅 10 英尺大屏沉浸影院：顶部悬浮液态玻璃岛、方向键焦点漫游、居中球面水晶全屏播放器与电视直选台。</p>
+        <ul class="entry-points">
+          <li>方向键 / 确认 / 返回 / 菜单完整遥控器导航</li>
+          <li>直播对称 16:9 舞台与 SimpleLive 独立平台目录</li>
+          <li>电视端专注接收投屏与局域网收词，不发起投出</li>
+        </ul>
+        <span class="entry-cta"><span>进入 Android TV 原型</span><span>→</span></span>
+      </a>
+
+      <a class="entry-card" href="./mobile/" style="--card-accent:#F25590;--card-tint:rgba(242,85,144,0.18)">
+        <span class="entry-badge">THUMB &amp; SPLIT-VIEW · 手机 + 平板</span>
+        <h2 class="entry-name">Android Mobile &amp; Tablet</h2>
+        <p class="entry-desc">手机单手拇指热区底部悬浮液态玻璃岛 + 独立搜索球，旋转横屏不丢进度；平板自动切换左侧导航栏与双栏影厅。</p>
+        <ul class="entry-points">
+          <li>长按 2× 松手还原、左滑亮度 / 右滑音量 / 横滑进度</li>
+          <li>点播与电视投屏发射、常驻迷你遥控条与局域网发词给 TV</li>
+          <li>内置手机竖屏 / 横屏 / 平板宽屏与模拟软键盘切换验证</li>
+        </ul>
+        <span class="entry-cta"><span>进入 Mobile &amp; Tablet 原型</span><span>→</span></span>
+      </a>
+
+      <a class="entry-card" href="./desktop/" style="--card-accent:#1DB99C;--card-tint:rgba(29,185,156,0.18)">
+        <span class="entry-badge">WINDOWS NATIVE · 键鼠高密度</span>
+        <h2 class="entry-name">Windows Desktop</h2>
+        <p class="entry-desc">可折叠左侧液态玻璃边栏、Ctrl+K 全局搜索、悬停快捷操作、桌面 7 列周番看板与三栏 IPTV 专业控制台。</p>
+        <ul class="entry-points">
+          <li>窗口影院 ↔ 全屏无缝切换，支持进度条悬停预览</li>
+          <li>输入框严格隔离热键，Escape 逐层退回并恢复滚动位置</li>
+          <li>同时演示投出到客厅 TV 与开启桌面接收后的手机投入接管</li>
+        </ul>
+        <span class="entry-cta"><span>进入 Windows Desktop 原型</span><span>→</span></span>
+      </a>
+    </main>
+
+    <footer class="portal-foot">
+      注：本原型采用内建演示资料库、模拟多站并发检索、模拟画布播放与局域网投屏状态机；实际媒体解码与硬件能力由各端原生实现承接。
+    </footer>
+  </div>
+
+  <script type="module">
+    import { initLiquidGlassFilters } from './shared/core/liquid_glass.js';
+    initLiquidGlassFilters();
+    const btn = document.getElementById('p-theme');
+    const logo = document.getElementById('p-logo');
+    const sync = (t, persist = false) => {
+      document.documentElement.setAttribute('data-theme', t);
+      btn.textContent = t === 'dark' ? '切换浅色主题' : '切换深色主题';
+      logo.src = t === 'dark'
+        ? './shared/assets/brand/brand_mark_transparent_dark.png'
+        : './shared/assets/brand/brand_mark_transparent_light.png';
+      if (persist) {
+        try {
+          localStorage.setItem('irisoptic_v2_portal_theme', t);
+          for (const p of ['tv', 'mobile', 'desktop']) {
+            const key = `irisoptic_v2_state_${p}`;
+            const raw = localStorage.getItem(key);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed && typeof parsed === 'object') {
+                parsed.theme = t;
+                localStorage.setItem(key, JSON.stringify(parsed));
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    };
+    try {
+      const savedTheme = localStorage.getItem('irisoptic_v2_portal_theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') sync(savedTheme, false);
+    } catch (_) {}
+    btn.addEventListener('click', () => {
+      sync(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark', true);
+    });
+  </script>
+</body>
+</html>

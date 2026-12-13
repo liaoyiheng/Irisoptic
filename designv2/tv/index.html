@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-section="drama" data-reduced-motion="false">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Irisoptic TV</title>
+  <link rel="stylesheet" href="../shared/tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="tv-app" class="tv-app">
+    <!-- Full-Bleed Unobstructed Cinema Canvas -->
+    <div id="ambient-stage" class="ambient-stage" aria-hidden="true">
+      <div id="ambient-a" class="ambient-layer is-active"></div>
+      <div id="ambient-b" class="ambient-layer"></div>
+      <div class="ambient-veil"></div>
+    </div>
+
+    <!-- Floating Crystal Liquid Glass Top Navigation (True Apple tvOS 27) -->
+    <header id="tv-dock" class="tv-dock" role="banner">
+      <!-- Pure Floating Brand Mark (No boxy pill wrapper!) -->
+      <div class="dock-brand">
+        <img id="dock-brand-img" class="dock-brand-img" src="../shared/assets/brand/brand_mark_transparent_dark.png" alt="Irisoptic" />
+        <span class="dock-brand-name">Irisoptic</span>
+      </div>
+
+      <!-- Center Crystal Liquid Glass 4-Realm Capsule -->
+      <nav class="dock-capsule lg-glass" aria-label="主栏目" data-focus-zone="dock">
+        <div id="dock-glider" class="dock-glider" aria-hidden="true"></div>
+        <button class="dock-tab" data-focusable="true" data-focus-zone="dock" data-focus-id="dock-drama" data-action="nav-route" data-route="drama" data-realm="drama">追剧</button>
+        <button class="dock-tab" data-focusable="true" data-focus-zone="dock" data-focus-id="dock-anime" data-action="nav-route" data-route="anime" data-realm="anime">追番</button>
+        <button class="dock-tab" data-focusable="true" data-focus-zone="dock" data-focus-id="dock-live" data-action="nav-route" data-route="live" data-realm="live">直播</button>
+        <button class="dock-tab" data-focusable="true" data-focus-zone="dock" data-focus-id="dock-tv" data-action="nav-route" data-route="tv" data-realm="tv">电视</button>
+      </nav>
+
+      <!-- Right Crystal Liquid Glass Utility Pill -->
+      <div class="dock-utils" data-focus-zone="dock">
+        <div class="dock-orb-group lg-glass">
+          <button class="dock-icon-btn" data-focusable="true" data-focus-zone="dock" data-focus-id="dock-search" data-action="nav-route" data-route="search" aria-label="搜索" title="搜索"></button>
+          <button class="dock-icon-btn" data-focusable="true" data-focus-zone="dock" data-focus-id="dock-library" data-action="nav-route" data-route="library" aria-label="收藏与历史" title="收藏与历史"></button>
+          <button class="dock-icon-btn" data-focusable="true" data-focus-zone="dock" data-focus-id="dock-settings" data-action="nav-route" data-route="settings" aria-label="设置" title="设置"></button>
+        </div>
+        <span id="dock-clock" class="dock-clock tabular">06:30</span>
+      </div>
+    </header>
+
+    <!-- Full-Bleed Vertical Cinema Stage -->
+    <main id="tv-stage" class="tv-stage" tabindex="-1"></main>
+
+    <!-- Fullscreen 16:9 Cinema Player Layer -->
+    <section id="tv-player-layer" class="tv-player-layer" aria-hidden="true"></section>
+
+    <!-- Floating Crystal Liquid Glass Control Center Slabs & Modals -->
+    <div id="tv-overlay-layer" class="tv-overlay-layer" aria-hidden="true"></div>
+
+    <!-- Incoming Cast Receiver Takeover Layer -->
+    <div id="tv-cast-takeover" class="tv-cast-takeover" aria-hidden="true"></div>
+
+    <!-- Floating Liquid Glass Toasts -->
+    <div id="tv-toast-layer" class="tv-toast-layer" aria-live="polite"></div>
+
+    <!-- Discreet F2 Remote & Acceptance Drawer -->
+    <button id="tv-lab-trigger" class="tv-lab-trigger" type="button" title="按 F2 打开遥控器与演示工具">F2</button>
+    <aside id="tv-lab-drawer" class="tv-lab-drawer lg-slab" aria-hidden="true"></aside>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

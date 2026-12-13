@@ -1,0 +1,21 @@
+{
+  "scenario": "change-episode-and-retry",
+  "initial": {"requestId":0,"phase":"idle","activeEpisode":null,"confirmedEpisode":null,"errorCode":null},
+  "steps": [
+    {"input":{"type":"select","siteKey":"sample","itemKey":"series-7","lineKey":"main","episodeKey":"ep1"},"expected":{"requestId":1,"phase":"resolving","activeEpisode":"ep1","confirmedEpisode":null,"errorCode":null},"commits":[]},
+    {"input":{"type":"resolved","requestId":1},"expected":{"requestId":1,"phase":"waitingFirstFrame","activeEpisode":"ep1","confirmedEpisode":null,"errorCode":null},"commits":[]},
+    {"input":{"type":"firstFrame","requestId":1},"expected":{"requestId":1,"phase":"playing","activeEpisode":"ep1","confirmedEpisode":"ep1","errorCode":null},"commits":[{"requestId":1,"episodeKey":"ep1"}]},
+    {"input":{"type":"select","siteKey":"sample","itemKey":"series-7","lineKey":"main","episodeKey":"ep2"},"expected":{"requestId":2,"phase":"resolving","activeEpisode":"ep2","confirmedEpisode":"ep1","errorCode":null},"commits":[]},
+    {"input":{"type":"firstFrame","requestId":1},"expected":{"requestId":2,"phase":"resolving","activeEpisode":"ep2","confirmedEpisode":"ep1","errorCode":null},"commits":[]},
+    {"input":{"type":"failed","requestId":2,"errorCode":"SITE_UNAVAILABLE"},"expected":{"requestId":2,"phase":"failed","activeEpisode":"ep2","confirmedEpisode":"ep1","errorCode":"SITE_UNAVAILABLE"},"commits":[]},
+    {"input":{"type":"retry"},"expected":{"requestId":3,"phase":"resolving","activeEpisode":"ep2","confirmedEpisode":"ep1","errorCode":null},"commits":[]},
+    {"input":{"type":"resolved","requestId":3},"expected":{"requestId":3,"phase":"waitingFirstFrame","activeEpisode":"ep2","confirmedEpisode":"ep1","errorCode":null},"commits":[]},
+    {"input":{"type":"failed","requestId":2,"errorCode":"SITE_UNAVAILABLE"},"expected":{"requestId":3,"phase":"waitingFirstFrame","activeEpisode":"ep2","confirmedEpisode":"ep1","errorCode":null},"commits":[]},
+    {"input":{"type":"firstFrame","requestId":3},"expected":{"requestId":3,"phase":"playing","activeEpisode":"ep2","confirmedEpisode":"ep2","errorCode":null},"commits":[{"requestId":3,"episodeKey":"ep2"}]},
+    {"input":{"type":"firstFrame","requestId":3},"expected":{"requestId":3,"phase":"playing","activeEpisode":"ep2","confirmedEpisode":"ep2","errorCode":null},"commits":[]}
+  ],
+  "lineSwitchCases": [
+    {"from":{"lineKey":"main","episodeKey":"ep2","positionMs":300000},"to":{"lineKey":"backup","episodes":[{"episodeKey":"b2","name":"第2集"},{"episodeKey":"b1","name":"第1集"}]},"selectedName":"第2集","durationMs":1440000,"seekWindow":{"startMs":0,"endMs":1440000},"expected":{"episodeKey":"b2","canSeek":true,"seekCallsMs":[300000]}},
+    {"from":{"lineKey":"main","episodeKey":"ep2","positionMs":300000},"to":{"lineKey":"backup","episodes":[{"episodeKey":"b2","name":"第2集"},{"episodeKey":"b1","name":"第1集"}]},"selectedName":"第2集","durationMs":1440000,"seekWindow":null,"expected":{"episodeKey":"b2","canSeek":false,"seekCallsMs":[]}}
+  ]
+}

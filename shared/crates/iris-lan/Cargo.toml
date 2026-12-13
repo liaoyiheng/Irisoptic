@@ -1,0 +1,21 @@
+[package]
+name = "iris-lan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iris-model.workspace = true
+axum.workspace = true
+http-body-util.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+hex.workspace = true
+rand.workspace = true
+socket2.workspace = true
+parking_lot.workspace = true

@@ -1,0 +1,11 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size android:width="160dp" android:height="90dp" />
+            <solid android:color="#11182A" />
+        </shape>
+    </item>
+    <item android:width="128dp" android:height="58dp" android:gravity="center">
+        <bitmap android:gravity="fill" android:src="@drawable/iris_brand_mark_dark" />
+    </item>
+</layer-list>

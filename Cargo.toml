@@ -1,0 +1,88 @@
+[workspace]
+resolver = "3"
+members = [
+    "shared/crates/iris-model",
+    "shared/crates/iris-net",
+    "shared/crates/iris-store",
+    "shared/crates/iris-catalog",
+    "shared/crates/iris-pan",
+    "shared/crates/iris-source-pack",
+    "shared/crates/iris-live",
+    "shared/crates/iris-iptv",
+    "shared/crates/iris-media-proxy",
+    "shared/crates/iris-playback",
+    "shared/crates/iris-lan",
+    "shared/crates/iris-core",
+    "shared/crates/iris-ffi",
+    "shared/crates/iris-desktop-bridge",
+    "tools/uniffi-bindgen",
+    "tools/integration",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+# Internal crates
+iris-model = { path = "shared/crates/iris-model" }
+iris-net = { path = "shared/crates/iris-net" }
+iris-store = { path = "shared/crates/iris-store" }
+iris-catalog = { path = "shared/crates/iris-catalog" }
+iris-pan = { path = "shared/crates/iris-pan" }
+iris-source-pack = { path = "shared/crates/iris-source-pack" }
+iris-live = { path = "shared/crates/iris-live" }
+iris-iptv = { path = "shared/crates/iris-iptv" }
+iris-media-proxy = { path = "shared/crates/iris-media-proxy" }
+iris-playback = { path = "shared/crates/iris-playback" }
+iris-lan = { path = "shared/crates/iris-lan" }
+iris-core = { path = "shared/crates/iris-core" }
+
+# Async & networking
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "signal"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+async-trait = "0.1.92"
+futures-util = "0.3.34"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "http2", "json", "stream", "gzip", "deflate", "cookies"] }
+axum = { version = "0.8.9" }
+http = "1.6.0"
+http-body-util = "0.1.5"
+bytes = "1.12.2"
+socket2 = { version = "0.6.5", features = ["all"] }
+if-addrs = "0.13.4"
+
+# Data, storage & parsing
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+rusqlite = { version = "0.34.0", features = ["bundled"] }
+quick-xml = "0.37.5"
+url = { version = "2.5.9", features = ["serde"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+regex = "1.13.2"
+flate2 = "1.1.11"
+
+# Crypto, IDs & runtime
+sha2 = "0.10.9"
+hmac = "0.12.1"
+md-5 = "0.10.6"
+aes = "0.8.4"
+cbc = "0.1.2"
+cipher = { version = "0.4.4", features = ["block-padding"] }
+scraper = "0.26.0"
+hex = "0.4.3"
+base64 = "0.22.1"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+rand = "0.9.5"
+thiserror = "2.0.21"
+parking_lot = "0.12.5"
+tracing = "0.1.44"
+rquickjs = { version = "0.14.0", features = ["futures"] }
+uniffi = "0.29.5"
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Credentials", "Win32_Foundation"] }
+tempfile = "3.27.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

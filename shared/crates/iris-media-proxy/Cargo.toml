@@ -1,0 +1,19 @@
+[package]
+name = "iris-media-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iris-model.workspace = true
+iris-net.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true

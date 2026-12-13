@@ -1,0 +1,21 @@
+[package]
+name = "iris-iptv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iris-model.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+hex.workspace = true
+parking_lot.workspace = true
+quick-xml.workspace = true
+regex.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

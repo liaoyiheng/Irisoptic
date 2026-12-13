@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>电视搜索输入</title>
+<form id="search">
+  <p><label for="text">在电视上搜索</label></p>
+  <textarea id="text" required rows="4" cols="32"></textarea>
+  <p><button type="submit">发送</button></p>
+</form>
+<p id="status" role="status"></p>
+<script>
+const token = location.hash.slice(1);
+const form = document.querySelector('#search');
+const text = document.querySelector('#text');
+const status = document.querySelector('#status');
+const button = form.querySelector('button');
+let pending;
+function requestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+}
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!token) { status.textContent = '请重新扫描电视上的二维码。'; return; }
+  if (!text.value.trim() || Array.from(text.value).length > 256) {
+    status.textContent = '请输入 1 到 256 个字符。'; return;
+  }
+  if (pending?.text !== text.value) pending = { token, submissionId: requestId(), text: text.value };
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/search-input', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pending),
+    });
+    if (response.ok) {
+      status.textContent = '已发送到电视。';
+      text.disabled = true;
+      return;
+    }
+    status.textContent = ({400: '请输入有效文本。', 403: '请重新扫码。', 410: '此二维码已失效。',
+      413: '内容太长。', 429: '请稍后重试。'})[response.status] ?? '发送失败，请重试。';
+  } catch { status.textContent = '连接中断，请重试。'; }
+  button.disabled = false;
+});
+</script>
+</html>

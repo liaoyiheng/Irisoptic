@@ -1,0 +1,32 @@
+{
+  "sampleDate": "2026-12-05",
+  "bilibiliCategory": {
+    "id": "86",
+    "parent_id": "2",
+    "name": "英雄联盟",
+    "pic": "https://i0.hdslb.com/bfs/vc/0e808167886ad2299971ea49aade69b3663db9b9.png"
+  },
+  "douyuCategory": {
+    "cate1Id": 1,
+    "cate2Id": 1,
+    "cate2Name": "英雄联盟",
+    "icon": "https://sta-op.douyucdn.cn/dycatr/1de1ea5215b513cf4f5b3c326f5f9657.png"
+  },
+  "douyuRoom": {
+    "rid": 6979222,
+    "rn": "小众宝藏结晶直播间 6657",
+    "nn": "玩机器丶Machine",
+    "rs16": "https://rpic.douyucdn.cn/live-cover/coverupdate/2026/11/24/baf796d4429b7e9d6c2993dfc87b9e5c.png/dy1",
+    "cid2": 6,
+    "c2name": "CS2",
+    "ol": 8032015
+  },
+  "huyaRoom": {
+    "profileRoom": "10188",
+    "introduction": "够爷们",
+    "nick": "DANK1NG",
+    "gameFullName": "CS2",
+    "totalCount": "9052429",
+    "screenshot": "https://anchorpost.msstatic.com/cdnimage/anchorpost/1009/21/d479da7839241ade1e136d7324df4f_862_1795453392.jpg?spformat=png,webp"
+  }
+}

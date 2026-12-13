@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#07151D"/>
+      <stop offset="50%" stop-color="#0C2430"/>
+      <stop offset="100%" stop-color="#0A141E"/>
+    </linearGradient>
+    <radialGradient id="orb1" cx="0.72" cy="0.34" r="0.52">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.36"/>
+      <stop offset="60%" stop-color="#0F766E" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#07151D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orb2" cx="0.22" cy="0.68" r="0.45">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#07151D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="desk" x1="0" y1="540" x2="1280" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#132D3B" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#081219" stop-opacity="0.98"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="720" fill="url(#bg)"/>
+  <rect width="1280" height="720" fill="url(#orb1)"/>
+  <rect width="1280" height="720" fill="url(#orb2)"/>
+  <g opacity="0.26" stroke="#5EEAD4" stroke-width="1.2">
+    <ellipse cx="860" cy="300" rx="340" ry="150"/>
+    <ellipse cx="860" cy="300" rx="250" ry="150"/>
+    <ellipse cx="860" cy="300" rx="150" ry="150"/>
+    <line x1="480" y1="300" x2="1240" y2="300"/>
+    <line x1="860" y1="120" x2="860" y2="480"/>
+    <path d="M560 220 Q860 265 1160 220"/>
+    <path d="M560 380 Q860 335 1160 380"/>
+  </g>
+  <g opacity="0.16" stroke="#FFFFFF" stroke-width="1">
+    <line x1="0" y1="120" x2="1280" y2="120"/>
+    <line x1="0" y1="520" x2="1280" y2="520"/>
+    <line x1="320" y1="0" x2="320" y2="720"/>
+    <line x1="960" y1="0" x2="960" y2="720"/>
+  </g>
+  <path d="M120 556 C380 510 900 510 1160 556 L1280 720 L0 720 Z" fill="url(#desk)"/>
+  <path d="M160 554 C420 516 860 516 1120 554" stroke="#5EEAD4" stroke-opacity="0.55" stroke-width="2.5"/>
+  <rect x="84" y="88" width="248" height="360" rx="22" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <rect x="112" y="128" width="160" height="10" rx="5" fill="#5EEAD4" fill-opacity="0.55"/>
+  <rect x="112" y="156" width="192" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.22"/>
+  <rect x="112" y="178" width="144" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.14"/>
+  <circle cx="860" cy="300" r="8" fill="#5EEAD4"/>
+  <circle cx="980" cy="252" r="5" fill="#FBBF24"/>
+  <circle cx="715" cy="336" r="5" fill="#60A5FA"/>
+</svg>

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="320" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#31231E"/>
+      <stop offset="100%" stop-color="#110E0D"/>
+    </linearGradient>
+    <radialGradient id="rim" cx="0.3" cy="0.22" r="0.62">
+      <stop offset="0%" stop-color="#FF7862" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#110E0D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="skin" x1="120" y1="90" x2="200" y2="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F6D7C2"/>
+      <stop offset="100%" stop-color="#CFA084"/>
+    </linearGradient>
+  </defs>
+  <rect width="320" height="320" fill="url(#bg)"/>
+  <rect width="320" height="320" fill="url(#rim)"/>
+  <!-- Bob hair -->
+  <path d="M100 132 C98 78 128 52 160 52 C192 52 222 78 220 132 L222 192 C202 204 118 204 98 192 Z" fill="#231917"/>
+  <path d="M60 320 C70 254 106 228 160 228 C214 228 250 254 260 320 Z" fill="#8C372B"/>
+  <path d="M144 186 H176 V232 H144 Z" fill="#D5A386"/>
+  <path d="M118 124 C118 88 202 88 202 124 C202 166 184 196 160 196 C136 196 118 166 118 124 Z" fill="url(#skin)"/>
+  <path d="M114 122 C118 76 140 66 162 66 C186 66 204 82 206 122 C194 98 178 92 154 96 C134 98 122 108 114 122 Z" fill="#1F1614"/>
+  <ellipse cx="141" cy="135" rx="6" ry="4" fill="#1E1716"/>
+  <ellipse cx="179" cy="135" rx="6" ry="4" fill="#1E1716"/>
+  <circle cx="139.5" cy="133.5" r="1.5" fill="#FFFFFF"/>
+  <circle cx="177.5" cy="133.5" r="1.5" fill="#FFFFFF"/>
+  <path d="M148 170 Q160 177 172 170" stroke="#B5544E" stroke-width="3" stroke-linecap="round"/>
+</svg>

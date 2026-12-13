@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="320" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22252A"/>
+      <stop offset="100%" stop-color="#0D0E12"/>
+    </linearGradient>
+    <radialGradient id="rim" cx="0.72" cy="0.22" r="0.65">
+      <stop offset="0%" stop-color="#E5A93C" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0D0E12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="skin" x1="120" y1="90" x2="205" y2="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E8C2A4"/>
+      <stop offset="100%" stop-color="#AE7D5F"/>
+    </linearGradient>
+  </defs>
+  <rect width="320" height="320" fill="url(#bg)"/>
+  <rect width="320" height="320" fill="url(#rim)"/>
+  <!-- Shoulders / Turtleneck + Blazer -->
+  <path d="M48 320 C58 248 98 220 160 220 C222 220 262 248 272 320 Z" fill="#1F2229"/>
+  <path d="M132 216 H188 V264 C188 274 132 274 132 264 Z" fill="#14161B"/>
+  <!-- Neck -->
+  <path d="M140 184 H180 V222 H140 Z" fill="#BC8B6D"/>
+  <!-- Face -->
+  <path d="M114 118 C114 78 206 78 206 118 C206 164 190 198 160 198 C130 198 114 164 114 118 Z" fill="url(#skin)"/>
+  <!-- Short combed dark hair with slight silver temple -->
+  <path d="M110 120 C108 72 134 52 162 52 C194 52 212 76 210 120 C204 96 192 84 160 84 C132 84 118 96 110 120 Z" fill="#191B20"/>
+  <path d="M112 110 C114 98 118 92 124 89" stroke="#9CA3AF" stroke-opacity="0.55" stroke-width="3" stroke-linecap="round"/>
+  <!-- Glasses (Director signature!) -->
+  <rect x="125" y="122" width="30" height="22" rx="6" stroke="#D4AF37" stroke-opacity="0.85" stroke-width="2.4" fill="#FFFFFF" fill-opacity="0.06"/>
+  <rect x="165" y="122" width="30" height="22" rx="6" stroke="#D4AF37" stroke-opacity="0.85" stroke-width="2.4" fill="#FFFFFF" fill-opacity="0.06"/>
+  <path d="M155 131 H165" stroke="#D4AF37" stroke-opacity="0.85" stroke-width="2.2"/>
+  <!-- Eyes -->
+  <ellipse cx="140" cy="133" rx="4.5" ry="3.2" fill="#18181B"/>
+  <ellipse cx="180" cy="133" rx="4.5" ry="3.2" fill="#18181B"/>
+  <circle cx="139" cy="132" r="1.2" fill="#FFFFFF"/>
+  <circle cx="179" cy="132" r="1.2" fill="#FFFFFF"/>
+  <!-- Subtle beard & mouth -->
+  <path d="M138 176 Q160 194 182 176" stroke="#2D2522" stroke-opacity="0.35" stroke-width="10" stroke-linecap="round"/>
+  <path d="M148 171 Q160 175 172 171" stroke="#8C5944" stroke-width="2.6" stroke-linecap="round"/>
+</svg>

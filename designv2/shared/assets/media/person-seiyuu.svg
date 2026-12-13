@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="320" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#351E2E"/>
+      <stop offset="55%" stop-color="#1E1420"/>
+      <stop offset="100%" stop-color="#110D14"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.28" cy="0.24" r="0.65">
+      <stop offset="0%" stop-color="#FF85B3" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#1E1420" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="skin" x1="120" y1="90" x2="200" y2="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBE0D0"/>
+      <stop offset="100%" stop-color="#E2B29C"/>
+    </linearGradient>
+  </defs>
+  <rect width="320" height="320" fill="url(#bg)"/>
+  <rect width="320" height="320" fill="url(#glow)"/>
+  <circle cx="246" cy="84" r="28" fill="#FF85B3" fill-opacity="0.14"/>
+  <!-- Long silky wavy hair -->
+  <path d="M90 140 C86 78 122 48 160 48 C198 48 234 78 230 140 L242 252 C214 270 106 270 78 252 Z" fill="#2A1D24"/>
+  <!-- Soft cream sweater -->
+  <path d="M62 320 C72 254 106 228 160 228 C214 228 248 254 258 320 Z" fill="#F2E7E4"/>
+  <path d="M128 228 Q160 256 192 228" stroke="#E2B29C" stroke-width="4" fill="none"/>
+  <!-- Neck & Face -->
+  <path d="M144 186 H176 V232 H144 Z" fill="#E0AF98"/>
+  <path d="M118 126 C118 88 202 88 202 126 C202 168 184 196 160 196 C136 196 118 168 118 126 Z" fill="url(#skin)"/>
+  <!-- Soft anime/seiyuu bangs -->
+  <path d="M114 126 C116 78 138 64 160 64 C182 64 204 78 206 126 C196 102 184 92 172 96 C164 108 148 108 138 96 C126 98 118 110 114 126 Z" fill="#261920"/>
+  <!-- Bright warm eyes -->
+  <ellipse cx="141" cy="136" rx="7" ry="5.2" fill="#2A1B24"/>
+  <ellipse cx="179" cy="136" rx="7" ry="5.2" fill="#2A1B24"/>
+  <circle cx="138.5" cy="134" r="2" fill="#FFFFFF"/>
+  <circle cx="176.5" cy="134" r="2" fill="#FFFFFF"/>
+  <circle cx="144" cy="138" r="1.2" fill="#FF85B3"/>
+  <circle cx="182" cy="138" r="1.2" fill="#FF85B3"/>
+  <!-- Blush & smile -->
+  <ellipse cx="131" cy="150" rx="8" ry="4" fill="#FF85B3" fill-opacity="0.26"/>
+  <ellipse cx="189" cy="150" rx="8" ry="4" fill="#FF85B3" fill-opacity="0.26"/>
+  <path d="M149 169 Q160 178 171 169" stroke="#C86A74" stroke-width="2.8" stroke-linecap="round"/>
+</svg>

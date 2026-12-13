@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="320" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A2628"/>
+      <stop offset="100%" stop-color="#0D1114"/>
+    </linearGradient>
+    <radialGradient id="rim" cx="0.7" cy="0.24" r="0.62">
+      <stop offset="0%" stop-color="#4DE0C5" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#0D1114" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="skin" x1="120" y1="90" x2="200" y2="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ECC7AA"/>
+      <stop offset="100%" stop-color="#B98768"/>
+    </linearGradient>
+  </defs>
+  <rect width="320" height="320" fill="url(#bg)"/>
+  <rect width="320" height="320" fill="url(#rim)"/>
+  <path d="M52 320 C62 252 102 224 160 224 C218 224 258 252 268 320 Z" fill="#232D32"/>
+  <path d="M138 224 L160 274 L182 224" fill="#D5DDD9"/>
+  <path d="M142 186 H178 V226 H142 Z" fill="#C49375"/>
+  <path d="M116 122 C116 82 204 82 204 122 C204 166 188 198 160 198 C132 198 116 166 116 122 Z" fill="url(#skin)"/>
+  <!-- Messy textured hair -->
+  <path d="M112 124 C108 74 134 54 164 54 C194 54 214 78 208 124 C202 98 190 88 176 92 C164 84 146 88 134 94 C122 98 116 110 112 124 Z" fill="#181C20"/>
+  <path d="M131 124 Q141 120 151 124" stroke="#232020" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M169 124 Q179 120 189 124" stroke="#232020" stroke-width="2.8" stroke-linecap="round"/>
+  <ellipse cx="141" cy="136" rx="5.5" ry="3.8" fill="#1A1A1D"/>
+  <ellipse cx="179" cy="136" rx="5.5" ry="3.8" fill="#1A1A1D"/>
+  <circle cx="139.5" cy="134.8" r="1.4" fill="#FFFFFF"/>
+  <circle cx="177.5" cy="134.8" r="1.4" fill="#FFFFFF"/>
+  <path d="M149 170 Q160 175 171 170" stroke="#9B6352" stroke-width="2.6" stroke-linecap="round"/>
+</svg>

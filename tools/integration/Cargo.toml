@@ -1,0 +1,21 @@
+[package]
+name = "iris-integration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iris-core.workspace = true
+iris-desktop-bridge = { path = "../../shared/crates/iris-desktop-bridge" }
+iris-ffi = { path = "../../shared/crates/iris-ffi" }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+iris-model.workspace = true
+iris-net.workspace = true
+iris-pan.workspace = true
+iris-source-pack.workspace = true
+reqwest.workspace = true
+tokio.workspace = true

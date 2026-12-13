@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-section="drama" data-reduced-motion="false">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Irisoptic — Windows Desktop</title>
+  <link rel="stylesheet" href="../shared/tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="d-app" class="d-app">
+    <!-- Subtle Optical Ambient Backdrop (Zero GPU Blur Stutter) -->
+    <div class="d-ambient" aria-hidden="true">
+      <div id="d-ambient-a" class="d-ambient-layer is-active"></div>
+      <div id="d-ambient-b" class="d-ambient-layer"></div>
+      <div class="d-ambient-veil"></div>
+    </div>
+
+    <!-- Collapsible Apple Liquid Glass Left Navigation Sidebar (w/ Sliding Active Capsule) -->
+    <aside id="d-sidebar" class="d-sidebar lg-glass" aria-label="桌面主导航"></aside>
+
+    <!-- Main Desktop Workspace Column -->
+    <div class="d-workspace">
+      <!-- Native Desktop Titlebar: History Arrows + Breadcrumbs + Ctrl+K Command Palette + Fluent Window Controls -->
+      <header id="d-titlebar" class="d-titlebar"></header>
+
+      <!-- Scrollable Desktop Content Stage -->
+      <main id="d-stage" class="d-stage" tabindex="-1"></main>
+
+      <!-- Native Desktop Bottom Live Telemetry Status Bar -->
+      <footer id="d-statusbar" class="d-statusbar" aria-label="桌面运行状态栏"></footer>
+
+      <!-- Active Cast Sender / Desktop Receiver Mini Status Bar (bottom-right floating glass pill) -->
+      <div id="d-cast-dock" class="d-cast-dock" aria-hidden="true"></div>
+    </div>
+
+    <!-- Centered Spotlight / Raycast-Style Liquid Glass Command Palette (Ctrl+K) -->
+    <div id="d-cmd-layer" class="d-cmd-layer" aria-hidden="true"></div>
+
+    <!-- True Fullscreen Cinema / Live / TV / Cast Receiver Player Overlay -->
+    <section id="d-full-player" class="d-full-player" aria-hidden="true"></section>
+
+    <!-- Desktop Modal / Popover / Right Drawer Layer -->
+    <div id="d-modal-layer" class="d-modal-layer" aria-hidden="true"></div>
+
+    <!-- Floating Liquid Glass Toasts -->
+    <div id="d-toast-layer" class="d-toast-layer" aria-live="polite"></div>
+
+    <!-- Native Desktop Right-Click Context Menu -->
+    <div id="d-ctx-menu" class="d-ctx-menu" role="menu" aria-hidden="true"></div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-section="drama" data-reduced-motion="false" data-form="phone">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Irisoptic Mobile &amp; Tablet</title>
+  <link rel="stylesheet" href="../shared/tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Discreet Reviewer Form-Factor Stage Bar (visible ONLY on desktop preview screens > 920px; hidden on real mobile devices!) -->
+  <div id="m-preview-toolbar" class="m-preview-toolbar lg-glass" role="toolbar" aria-label="移动端形态切换">
+    <div class="m-pt-brand">
+      <img id="m-pt-logo" src="../shared/assets/brand/brand_mark_transparent_dark.png" alt="Irisoptic" width="20" height="20" />
+      <span>Mobile &amp; Tablet 交互原型</span>
+    </div>
+    <div class="m-pt-group" role="group" aria-label="设备形态">
+      <button class="m-pt-btn is-active" data-form-mode="phone" title="手机竖屏 412×892">手机竖屏</button>
+      <button class="m-pt-btn" data-form-mode="landscape" title="手机横屏 892×412">手机横屏</button>
+      <button class="m-pt-btn" data-form-mode="tablet" title="平板宽屏 1180×820">平板宽屏</button>
+      <button class="m-pt-btn" data-form-mode="fluid" title="铺满当前浏览器窗口">自适应满窗</button>
+    </div>
+    <div class="m-pt-group">
+      <button id="m-pt-theme" class="m-pt-btn" data-action="toggle-theme">深色</button>
+      <button id="m-pt-ime" class="m-pt-btn" data-action="toggle-sim-ime">模拟软键盘</button>
+      <a class="m-pt-btn" href="../tv/" title="切换至 Android TV 原型">TV</a>
+      <a class="m-pt-btn" href="../desktop/" title="切换至 Windows 桌面原型">Desktop</a>
+    </div>
+  </div>
+
+  <!-- Device Viewport Shell (Phone Portrait / Phone Landscape / Tablet Wide / Full Native Touch) -->
+  <div id="m-device-host" class="m-device-host is-phone">
+    <div id="m-app" class="m-app">
+      <!-- Subtle Ambient Backdrop -->
+      <div class="m-ambient" aria-hidden="true">
+        <div id="m-ambient-a" class="m-ambient-layer is-active"></div>
+        <div id="m-ambient-b" class="m-ambient-layer"></div>
+        <div class="m-ambient-veil"></div>
+      </div>
+
+      <!-- Tablet Left Liquid Glass Navigation Rail (visible strictly in Tablet form factor!) -->
+      <aside id="m-tablet-rail" class="m-tablet-rail lg-glass" aria-label="平板主导航"></aside>
+
+      <!-- Main Column -->
+      <div class="m-main-col">
+        <!-- Mobile Safe-Area Status Bar + Top App Header -->
+        <header id="m-topbar" class="m-topbar"></header>
+
+        <!-- Vertical Touch Scroll Content Stage -->
+        <main id="m-stage" class="m-stage"></main>
+
+        <!-- Persistent Floating Mini Cast Remote Bar (appears above bottom dock whenever casting!) -->
+        <div id="m-cast-mini" class="m-cast-mini-wrap" aria-hidden="true"></div>
+
+        <!-- Phone Bottom Floating Liquid Glass Tab Island + Detached Search Orb (hidden in Tablet & Landscape Fullscreen!) -->
+        <nav id="m-bottom-dock" class="m-bottom-dock" aria-label="底部主导航"></nav>
+
+        <!-- Simulated Mobile Soft Keyboard Inset (for testing input scroll clearance on desktop preview) -->
+        <div id="m-sim-ime" class="m-sim-ime" aria-hidden="true"></div>
+      </div>
+
+      <!-- Fullscreen Landscape / Immersive Touch Player Overlay -->
+      <section id="m-full-player" class="m-full-player" aria-hidden="true"></section>
+
+      <!-- Liquid Glass Bottom Sheet / Side Sheet / Modal Layer -->
+      <div id="m-sheet-layer" class="m-sheet-layer" aria-hidden="true"></div>
+
+      <!-- Floating Liquid Glass Toast Notifications -->
+      <div id="m-toast-layer" class="m-toast-layer" aria-live="polite"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
