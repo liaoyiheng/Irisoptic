@@ -8,8 +8,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{http, tmdb::TmdbConfig};
 
+mod entities;
+mod episodes;
 mod media;
-use media::{RawImageSet, RawVideos};
+pub(crate) use entities::RawPerson;
+pub use entities::{TmdbCollectionDetail, TmdbPersonDetail, TmdbWorkCredit};
+pub(crate) use episodes::{RawEpisode, Reviews};
+pub use episodes::{TmdbEpisode, TmdbReview};
+pub(crate) use media::RawImageSet;
+use media::RawVideos;
+pub use media::{TmdbImage, TmdbImages};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +46,12 @@ pub struct TmdbSeason {
     pub series: CatalogKey,
     pub number: u32,
     pub name: Option<String>,
+    #[serde(default)]
+    pub air_date: Option<String>,
+    #[serde(default)]
+    pub episode_count: Option<u32>,
+    #[serde(default)]
+    pub poster_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +64,12 @@ pub struct TmdbDetail {
     pub appearances: Vec<CatalogItem>,
     pub collections: Vec<CatalogItem>,
     pub seasons: Vec<TmdbSeason>,
+    #[serde(default)]
+    pub reviews: Vec<TmdbReview>,
+    #[serde(default)]
+    pub episodes: Vec<TmdbEpisode>,
+    #[serde(default)]
+    pub images: TmdbImages,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +150,9 @@ struct RawSeason {
     id: u64,
     season_number: u32,
     name: Option<String>,
+    episode_count: Option<u32>,
+    air_date: Option<String>,
+    poster_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +166,9 @@ pub(crate) struct RawItem {
     poster_path: Option<String>,
     backdrop_path: Option<String>,
     profile_path: Option<String>,
+    reviews: Option<Reviews>,
+    #[serde(default)]
+    episodes: Vec<RawEpisode>,
     images: Option<RawImageSet>,
     videos: Option<RawVideos>,
     release_date: Option<String>,
@@ -207,7 +233,7 @@ impl RawItem {
     }
 
     pub fn into_detail(
-        self,
+        mut self,
         config: &TmdbConfig,
         key: &CatalogKey,
     ) -> Result<TmdbDetail, IrisError> {
@@ -221,7 +247,7 @@ impl RawItem {
             image_url: item.poster_url.clone(),
             biography: self.biography.clone(),
         });
-        let seasons = self.seasons(key)?;
+        let seasons = self.seasons(key, config)?;
         let recommendations = work_items(
             config,
             self.recommendations.iter().flat_map(|page| &page.results),
@@ -239,7 +265,7 @@ impl RawItem {
                 .flat_map(|credits| credits.cast.iter().chain(&credits.crew)),
             None,
         )?;
-        let parts = work_items(config, self.parts.iter(), Some(CatalogKind::Movie))?;
+        let parts = self.parts(config)?;
         let collections = self
             .belongs_to_collection
             .iter()
@@ -253,8 +279,23 @@ impl RawItem {
                 .chain(&parts)
                 .chain(&collections),
         );
+        let images = self.images.take().unwrap_or_default().parse(config);
+        let episodes = std::mem::take(&mut self.episodes)
+            .into_iter()
+            .map(|ep| ep.parse(config))
+            .collect::<Result<Vec<_>, _>>()?;
+        let reviews = self
+            .reviews
+            .take()
+            .map(|page| page.parse(config))
+            .unwrap_or_default();
+        let mut detail = self.detail_fields(config, item, related, &images)?;
+        detail.episodes = episodes.iter().map(Into::into).collect();
         Ok(TmdbDetail {
-            detail: self.detail_fields(config, item, related)?,
+            detail,
+            reviews,
+            episodes,
+            images,
             person,
             recommendations,
             similar,
@@ -269,6 +310,7 @@ impl RawItem {
         config: &TmdbConfig,
         item: CatalogItem,
         related: Vec<CatalogItem>,
+        images: &TmdbImages,
     ) -> Result<CatalogDetail, IrisError> {
         let credits = self
             .aggregate_credits
@@ -276,10 +318,12 @@ impl RawItem {
             .map(|credits| credits.into_credits(config))
             .transpose()?
             .unwrap_or_default();
-        let stills = self
-            .images
-            .map(|images| images.urls(config))
-            .unwrap_or_default();
+        let stills: Vec<_> = images
+            .backdrops
+            .iter()
+            .take(24)
+            .map(|photo| photo.url.clone())
+            .collect();
         let stills = if stills.is_empty() {
             item.backdrop_url.iter().cloned().collect()
         } else {
@@ -305,7 +349,7 @@ impl RawItem {
         })
     }
 
-    fn seasons(&self, key: &CatalogKey) -> Result<Vec<TmdbSeason>, IrisError> {
+    fn seasons(&self, key: &CatalogKey, config: &TmdbConfig) -> Result<Vec<TmdbSeason>, IrisError> {
         self.seasons
             .iter()
             .map(|season| {
@@ -314,6 +358,12 @@ impl RawItem {
                     series: key.clone(),
                     number: season.season_number,
                     name: season.name.clone(),
+                    air_date: season.air_date.clone(),
+                    episode_count: season.episode_count,
+                    poster_url: season
+                        .poster_path
+                        .as_deref()
+                        .and_then(|path| image(config, "w500", path)),
                 })
             })
             .collect()
@@ -433,8 +483,5 @@ pub(crate) fn image(config: &TmdbConfig, size: &str, path: &str) -> Option<Strin
     ) {
         return None;
     }
-    http::image_url(
-        &config.image_base,
-        &format!("{size}/{}", path.trim_start_matches('/')),
-    )
+    http::image_url(Some(&config.image_base), Some(size), path)
 }

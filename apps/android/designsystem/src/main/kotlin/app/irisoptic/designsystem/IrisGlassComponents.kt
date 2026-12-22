@@ -56,7 +56,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import coil.size.Precision
 
 @Composable
 fun LiquidGlassSurface(
@@ -332,13 +331,13 @@ fun IrisAmbientBackdrop(
 private fun rememberAmbientImageRequest(url: String, highRes: Boolean): ImageRequest {
     val context = LocalContext.current
     return remember(context, url, highRes) {
-        val builder = ImageRequest.Builder(context).data(url)
-        if (highRes) {
-            builder.allowRgb565(false).precision(Precision.AUTOMATIC)
-        } else {
-            builder.size(720, 720).allowRgb565(true).precision(Precision.INEXACT)
-        }
-        builder.crossfade(false).build()
+        buildIrisImageRequest(
+            context = context,
+            url = url,
+            usage = if (highRes) IrisImageUsage.HeroLandscape else IrisImageUsage.LandscapeCard,
+            targetWidthPx = if (highRes) context.resources.displayMetrics.widthPixels else 720,
+            targetHeightPx = if (highRes) 0 else 720,
+        )
     }
 }
 

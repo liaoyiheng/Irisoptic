@@ -1,4 +1,4 @@
-use std::{io, sync::Arc, time::Instant};
+use std::{io, sync::Arc};
 
 use axum::{
     body::Body,
@@ -7,124 +7,23 @@ use axum::{
 };
 use bytes::{Bytes, BytesMut};
 use futures_util::stream;
-use iris_model::HttpRequest;
-use iris_net::filter_headers_for_redirect;
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::registry::{Source, Task};
 
+mod detect;
+mod diagnostic;
 mod hls;
 mod range;
+mod range_cache;
+mod range_session;
+pub(crate) mod torrent;
+mod upstream;
 use range::{ContentRange, RequestedRange, range_not_satisfiable};
+pub(crate) use range_session::RangeSession;
+use upstream::{Upstream, fetch, fetch_probe, until_cancelled};
 
 const MAX_MANIFEST: usize = 2 * 1024 * 1024;
-
-struct Upstream {
-    response: reqwest::Response,
-    source: Source,
-}
-
-fn log_upstream_status(upstream: &Upstream, mapped_status: StatusCode) {
-    tracing::warn!(
-        upstream_status = upstream.response.status().as_u16(),
-        mapped_status = mapped_status.as_u16(),
-        host = upstream.source.url.host_str().unwrap_or("-"),
-        "upstream media request returned an unexpected status"
-    );
-}
-
-async fn fetch(
-    client: &reqwest::Client,
-    task: &Task,
-    mut source: Source,
-    method: Method,
-    range: Option<&str>,
-    if_range: Option<&HeaderValue>,
-) -> Result<Upstream, StatusCode> {
-    for hops in 0..=5 {
-        let mut request = client.request(method.clone(), source.url.clone());
-        for (name, value) in &source.headers {
-            if ![
-                "range",
-                "if-range",
-                "accept-encoding",
-                "content-length",
-                "transfer-encoding",
-                "connection",
-                "host",
-            ]
-            .iter()
-            .any(|reserved| name.eq_ignore_ascii_case(reserved))
-            {
-                request = request.header(name, value);
-            }
-        }
-        request = request.header(header::ACCEPT_ENCODING, "identity");
-        if let Some(range) = range {
-            request = request.header(header::RANGE, range);
-        }
-        if let Some(validator) = if_range {
-            request = request.header(header::IF_RANGE, validator);
-        }
-        let response = until_cancelled(task, &source.url, request.send()).await?;
-        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return Ok(Upstream { response, source });
-        }
-        if hops == 5 {
-            break;
-        }
-        let location = response
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .ok_or(StatusCode::BAD_GATEWAY)?;
-        let location = source
-            .url
-            .join(location)
-            .map_err(|_| StatusCode::BAD_GATEWAY)?;
-        let destination = HttpRequest::get(location.as_str())
-            .resolved_url()
-            .map_err(|_| StatusCode::BAD_GATEWAY)?;
-        source.headers = filter_headers_for_redirect(
-            &source.url,
-            &destination,
-            &source.headers,
-            &task.allowed_domains,
-        );
-        source.url = destination;
-    }
-    Err(StatusCode::BAD_GATEWAY)
-}
-
-async fn until_cancelled<T>(
-    task: &Task,
-    url: &url::Url,
-    result: impl Future<Output = Result<T, reqwest::Error>>,
-) -> Result<T, StatusCode> {
-    tokio::pin!(result);
-    let result = loop {
-        tokio::select! {
-            biased;
-            _ = task.cancel.cancelled() => return Err(StatusCode::GONE),
-            _ = tokio::time::sleep_until(task.deadline().into()) => {
-                if task.is_expired(Instant::now()) {
-                    return Err(StatusCode::GONE);
-                }
-            }
-            result = &mut result => break result,
-        }
-    };
-    result.map_err(|error| {
-        let timeout = error.is_timeout();
-        tracing::warn!(
-            host = url.host_str().unwrap_or("-"),
-            timeout,
-            connect = error.is_connect(),
-            "upstream media request failed"
-        );
-        if timeout { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY }
-    })
-}
 
 pub(crate) async fn respond(
     client: &reqwest::Client,
@@ -134,6 +33,7 @@ pub(crate) async fn respond(
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
+    let (source, _) = task.refresh.current(source);
     let permit = task
         .requests
         .clone()
@@ -149,42 +49,38 @@ pub(crate) async fn respond(
     } else {
         range.filter(|_| parsed.is_some())
     };
-    let mut normalized_range = None;
-    if !known_manifest && let Some(request @ RequestedRange::Suffix(_)) = parsed {
-        let probe = fetch(client, &task, source.clone(), Method::HEAD, None, None).await?;
-        let total = header_text(probe.response.headers(), header::CONTENT_LENGTH)
-            .and_then(|value| value.parse().ok());
-        if probe.response.status() == StatusCode::OK
-            && !is_manifest(&probe)
-            && let Some(total) = total
-        {
-            let Some(bounds) = request.resolve(total) else {
-                return Ok(range_not_satisfiable(Some(total)));
-            };
-            normalized_range = Some(format!("bytes={}-{}", bounds.start, bounds.end));
-        }
-    }
-    let upstream = fetch(
+    let opening = range_session::open(
         client,
         &task,
-        source,
-        method.clone(),
-        normalized_range.as_deref().or(outgoing_range),
-        None,
-    )
-    .await?;
-    let status = upstream.response.status();
-    if let Some(response) = check_upstream_status(&upstream)? {
+        &source,
+        origin,
+        &method,
+        outgoing_range,
+        range.is_some(),
+    );
+    let mut upstream = match opening.await? {
+        range_session::Opened::Response(response) => return Ok(response),
+        range_session::Opened::Window(window) => {
+            return respond_window(client, &task, window, origin, parsed.is_some(), permit).await;
+        }
+        range_session::Opened::Single(upstream) => upstream,
+    };
+    let head = method == Method::HEAD;
+    let head_probe = head
+        && upstream.response.status().is_success()
+        && !is_manifest(&upstream)
+        && detect::non_media_type(&upstream);
+    if head_probe {
+        // A text Content-Type can still carry an HLS manifest.
+        upstream = fetch(client, &task, source, Method::GET, outgoing_range, None).await?;
+    }
+    if let Some(response) = inspect(&task, &mut upstream, !head || head_probe).await? {
         return Ok(response);
     }
-    if is_manifest(&upstream) {
-        let upstream = if method == Method::HEAD || status != StatusCode::OK {
-            fetch(client, &task, upstream.source, Method::GET, None, None).await?
-        } else {
-            upstream
-        };
-        return manifest_response(&task, upstream, origin, method == Method::HEAD).await;
+    if is_manifest(&upstream) || upstream.format == Some("hls") {
+        return finish_manifest(client, &task, upstream, origin, head, head && !head_probe).await;
     }
+    let status = upstream.response.status();
     let info = MediaInfo::new(&upstream.response, parsed, range.is_some())?;
     if info.unsatisfiable {
         return Ok(range_not_satisfiable(info.total));
@@ -207,25 +103,92 @@ pub(crate) async fn respond(
     response.body(body).map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
-fn check_upstream_status(upstream: &Upstream) -> Result<Option<Response>, StatusCode> {
-    let status = upstream.response.status();
-    if matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
+async fn respond_window(
+    client: &reqwest::Client,
+    task: &Arc<Task>,
+    mut window: range_cache::Window,
+    origin: &str,
+    partial: bool,
+    permit: OwnedSemaphorePermit,
+) -> Result<Response, StatusCode> {
+    let guard = window.cancel.clone().drop_guard();
+    let inspection = inspect(task, &mut window.first, true);
+    if let Some(response) = window
+        .cancel
+        .run_until_cancelled(inspection)
+        .await
+        .ok_or(StatusCode::GONE)??
+    {
+        return Ok(response);
+    }
+    if window.first.format == Some("hls") {
+        return finish_manifest(client, task, window.first, origin, false, false).await;
+    }
+    guard.disarm();
+    window.response(partial, permit)
+}
+
+async fn inspect(
+    task: &Task,
+    upstream: &mut Upstream,
+    read_body: bool,
+) -> Result<Option<Response>, StatusCode> {
+    if let Some(response) = check_upstream_status(task, upstream) {
+        return Ok(Some(response));
+    }
+    if !read_body || is_manifest(upstream) {
         return Ok(None);
     }
+    match detect::probe(task, upstream).await? {
+        detect::Detected::Format(format) => {
+            upstream.format = Some(format);
+            tracing::debug!(req = task.request_id.as_deref(), task = %task.log_alias, format, "detected upstream media format");
+            Ok(None)
+        }
+        detect::Detected::NonMedia => {
+            let code = "upstream_non_media";
+            tracing::warn!(req = task.request_id.as_deref(), task = %task.log_alias, diagnostic = code, "upstream media probe rejected");
+            Ok(Some(diagnostic::failure(StatusCode::BAD_GATEWAY, code)))
+        }
+        detect::Detected::Unknown => Ok(None),
+    }
+}
+
+fn check_upstream_status(task: &Task, upstream: &Upstream) -> Option<Response> {
+    let status = upstream.response.status();
+    if matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
+        return None;
+    }
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
-        log_upstream_status(upstream, status);
         let total = header_text(upstream.response.headers(), header::CONTENT_RANGE)
             .and_then(|value| value.strip_prefix("bytes */"))
             .and_then(|value| value.parse().ok());
-        return Ok(Some(range_not_satisfiable(total)));
+        return Some(range_not_satisfiable(total));
     }
     let mapped_status = if status.is_client_error() {
         StatusCode::FAILED_DEPENDENCY
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
-    log_upstream_status(upstream, mapped_status);
-    Err(mapped_status)
+    let code = match status.as_u16() {
+        401 => Some("upstream_unauthorized"),
+        403 => Some("upstream_forbidden"),
+        404 | 410 => Some("upstream_not_found"),
+        _ => None,
+    };
+    tracing::warn!(req = task.request_id.as_deref(), task = %task.log_alias,
+        upstream_status = status.as_u16(), mapped_status = mapped_status.as_u16(),
+        diagnostic = code, "upstream media request returned an unexpected status");
+    if let Some(code) = code {
+        Some(diagnostic::failure(mapped_status, code))
+    } else {
+        Some(
+            HttpResponse::builder()
+                .status(mapped_status)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    }
 }
 
 fn media_response_headers(
@@ -252,6 +215,9 @@ fn media_response_headers(
     }
     if let Some(length) = info.length {
         response = response.header(header::CONTENT_LENGTH, length);
+    }
+    if let Some(format) = upstream.format {
+        response = response.header("X-Iris-Detected-Format", format);
     }
     response
 }
@@ -335,12 +301,7 @@ impl Download {
             return Ok(None);
         }
         loop {
-            let chunk = until_cancelled(
-                &self.task,
-                &self.upstream.source.url,
-                self.upstream.response.chunk(),
-            )
-            .await;
+            let chunk = self.upstream.chunk(&self.task).await;
             match chunk {
                 Ok(Some(bytes)) => {
                     let count = bytes.len() as u64;
@@ -392,7 +353,8 @@ impl Download {
         .await
         .map_err(|_| transfer_error())?;
         let headers = upstream.response.headers();
-        if upstream.source.url != self.upstream.source.url
+        if (upstream.source.url != self.upstream.source.url
+            && upstream.refreshed == self.upstream.refreshed)
             || upstream.response.status() != StatusCode::PARTIAL_CONTENT
             || header_text(headers, header::CONTENT_RANGE).and_then(ContentRange::parse)
                 != Some(expected)
@@ -426,40 +388,57 @@ fn is_manifest(upstream: &Upstream) -> bool {
         })
 }
 
+async fn finish_manifest(
+    client: &reqwest::Client,
+    task: &Arc<Task>,
+    mut upstream: Upstream,
+    origin: &str,
+    head: bool,
+    refetch: bool,
+) -> Result<Response, StatusCode> {
+    if refetch || upstream.response.status() == StatusCode::PARTIAL_CONTENT {
+        upstream = fetch(client, task, upstream.source, Method::GET, None, None).await?;
+        if let Some(response) = check_upstream_status(task, &upstream) {
+            return Ok(response);
+        }
+    }
+    manifest_response(task, upstream, origin, head).await
+}
+
 async fn manifest_response(
     task: &Task,
     mut upstream: Upstream,
     origin: &str,
     head: bool,
 ) -> Result<Response, StatusCode> {
-    if upstream.response.status() != StatusCode::OK {
-        log_upstream_status(&upstream, StatusCode::BAD_GATEWAY);
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-    let url = &upstream.source.url;
     let reject = |reason| {
         tracing::warn!(
-            host = url.host_str().unwrap_or("-"),
+            req = task.request_id.as_deref(),
+            task = %task.log_alias,
             reason,
             "upstream HLS manifest rejected"
         );
         StatusCode::BAD_GATEWAY
     };
     let mut body = BytesMut::new();
-    while let Some(chunk) = until_cancelled(task, url, upstream.response.chunk()).await? {
+    while let Some(chunk) = upstream.chunk(task).await? {
         if body.len() + chunk.len() > MAX_MANIFEST {
-            return Err(reject("body_size_limit"));
+            return Ok(diagnostic::non_manifest(task, &upstream, &[], head));
         }
         body.extend_from_slice(&chunk);
     }
-    let manifest = std::str::from_utf8(&body).map_err(|_| reject("invalid_utf8"))?;
-    let manifest = manifest.trim_start_matches('\u{FEFF}').trim_start();
-    if !manifest.starts_with("#EXTM3U") {
-        return Err(reject("missing_header"));
+    let manifest = std::str::from_utf8(&body).unwrap_or_default();
+    let manifest = manifest
+        .trim_start()
+        .trim_start_matches('\u{FEFF}')
+        .trim_start();
+    if upstream.response.status() != StatusCode::OK || !manifest.starts_with("#EXTM3U") {
+        return Ok(diagnostic::non_manifest(task, &upstream, &body, head));
     }
     let rewritten = hls::rewrite(task, &upstream.source, origin, manifest).map_err(reject)?;
     HttpResponse::builder()
         .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .header("X-Iris-Detected-Format", "hls")
         .header(header::CONTENT_LENGTH, rewritten.len())
         .body(if head {
             Body::empty()

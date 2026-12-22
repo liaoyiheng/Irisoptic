@@ -9,7 +9,6 @@ use iris_model::{
     CatalogKind, CatalogPerson, CatalogProvider, HttpMethod, HttpRequest, IrisError,
 };
 use serde::Deserialize;
-use url::Url;
 
 use super::{
     BangumiCalendar, BangumiConfig, BangumiDetail, BangumiEntity, BangumiPage,
@@ -127,6 +126,8 @@ pub(super) struct RawSubject {
     #[serde(rename = "type")]
     pub subject_type: Option<u8>,
     nsfw: Option<bool>,
+    platform: Option<String>,
+    eps: Option<u32>,
     name: Option<String>,
     name_cn: Option<String>,
     date: Option<String>,
@@ -244,6 +245,8 @@ impl SubjectRelations {
         );
         Ok(BangumiDetail {
             subject_type: raw.subject_type,
+            platform: raw.platform.clone(),
+            main_episode_count: raw.eps.filter(|&count| count > 0),
             detail: raw.detail(item, &characters, &persons, &related_subjects, episodes),
             characters,
             persons,
@@ -297,13 +300,7 @@ impl RawSubject {
                 .as_ref()
                 .and_then(|rating| rating.score)
                 .or(self.score),
-            backdrop_url: self.images.as_ref().and_then(|images| {
-                images
-                    .large
-                    .as_deref()
-                    .and_then(|url| image_url(config, url))
-                    .or_else(|| images.first().and_then(|url| image_url(config, url)))
-            }),
+            backdrop_url: None,
             air_date: [self.date.as_ref(), self.air_date.as_ref()]
                 .into_iter()
                 .flatten()
@@ -467,18 +464,5 @@ fn key(kind: CatalogKind, id: u64) -> Result<CatalogKey, IrisError> {
 }
 
 fn image_url(config: &BangumiConfig, image: &str) -> Option<String> {
-    let url = Url::parse(image).ok()?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
-    let Some(base) = &config.image_base else {
-        return Some(url.into());
-    };
-    let mut target = Url::parse(&format!("{base}{}", url.path())).ok()?;
-    target.set_query(url.query());
-    Some(target.into())
+    http::image_url(config.image_base.as_deref(), None, image)
 }

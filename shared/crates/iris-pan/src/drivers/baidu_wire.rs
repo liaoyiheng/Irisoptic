@@ -141,6 +141,7 @@ async fn build_streams(
     cookie: &str,
     saved_fid: &str,
     saved_path: Option<&str>,
+    file_name: Option<&str>,
 ) -> Result<Vec<PanResolvedStream>, PanError> {
     let meta_url = format!(
         "https://pan.baidu.com/rest/2.0/xpan/multimedia?method=filemetas&fsids=[{}]&dlink=1",
@@ -150,21 +151,8 @@ async fn build_streams(
     check_baidu_resp(status, &meta_json, "获取原画直链失败")?;
 
     let mut streams = Vec::new();
-    if let Some(dlink) = meta_json
-        .pointer("/list/0/dlink")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        streams.push(PanResolvedStream {
-            quality: "original".into(),
-            label: "原画".into(),
-            url: dlink.into(),
-            headers: baidu_headers(cookie, DLINK_UA, false),
-            format: None,
-            adaptive: false,
-            needs_proxy: true,
-            ttl_seconds: STREAM_TTL_SECS,
-        });
+    if let Some(stream) = original_stream(&meta_json["list"][0], cookie, file_name, saved_path) {
+        streams.push(stream);
     }
     if let Some(path) = saved_path.filter(|s| !s.is_empty()) {
         let hls_headers = baidu_headers(cookie, CHROME_UA, false);
@@ -192,6 +180,55 @@ async fn build_streams(
         return Err(share_err("未获取到百度网盘可播放流"));
     }
     Ok(streams)
+}
+
+fn original_stream(
+    file: &Value,
+    cookie: &str,
+    file_name: Option<&str>,
+    saved_path: Option<&str>,
+) -> Option<PanResolvedStream> {
+    let dlink = json_str(file, "dlink").filter(|url| !url.is_empty())?;
+    let format = super::original_format(
+        &[
+            json_str(file, "server_filename"),
+            file_name,
+            json_str(file, "path"),
+            saved_path,
+        ],
+        json_str(file, "mime_type"),
+    );
+    Some(PanResolvedStream {
+        quality: "original".into(),
+        label: "原画".into(),
+        url: dlink.into(),
+        headers: baidu_headers(cookie, DLINK_UA, false),
+        adaptive: format.as_deref() == Some("hls"),
+        format,
+        needs_proxy: true,
+        ttl_seconds: STREAM_TTL_SECS,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn original_format_uses_baidu_name_or_saved_path() {
+    let file = serde_json::json!({"dlink": "https://example.test/download", "server_filename": "video.FLV"});
+    assert_eq!(
+        original_stream(&file, "", None, None)
+            .unwrap()
+            .format
+            .as_deref(),
+        Some("flv")
+    );
+    let file = serde_json::json!({"dlink": "https://example.test/download"});
+    assert_eq!(
+        original_stream(&file, "", None, Some("/folder/video.ts"))
+            .unwrap()
+            .format
+            .as_deref(),
+        Some("mpegts")
+    );
 }
 
 fn normalize_surl(share_id: &str) -> &str {

@@ -96,7 +96,15 @@ fn validate_manual(pan: PanId, values: &CredentialFields) -> Result<(), IrisErro
             .is_some_and(|value| !value.trim().is_empty())
     };
     let shape_ok = values.iter().all(|(key, value)| {
-        schema.iter().any(|field| field.key == *key) && !value.contains(['\r', '\n', '\0'])
+        schema.iter().any(|field| field.key == *key)
+            && if (matches!(key.as_str(), "session" | "device" | "thunderCfg")
+                || (pan == PanId::P123 && key == "cookie" && value.trim_start().starts_with('{')))
+                && !value.trim().is_empty()
+            {
+                serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v.is_object())
+            } else {
+                !value.contains(['\r', '\n', '\0'])
+            }
     }) && schema
         .iter()
         .filter(|field| field.required)
@@ -106,13 +114,7 @@ fn validate_manual(pan: PanId, values: &CredentialFields) -> Result<(), IrisErro
             present("cookie")
                 || (present("access_token") && present("session_key") && present("session_secret"))
         }
-        PanId::P123 => present("token") || (present("passport") && present("password")),
-        PanId::P139 => present("authorization") || present("cookie"),
-        PanId::Xunlei => {
-            present("refresh_token")
-                || present("cookie")
-                || (present("username") && present("password"))
-        }
+        PanId::P139 => present("session") || present("cookie"),
         _ => true,
     };
     if shape_ok && combination_ok {

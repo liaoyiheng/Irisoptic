@@ -1,65 +1,112 @@
 package app.irisoptic.uimobile
 
-/** Standalone JVM checks for the dependency-free mobile behavior. */
+import android.content.pm.ActivityInfo
+import app.irisoptic.corebridge.obj
+import app.irisoptic.designsystem.liquid.components.nav.isTopBarOverHero
+import app.irisoptic.designsystem.liquid.components.nav.resolveTopBarScrolled
+import app.irisoptic.uimobile.detail.extractPersonAvatarUrl
+import app.irisoptic.uimobile.detail.normalizePersonAvatarUrl
+import app.irisoptic.uimobile.navigation.MobileRoute
+import app.irisoptic.uimobile.player.resolvePlayerOrientationExitPlan
+import app.irisoptic.uimobile.shell.resolveRootHeroImmersive
+import app.irisoptic.uimobile.shell.shouldUseLightStatusBarIcons
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+/** Standalone JVM checks for active mobile UI pure logic. */
 object MobileUiLogicTest {
     @JvmStatic
     fun main(args: Array<String>) {
-        tabletBreakpoint()
-        episodePagination()
-        historyArtworkFallback()
-        touchRegionsAndSeekBounds()
-        dragAxis()
-        backPriority()
-        println("6 mobile UI logic checks passed")
+        playerOrientationExitPlans()
+        bangumiPersonAvatarExtraction()
+        statusBarIconAppearance()
+        val hero = resolveRootHeroImmersive(true, MobileRoute.Movie, true, 1200f)
+        check(isTopBarOverHero(hero, resolveTopBarScrolled(495f, 600f, true)))
+        check(!isTopBarOverHero(hero, resolveTopBarScrolled(496f, 600f, true)))
+        check(!isTopBarOverHero(false, false))
+        println("2 mobile UI logic checks and 8 status bar icon combinations passed")
     }
 
-    private fun tabletBreakpoint() {
-        check(!isMobileTablet(839.9f))
-        check(isMobileTablet(840f))
+    private fun statusBarIconAppearance() {
+        check(!shouldUseLightStatusBarIcons(darkTheme = false, overDarkHero = false, settingsOpen = false))
+        check(shouldUseLightStatusBarIcons(darkTheme = false, overDarkHero = true, settingsOpen = false))
+        check(!shouldUseLightStatusBarIcons(darkTheme = false, overDarkHero = false, settingsOpen = true))
+        check(!shouldUseLightStatusBarIcons(darkTheme = false, overDarkHero = true, settingsOpen = true))
+        check(shouldUseLightStatusBarIcons(darkTheme = true, overDarkHero = false, settingsOpen = false))
+        check(shouldUseLightStatusBarIcons(darkTheme = true, overDarkHero = true, settingsOpen = false))
+        check(shouldUseLightStatusBarIcons(darkTheme = true, overDarkHero = false, settingsOpen = true))
+        check(shouldUseLightStatusBarIcons(darkTheme = true, overDarkHero = true, settingsOpen = true))
+        check(!resolveRootHeroImmersive(showsRootChrome = true, route = MobileRoute.Live, hasHeroHeader = true, viewportWidthDp = 390f))
+        check(resolveRootHeroImmersive(showsRootChrome = true, route = MobileRoute.Live, hasHeroHeader = true, viewportWidthDp = 800f))
+        check(resolveRootHeroImmersive(showsRootChrome = true, route = MobileRoute.Movie, hasHeroHeader = true, viewportWidthDp = 390f))
     }
 
-    private fun episodePagination() {
-        val episodes = (1..50).toList()
-        val ascending = episodePages(episodes, descending = false)
-        val descending = episodePages(episodes, descending = true)
-        check(ascending.map { it.size } == listOf(24, 24, 2))
-        check(descending.map { it.size } == listOf(2, 24, 24))
-        check(descending.flatten() == episodes.reversed())
-        check(episodeRange(0, episodes.size) == "1–24")
-        check(episodeRange(2, episodes.size) == "49–50")
-        check(episodePages(emptyList<Int>(), descending = false).isEmpty())
+    private fun playerOrientationExitPlans() {
+        val lockedPlan = resolvePlayerOrientationExitPlan(
+            initialOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            enteredFromPortrait = true,
+            autoRotateEnabled = false,
+        )
+        check(lockedPlan.immediateOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT)
+        check(lockedPlan.releaseOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+        for (enabled in listOf(false, true)) {
+            val landscape = resolvePlayerOrientationExitPlan(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, false, enabled)
+            check(landscape.immediateOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+        }
+
+        // Auto-rotate ON: switch to USER_PORTRAIT first, then release to initial UNSPECIFIED
+        val autoRotatePlan = resolvePlayerOrientationExitPlan(
+            initialOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            enteredFromPortrait = true,
+            autoRotateEnabled = true,
+        )
+        check(autoRotatePlan.immediateOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT)
+        check(autoRotatePlan.releaseOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+
+        // Re-entered when initialOrientation was USER_PORTRAIT, then user turned auto-rotate ON
+        val reenterPlan = resolvePlayerOrientationExitPlan(
+            initialOrientation = ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT,
+            enteredFromPortrait = true,
+            autoRotateEnabled = true,
+        )
+        check(reenterPlan.immediateOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT)
+        check(reenterPlan.releaseOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
     }
 
-    private fun historyArtworkFallback() {
-        val valid = "a".repeat(64) + ".jpg"
-        val poster = "https://example.test/poster.jpg"
-        check(thumbnailCandidates(valid, poster) == listOf(valid, poster))
-        check(thumbnailCandidates("../$valid", poster) == listOf(poster))
-        check(thumbnailCandidates("", "").isEmpty())
-    }
+    private fun bangumiPersonAvatarExtraction() {
+        val bgmNested = obj(
+            "character" to obj(
+                "name" to "鹿野千夏",
+                "images" to obj("medium" to "//lain.bgm.tv/pic/crt/m/12/34.jpg"),
+            ),
+        )
+        check(
+            extractPersonAvatarUrl(bgmNested.getValue("character") as JsonObject, bgmNested, isAnime = true) ==
+                "https://lain.bgm.tv/pic/crt/m/12/34.jpg",
+        )
 
-    private fun touchRegionsAndSeekBounds() {
-        check(playerTouchRegion(.1f) == PlayerTouchRegion.LEFT)
-        check(playerTouchRegion(.5f) == PlayerTouchRegion.CENTER)
-        check(playerTouchRegion(.9f) == PlayerTouchRegion.RIGHT)
-        check(playerDragSeek(25_000, -1f, 10_000, 100_000) == 10_000L)
-        check(playerDragSeek(90_000, 1f, 10_000, 100_000) == 100_000L)
-        check(playerDragSeek(400_000, .5f, 0, 1_000_000) == 490_000L)
-        check(playerTapSeek(470_000, true, 0, 475_000) == 475_000L)
-        check(playerTapSeek(8_000, false, 2_000, 475_000) == 2_000L)
-        check(playerTapSeek(20_000, false, 2_000, 475_000) == 10_000L)
-    }
+        val bgmRelative = obj(
+            "name" to "猪股大喜",
+            "images" to obj("grid" to "/pic/crt/g/56/78.jpg"),
+        )
+        check(
+            extractPersonAvatarUrl(bgmRelative, bgmRelative, isAnime = true) ==
+                "https://lain.bgm.tv/pic/crt/g/56/78.jpg",
+        )
 
-    private fun dragAxis() {
-        check(playerDragAxis(-30f, 10f, .25f) == PlayerDragAxis.SEEK)
-        check(playerDragAxis(10f, -30f, .25f) == PlayerDragAxis.BRIGHTNESS)
-        check(playerDragAxis(10f, -30f, .75f) == PlayerDragAxis.VOLUME)
-    }
+        val bgmActorFallback = obj(
+            "name" to "声优角色",
+            "actors" to JsonArray(
+                listOf(
+                    obj("name" to "上田丽奈", "images" to obj("small" to "http://lain.bgm.tv/pic/crt/s/99/00.jpg")),
+                ),
+            ),
+        )
+        check(
+            extractPersonAvatarUrl(bgmActorFallback, bgmActorFallback, isAnime = true) ==
+                "https://lain.bgm.tv/pic/crt/s/99/00.jpg",
+        )
 
-    private fun backPriority() {
-        check(mobileBackAction(true, true, true) == MobileBackAction.LEAVE_CAST)
-        check(mobileBackAction(false, true, true) == MobileBackAction.EXIT_FULLSCREEN)
-        check(mobileBackAction(false, false, true) == MobileBackAction.POP_ROUTE)
-        check(mobileBackAction(false, false, false) == MobileBackAction.NONE)
+        check(normalizePersonAvatarUrl("/abc123.jpg", isAnime = false) == "https://image.tmdb.org/t/p/w185/abc123.jpg")
     }
 }

@@ -35,6 +35,7 @@ pub enum PanError {
     AuthRequired { pan: String, message: String },
     AuthExpired { pan: String, message: String },
     QuotaFull { pan: String, message: String },
+    SharePasswordRequired { pan: String, message: String },
     ShareInvalid { pan: String, message: String },
     PermissionDenied { pan: String, message: String },
     Network { pan: String, message: String },
@@ -49,6 +50,7 @@ impl PanError {
             Self::AuthRequired { .. } => ErrorCode::PanAuthRequired,
             Self::AuthExpired { .. } => ErrorCode::PanAuthExpired,
             Self::QuotaFull { .. } => ErrorCode::PanQuotaFull,
+            Self::SharePasswordRequired { .. } => ErrorCode::SharePasswordRequired,
             Self::ShareInvalid { .. } => ErrorCode::ShareInvalid,
             Self::PermissionDenied { .. } => ErrorCode::PanPermissionDenied,
             Self::Network { .. } => ErrorCode::Network,
@@ -63,6 +65,7 @@ impl PanError {
             Self::AuthRequired { pan, .. }
             | Self::AuthExpired { pan, .. }
             | Self::QuotaFull { pan, .. }
+            | Self::SharePasswordRequired { pan, .. }
             | Self::ShareInvalid { pan, .. }
             | Self::PermissionDenied { pan, .. }
             | Self::Network { pan, .. }
@@ -77,6 +80,7 @@ impl PanError {
             Self::AuthRequired { message, .. }
             | Self::AuthExpired { message, .. }
             | Self::QuotaFull { message, .. }
+            | Self::SharePasswordRequired { message, .. }
             | Self::ShareInvalid { message, .. }
             | Self::PermissionDenied { message, .. }
             | Self::Network { message, .. }

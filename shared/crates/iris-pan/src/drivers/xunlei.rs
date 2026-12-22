@@ -7,8 +7,9 @@ use crate::cache;
 use crate::cleanup::{TempDirOps, prepare_temp_and_save};
 use crate::detect::is_video_filename;
 use crate::driver::{
-    PanContext, PanDriver, PanEpisodeToken, PanError, PanPlayResolved, PanResolvedStream,
-    PanShareFile, PanShareListOutcome, PanShareRef, PanVerifyOutcome, TEMP_DIR_NAME, cred_str,
+    HeaderEntry, PanContext, PanDriver, PanEpisodeToken, PanError, PanPlayResolved,
+    PanResolvedStream, PanShareFile, PanShareListOutcome, PanShareRef, PanVerifyOutcome,
+    TEMP_DIR_NAME, cred_str,
 };
 use crate::drivers::xunlei_auth::{DOWNLOAD_UA, DRIVE_BASE, PAN_ID, XunleiAuth, hdr, val_str};
 
@@ -87,6 +88,9 @@ impl PanDriver for XunleiDriver {
         let cred_key = cred_str(
             ctx.creds,
             &[
+                "thunderCfg",
+                "refreshToken",
+                "accessToken",
                 "refresh_token",
                 "access_token",
                 "token",
@@ -103,7 +107,7 @@ impl PanDriver for XunleiDriver {
             file_fid: &file_fid,
         };
         let saved_fid = prepare_temp_and_save(ctx, &ops).await?;
-        let streams = build_streams(&auth, &saved_fid).await?;
+        let streams = build_streams(&auth, &saved_fid, resolved.name.as_deref()).await?;
         Ok(PanPlayResolved {
             pan: PAN_ID.into(),
             streams,
@@ -301,6 +305,7 @@ async fn resolve_token_target(
 async fn build_streams(
     auth: &XunleiAuth<'_>,
     saved_fid: &str,
+    file_name: Option<&str>,
 ) -> Result<Vec<PanResolvedStream>, PanError> {
     let url = format!(
         "{DRIVE_BASE}/files/{}?_magic=2021&thumbnail_size=SIZE_LARGE&with=url",
@@ -312,17 +317,8 @@ async fn build_streams(
     dl_headers.push(hdr("User-Agent", DOWNLOAD_UA));
     let media_headers = auth.headers(false).await;
     let mut streams = Vec::new();
-    if let Some(raw_url) = val_str(file.get("web_content_link")) {
-        streams.push(PanResolvedStream {
-            quality: "original".into(),
-            label: "原画".into(),
-            url: raw_url.into(),
-            headers: dl_headers,
-            format: None,
-            adaptive: false,
-            needs_proxy: true,
-            ttl_seconds: STREAM_TTL_SECS,
-        });
+    if let Some(stream) = original_stream(&file, dl_headers, file_name) {
+        streams.push(stream);
     }
     if let Some(medias) = file.get("medias").and_then(Value::as_array) {
         for media in medias {
@@ -350,6 +346,44 @@ async fn build_streams(
         return Err(share_err("未获取到迅雷云盘可播放流"));
     }
     Ok(streams)
+}
+
+fn original_stream(
+    file: &Value,
+    headers: Vec<HeaderEntry>,
+    file_name: Option<&str>,
+) -> Option<PanResolvedStream> {
+    let url = val_str(file.get("web_content_link"))?;
+    let format = super::original_format(
+        &[val_str(file.get("name")), file_name],
+        val_str(file.get("mime_type")),
+    );
+    Some(PanResolvedStream {
+        quality: "original".into(),
+        label: "原画".into(),
+        url: url.into(),
+        headers,
+        adaptive: format.as_deref() == Some("hls"),
+        format,
+        needs_proxy: true,
+        ttl_seconds: STREAM_TTL_SECS,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn original_format_uses_xunlei_name_or_mime() {
+    for (name, mime, expected) in [
+        ("playlist.m3u8", None, "hls"),
+        ("original", Some("video/x-matroska"), "mkv"),
+    ] {
+        let file = serde_json::json!({
+            "web_content_link": "https://example.test/download", "name": name, "mime_type": mime
+        });
+        let stream = original_stream(&file, vec![], None).unwrap();
+        assert_eq!(stream.format.as_deref(), Some(expected));
+        assert_eq!(stream.adaptive, expected == "hls");
+    }
 }
 
 fn map_media_quality(media: &Value) -> (String, String) {

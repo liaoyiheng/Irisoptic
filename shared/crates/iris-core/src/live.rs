@@ -55,26 +55,18 @@ impl LiveServices {
                         can_discover: true,
                         can_play: true,
                         can_scan_qr: platform == LivePlatform::Bilibili,
-                        can_read_danmaku: true,
+                        can_read_danmaku: platform != LivePlatform::Huya,
                     },
                 )
             })
             .collect();
         let douyu = Arc::new(LiveDouyuPlayback::new(http.clone()));
+        // Keep live request IDs distinct from VOD and IPTV for request-ID-only stops.
+        let mut active = ActiveLive::default();
+        active.generation = 1 << 51;
         Self {
-            service: Arc::new(LiveService::with_douyu_playback(
-                http,
-                secrets,
-                clock,
-                hosts,
-                Some(douyu),
-            )),
-            // Keep live request IDs distinct from VOD and IPTV for request-ID-only stops.
-            active: Mutex::new({
-                let mut active = ActiveLive::default();
-                active.generation = 1 << 51;
-                active
-            }),
+            service: Arc::new(LiveService::with_douyu_playback(http, secrets, clock, hosts, Some(douyu))),
+            active: Mutex::new(active),
         }
     }
 }
@@ -83,89 +75,10 @@ impl IrisCore {
     pub(crate) async fn live_call(&self, method: &str, params: &Value) -> Result<Value, IrisError> {
         let service = &self.live.service;
         match method {
-            "live.platforms" => {
-                let platforms: Vec<_> = PLATFORMS.into_iter().map(|platform| {
-                    let caps = service.capabilities(platform);
-                    let name = match platform { LivePlatform::Bilibili => "Bilibili", LivePlatform::Huya => "Huya", LivePlatform::Douyu => "Douyu" };
-                    json!({"id":platform,"name":name,"supportsGuest":caps.can_play,"supportsQrLogin":caps.can_scan_qr,"supportsManualCreds":false,"canCast":false,"canFavorite":false})
-                }).collect();
-                Ok(json!({"platforms":platforms}))
+            "live.platforms" | "live.categories" | "live.category_rooms" => {
+                self.live_discovery(method, params).await
             }
-            "live.recommended" => {
-                let only: Option<LivePlatform> = field(params, "platform")?;
-                let cancel = CancellationToken::new();
-                let results = if self.preview.is_some() {
-                    fixtures::recommendations().into_iter().collect()
-                } else {
-                    service
-                        .recommendations_for(only, &BTreeMap::new(), &cancel)
-                        .await
-                };
-                let mut rooms = Vec::new();
-                let mut errors = serde_json::Map::new();
-                for (platform, page) in results {
-                    if only.is_some_and(|only| only != platform) {
-                        continue;
-                    }
-                    match page {
-                        Ok(page) => rooms.extend(page.rooms.into_iter().map(|card| card.room)),
-                        Err(error) => {
-                            errors.insert(platform.as_str().into(), error_value(error));
-                        }
-                    }
-                }
-                Ok(json!({"rooms":rooms,"platformErrors":errors}))
-            }
-            "live.categories" => {
-                let platform = field(params, "platform")?;
-                let categories: Vec<_> = if self.preview.is_some() {
-                    vec![LiveCategory {
-                        id: "preview".into(),
-                        name: "Preview".into(),
-                        parent_id: None,
-                    }]
-                } else {
-                    service
-                        .categories(platform, &CancellationToken::new())
-                        .await?
-                        .into_iter()
-                        .map(|category| category.category)
-                        .collect()
-                };
-                Ok(json!({"categories":categories}))
-            }
-            "live.category_rooms" => {
-                let platform = field(params, "platform")?;
-                let id: String = field(params, "categoryId")?;
-                let page = field(params, "page")?;
-                let cancel = CancellationToken::new();
-                let page = if self.preview.is_some() {
-                    fixtures::recommendations()
-                        .into_iter()
-                        .find(|(id, _)| *id == platform)
-                        .map(|(_, page)| page)
-                        .transpose()?
-                        .ok_or_else(|| {
-                            IrisError::new(
-                                ErrorCode::SiteUnavailable,
-                                "No fixture rooms for platform",
-                            )
-                        })?
-                } else {
-                    let category = service
-                        .categories(platform, &cancel)
-                        .await?
-                        .into_iter()
-                        .find(|category| category.category.id == id)
-                        .ok_or_else(|| IrisError::invalid_input("Unknown live category"))?;
-                    service
-                        .category_rooms(platform, &category.category, page, &cancel)
-                        .await?
-                };
-                Ok(
-                    json!({"rooms":page.rooms.into_iter().map(|card|card.room).collect::<Vec<_>>(),"hasMore":page.next_page.is_some()}),
-                )
-            }
+            "live.recommended" => self.live_recommended(params).await,
             "live.enter_room" => self.enter_live(params).await,
             "live.stop_room" => {
                 self.stop_live_if(Some(field(params, "generation")?)).await?;
@@ -227,6 +140,95 @@ impl IrisCore {
         }
     }
 
+    async fn live_discovery(&self, method: &str, params: &Value) -> Result<Value, IrisError> {
+        let service = &self.live.service;
+        match method {
+            "live.platforms" => {
+                let platforms: Vec<_> = PLATFORMS.into_iter().map(|platform| {
+                    let caps = service.capabilities(platform);
+                    let name = match platform { LivePlatform::Bilibili => "Bilibili", LivePlatform::Huya => "Huya", LivePlatform::Douyu => "Douyu" };
+                    json!({"id":platform,"name":name,"supportsGuest":caps.can_play,"supportsQrLogin":caps.can_scan_qr,"canReadDanmaku":caps.can_read_danmaku,"supportsManualCreds":false,"canCast":false,"canFavorite":false})
+                }).collect();
+                Ok(json!({"platforms":platforms}))
+            }
+            "live.categories" => {
+                let platform = field(params, "platform")?;
+                let categories: Vec<_> = if self.preview.is_some() {
+                    vec![LiveCategory {
+                        id: "preview".into(),
+                        name: "Preview".into(),
+                        parent_id: None,
+                    }]
+                } else {
+                    service
+                        .categories(platform, &CancellationToken::new())
+                        .await?
+                        .into_iter()
+                        .map(|category| category.category)
+                        .collect()
+                };
+                Ok(json!({"categories":categories}))
+            }
+            "live.category_rooms" => {
+                let platform = field(params, "platform")?;
+                let id: String = field(params, "categoryId")?;
+                let page = field(params, "page")?;
+                let cancel = CancellationToken::new();
+                let page = if self.preview.is_some() {
+                    fixtures::recommendations()
+                        .into_iter()
+                        .find(|(id, _)| *id == platform)
+                        .map(|(_, page)| page)
+                        .transpose()?
+                        .ok_or_else(|| {
+                            IrisError::new(
+                                ErrorCode::SiteUnavailable,
+                                "No fixture rooms for platform",
+                            )
+                        })?
+                } else {
+                    let category = service
+                        .categories(platform, &cancel)
+                        .await?
+                        .into_iter()
+                        .find(|category| category.category.id == id)
+                        .ok_or_else(|| IrisError::invalid_input("Unknown live category"))?;
+                    service
+                        .category_rooms(platform, &category.category, page, &cancel)
+                        .await?
+                };
+                let rooms: Vec<_> = page.rooms.into_iter().map(|card| card.room).collect();
+                Ok(json!({"rooms":rooms,"hasMore":page.next_page.is_some()}))
+            }
+            _ => Err(unknown_method()),
+        }
+    }
+
+    async fn live_recommended(&self, params: &Value) -> Result<Value, IrisError> {
+        let only: Option<LivePlatform> = field(params, "platform")?;
+        let page = field::<Option<u32>>(params, "page")?.unwrap_or(1).max(1);
+        let cancel = CancellationToken::new();
+        let results: BTreeMap<_, _> = if self.preview.is_some() {
+            fixtures::recommendations().into_iter().collect()
+        } else {
+            self.live.service.recommended_page(only, page, &cancel).await
+        };
+        let mut rooms = Vec::new();
+        let mut errors = serde_json::Map::new();
+        for (platform, page) in results {
+            if only.is_some_and(|only| only != platform) {
+                continue;
+            }
+            match page {
+                Ok(page) => rooms.extend(page.rooms.into_iter().map(|card| card.room)),
+                Err(error) => {
+                    errors.insert(platform.as_str().into(), error_value(error));
+                }
+            }
+        }
+        Ok(json!({"rooms":rooms,"platformErrors":errors}))
+    }
+
     fn check_bilibili(&self, params: &Value) -> Result<(), IrisError> {
         if field::<LivePlatform>(params, "platform")? != LivePlatform::Bilibili
             || self.preview.is_some()
@@ -242,6 +244,7 @@ impl IrisCore {
             room_id: field(params, "roomId")?,
         };
         let quality = field::<Option<String>>(params, "qualityId")?;
+        let line_index = field::<Option<usize>>(params, "lineIndex")?.unwrap_or(0);
         if key.room_id.trim().is_empty() {
             return Err(IrisError::invalid_input("Live room ID is required"));
         }
@@ -271,13 +274,16 @@ impl IrisCore {
         };
         let mut active = self.live.active.lock().await;
         if active.generation != generation || cancel.is_cancelled() {
-            return Err(IrisError::new(
-                ErrorCode::Cancelled,
-                "Live room was replaced",
-            ));
+            return Err(IrisError::new(ErrorCode::Cancelled, "Live room was replaced"));
         }
         self.check_playback_generation(scene_gen)?;
-        let candidates = prioritize_live_streams(std::mem::take(&mut room.streams));
+        self.apply_live_blocklist()?;
+        let mut candidates = prioritize_live_streams(std::mem::take(&mut room.streams));
+        if line_index >= candidates.len() && !candidates.is_empty() {
+            return Err(IrisError::invalid_input("Unknown live stream line"));
+        }
+        let selected_line = line_index.min(candidates.len().saturating_sub(1));
+        candidates.rotate_left(selected_line);
         let max_candidates = if self.preview.is_some() { 1 } else { 3 };
         let mut requests = Vec::new();
         let mut proxies = Vec::new();
@@ -298,16 +304,18 @@ impl IrisCore {
             return Err(error);
         }
         active.proxies = proxies;
-        let mut req_iter = requests.into_iter();
-        let request = req_iter.next();
-        let fallbacks: Vec<_> = req_iter.collect();
-        active.danmaku = service.open_danmaku(&room.room).ok();
-        if let Some(session) = active.danmaku.clone() {
-            active.danmaku_cancel = self.start_live_danmaku(generation, session);
-        }
-        Ok(
-            json!({"room":room.room.detail,"playRequest":request,"fallbackPlayRequests":fallbacks,"canCast":false,"danmakuGeneration":generation,"qualityError":room.quality_error.map(error_value)}),
-        )
+        let mut requests = requests.into_iter();
+        let request = requests.next();
+        let fallbacks: Vec<_> = requests.collect();
+        let danmaku_error = match service.open_danmaku(&room.room) {
+            Ok(session) => {
+                active.danmaku = Some(session.clone());
+                active.danmaku_cancel = self.start_live_danmaku(generation, session);
+                None
+            }
+            Err(error) => Some(crate::user_error::user_message(error.code, &error.message)),
+        };
+        Ok(json!({"room":room.room.detail,"playRequest":request,"fallbackPlayRequests":fallbacks,"lineIndex":line_index,"canCast":false,"danmakuGeneration":generation,"danmakuError":danmaku_error,"qualityError":room.quality_error.map(error_value)}))
     }
 
     async fn live_media_request(
@@ -330,12 +338,24 @@ impl IrisCore {
             SourcePlayResult {
                 parse: 0,
                 url,
-                format: stream.format,
+                format: encode(stream.format)?.as_str().map(str::to_owned),
+                needs_proxy: false,
                 header: stream.headers,
                 streams: Vec::new(),
             },
         )
         .await
+    }
+
+    pub(crate) async fn refresh_live_blocklist(&self) -> Result<(), IrisError> {
+        let _active = self.live.active.lock().await;
+        self.apply_live_blocklist()
+    }
+
+    fn apply_live_blocklist(&self) -> Result<(), IrisError> {
+        let words: Vec<String> = crate::load_setting(&self.store, "liveDanmakuBlocklist")?;
+        self.live.service.danmaku().set_blocked_words(words);
+        Ok(())
     }
 
     fn start_live_danmaku(
@@ -354,7 +374,9 @@ impl IrisCore {
             }
             let items = manager.drain(&session);
             if !items.is_empty() && !session.cancel.is_cancelled() {
-                let event = json!({"kind":"live_danmaku","generation":generation,"roomKey":session.room,"items":items});
+                let messages = &items;
+                let super_chats: Vec<_> = items.iter().filter(|item| item.super_chat.is_some()).collect();
+                let event = json!({"kind":"live_danmaku","generation":generation,"roomKey":session.room,"items":items,"messages":messages,"superChats":super_chats});
                 let _ = events.send(event.to_string());
             }
         });
@@ -364,6 +386,7 @@ impl IrisCore {
                 sender: None,
                 color_rgb: None,
                 received_at_ms: self.clock.now_ms(),
+                super_chat: None,
             }]);
             return None;
         }
@@ -456,4 +479,21 @@ fn prioritize_live_streams(mut streams: Vec<LiveStreamCandidate>) -> Vec<LiveStr
 
 fn live_qr_unavailable() -> IrisError {
     IrisError::new(ErrorCode::NotConfigured, "Live QR login is unavailable")
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn setting_blocklist_filters_an_already_active_room() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = IrisCore::open_preview(directory.path().to_owned()).unwrap();
+    core.enter_live(&json!({"platform":"bilibili","roomId":"42"})).await.unwrap();
+    let session = core.live.active.lock().await.danmaku.clone().unwrap();
+    let item = LiveDanmakuItem {
+        text: "spoiler".into(), sender: None, color_rgb: None, received_at_ms: 0, super_chat: None,
+    };
+    let manager = core.live.service.danmaku();
+    assert!(manager.accept(&session, item.clone()));
+    core.dispatch("settings.set", &json!({"key":"liveDanmakuBlocklist","value":"[\"spoiler\"]"})).await.unwrap();
+    assert!(manager.drain(&session).is_empty());
+    assert!(!manager.accept(&session, item));
 }

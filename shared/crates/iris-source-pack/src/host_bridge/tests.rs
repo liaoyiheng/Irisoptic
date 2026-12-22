@@ -37,6 +37,12 @@ impl HttpFetcher for Http {
             assert!(!request.follow_redirects);
             return Ok(HttpResponse::new(200, vec![0xc4, 0xe3]));
         }
+        if request.url.ends_with("/duration") {
+            assert_eq!(request.headers["Content-Type"], "application/x-www-form-urlencoded");
+            assert_eq!(request.method, HttpMethod::Post);
+            assert_eq!(request.body.as_deref(), Some(b"a=1&b=2".as_slice()));
+            return Ok(HttpResponse::new(200, request.timeout.unwrap().as_millis().to_string()));
+        }
         if request.url.ends_with("/timeout") {
             return pending().await;
         }
@@ -91,7 +97,7 @@ impl ProxyRegistryPort for Proxy {
 }
 
 fn runtime(script: &str, inject_ports: bool) -> SourcePackRuntime {
-    bundle_runtime(&format!("{BUNDLE}\n__IRIS_SOURCES__.home = async () => {{ {script} }};"), inject_ports)
+    bundle_runtime(&format!("{BUNDLE}\n__IRIS_SOURCES__.search = async () => {{ {script} }};"), inject_ports)
 }
 
 fn bundle_runtime(bundle: &str, inject_ports: bool) -> SourcePackRuntime {
@@ -131,7 +137,7 @@ async fn script_can_request_http_and_register_proxy_without_credential_access() 
         true,
     );
     let result = runtime
-        .home("sample", false, CancellationToken::new())
+        .search("sample", "", 1, false, CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -153,7 +159,7 @@ async fn script_http_limits_pan_probe_body_and_reports_truncation() {
         true,
     );
     let result = runtime
-        .home("sample", false, CancellationToken::new())
+        .search("sample", "", 1, false, CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(result["status"], 200);
@@ -174,13 +180,14 @@ impl PanHost for FixturePan {
         (pan == PanId::P115).then(|| self.0.lock().clone())
     }
 
-    fn save_pan_creds(&self, pan: PanId, fields: HttpHeaders) {
-        assert_eq!(pan, PanId::P115);
+    fn save_pan_creds(&self, pan: PanId, fields: HttpHeaders) -> Result<bool, IrisError> {
+        if pan != PanId::P115 { return Err(IrisError::invalid_input("fixture")); }
         self.0.lock().extend(fields);
+        Ok(true)
     }
 
     fn all_pan_creds(&self) -> BTreeMap<String, HttpHeaders> {
-        BTreeMap::from([("p115".into(), self.0.lock().clone())])
+        BTreeMap::from([("115".into(), self.0.lock().clone())])
     }
 }
 
@@ -189,7 +196,14 @@ async fn script_refreshes_pan_credentials_and_registers_authenticated_media() {
     let bundle = format!(r#"{BUNDLE}
         __IRIS_SOURCES__.detail = (site, ids, creds) => {{
             const initial = irisHost.getPanCreds('Pan115');
-            irisHost.savePanCreds('115', {{cookie:'fixture=new'}});
+            const ok = irisHost.savePanCreds('p115', {{cookie:'fixture=new', empty:'', num:1, extra:null}});
+            const session = '{{ "text": "unchanged" }}';
+            if (!irisHost.savePanCreds('115', {{session}})) throw Error();
+            const fail = irisHost.savePanCreds('thunder', {{thunderCfg:'{{}}'}});
+            const all = irisHost.getPanCreds();
+            if (ok !== true || fail !== false || Object.keys(all.p115).length !== 2 ||
+                all.p115.session !== session ||
+                irisHost.getPanCreds('*').p115.cookie !== 'fixture=new') throw Error();
             return {{matched: initial.cookie === creds.p115.cookie,
                 updated: irisHost.getPanCreds('P115').cookie === 'fixture=new',
                 missing: irisHost.getPanCreds('unknown') === null}};
@@ -218,9 +232,9 @@ async fn script_refreshes_pan_credentials_and_registers_authenticated_media() {
     };
     let fixture = FixturePack::default();
     let runtime = SourcePackRuntime::new(bundle.as_bytes(), &fixture.sites, host).unwrap();
-    let detail = runtime.detail("sample", &["one".into()], None, CancellationToken::new()).await.unwrap();
+    let detail = runtime.detail("sample", &["one".into()], None, None, CancellationToken::new()).await.unwrap();
     assert_eq!(detail, json!({"matched":true,"updated":true,"missing":true}));
-    let play = runtime.play("sample", "vod", "episode", None, CancellationToken::new()).await.unwrap();
+    let play = runtime.play("sample", "vod", "episode", None, None, CancellationToken::new()).await.unwrap();
     assert_eq!(play, json!({"parse":0,"url":"http://127.0.0.1:3210/proxy/stream/test"}));
 }
 
@@ -229,6 +243,11 @@ async fn script_crypto_and_html_match_official_package_contract() {
     let runtime = runtime(
         r#"
         const {http, crypto, html} = irisHost;
+        const web = globalThis.crypto, data = new Uint32Array(16);
+        if (!Object.isFrozen(web) || Object.getOwnPropertyDescriptor(globalThis, "crypto").writable ||
+            web.getRandomValues(data) !== data || !data.some(n => n > 255) ||
+            !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(web.randomUUID()))
+            throw Error("invalid crypto");
         const source = '<a HREF="/play" DaTa-ID="1">你好 <em>world</em></a>';
         const [selected] = html.select(source, 'a');
         const ciphertexts = ['YLZSOdc7xn+3XGIUY1645A==', 'I5omvg+qgCzyl4K1y/fxmA==', '0gffPSYnVknjvWeviCp3iA=='];
@@ -263,7 +282,7 @@ async fn script_crypto_and_html_match_official_package_contract() {
         false,
     );
     let result = runtime
-        .home("sample", false, CancellationToken::new())
+        .search("sample", "", 1, false, CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -301,12 +320,15 @@ async fn script_prelude_and_http_binary_inputs() {
         return {url:url.href, query:params.get('name'), view:view.body, buffer:buffer.body,
             utf8:new TextDecoder().decode(new TextEncoder().encode('你好')),
             base64:btoa('iris'), ascii:atob('aXJpcw=='), api:irisHost.apiVersion,
+            random:(() => { const bytes = new Uint8Array(12); irisHost.crypto.getRandomValues(bytes);
+                const uuid = irisHost.crypto.randomUUID(); return bytes.some(value => value !== 0) &&
+                    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid); })(),
             frozen:Object.isFrozen(irisHost) && Object.isFrozen(irisHost.pan)};
     "#, true);
-    let result = runtime.home("sample", false, CancellationToken::new()).await.unwrap();
+    let result = runtime.search("sample", "", 1, false, CancellationToken::new()).await.unwrap();
     assert_eq!(result, json!({"url":"https://origin.example/data?name=%E4%BD%A0&q=a+b",
         "query":"你", "view":"你", "buffer":"你", "utf8":"你好", "base64":"aXJpcw==",
-        "ascii":"iris", "api":1, "frozen":true}));
+        "ascii":"iris", "api":2, "random":true, "frozen":true}));
 }
 
 #[tokio::test]
@@ -352,7 +374,7 @@ async fn a_named_token_cancels_all_matching_requests() {
         irisHost.cancel('pending');
         return (await Promise.all(requests)).map(response => response.errorType);
     "#, true);
-    let result = runtime.home("sample", false, CancellationToken::new()).await.unwrap();
+    let result = runtime.search("sample", "", 1, false, CancellationToken::new()).await.unwrap();
     assert_eq!(result, json!(["cancelled", "cancelled"]));
 }
 
@@ -368,7 +390,7 @@ async fn resolve_share_keeps_successful_media_lease_and_cancels_errors() {
         play: SourcePlayResult {
             parse: 0,
             url: "http://127.0.0.1:3210/proxy/stream/test".into(),
-            format: MediaFormatHint::Auto,
+            format: None, needs_proxy: false,
             header: HttpHeaders::new(),
             streams: Vec::new(),
         },
@@ -397,7 +419,11 @@ async fn resolve_share_keeps_successful_media_lease_and_cancels_errors() {
             *recorded.lock() = Some(token);
             std::future::ready(outcome.clone())
         });
-        let result = resolve_share(Some(pan), request.clone(), rpc).await;
+        let result = resolve_share(Some(pan), None, request.clone(), rpc).await;
+        if kind == "error" {
+            assert_eq!(result["message"], "fixture error");
+            assert_eq!(result["error_code"], "PAN_AUTH_REQUIRED");
+        }
         rpc_cancel.cancel();
         assert_eq!(result["kind"], kind);
         let token = observed.lock().take().unwrap();
@@ -409,28 +435,112 @@ async fn resolve_share_keeps_successful_media_lease_and_cancels_errors() {
     }
 }
 
-#[test]
-fn parse_play_normalizes_mime_formats_string_headers_and_url_arrays() {
-    let dash = crate::runtime::parse_play(json!({
-        "parse": "0",
-        "url": ["原画", "https://cdn.example/a.mpd", "高清", "https://cdn.example/b.mpd"],
-        "format": "application/dash+xml",
-        "header": "{\"Referer\":\"https://example.com\"}"
-    }))
-    .unwrap();
-    assert_eq!(dash.parse, 0);
-    assert_eq!(dash.url, "https://cdn.example/a.mpd");
-    assert_eq!(dash.format, iris_model::MediaFormatHint::Dash);
-    assert_eq!(dash.header.get("Referer").map(String::as_str), Some("https://example.com"));
-    assert_eq!(dash.streams.len(), 2);
+#[tokio::test]
+async fn pan_script_receives_loopback_media_without_upstream_headers() {
+    let fixture = FixturePack::default();
+    let bundle = format!(r#"{BUNDLE}
+        __IRIS_SOURCES__.play = () => irisHost.pan.resolveShare({{
+            pan:'115', shareUrl:'https://115.com/s/sample', fileId:'episode'
+        }});"#);
+    let host = RuntimeHost {
+        version: "test".into(), platform: HostPlatform::Windows, http: None,
+        pan: Some(Arc::new(|_, _| std::future::ready(ShareResolveOutcome::Media {
+            play: SourcePlayResult {
+                parse: 0, url: "https://115.com/live.m3u8".into(), format: None, needs_proxy: false,
+                header: [("Referer".into(), "https://115.com/private".into())].into(),
+                streams: Vec::new(),
+            },
+        }))),
+        proxy: Some(Arc::new(Proxy(|spec| {
+            assert_eq!(spec.upstream_url, "https://115.com/live.m3u8");
+            assert_eq!(spec.headers["Referer"], "https://115.com/private");
+            assert!(spec.allowed_domains.contains(&"*.115cdn.net".into()));
+            assert_eq!(spec.format_hint, MediaFormatHint::Hls);
+        }))),
+    };
+    let runtime = SourcePackRuntime::new(bundle.as_bytes(), &fixture.sites, host).unwrap();
+    let scope = PanScope { pan: PanId::P115, share_url: "https://115.com/s/sample".into(),
+        file_id: Some("episode".into()) };
+    let result = runtime.play("sample", "vod", "episode", Some(scope), None, CancellationToken::new()).await.unwrap();
+    assert_eq!(result["kind"], "media");
+    assert_eq!(result["play"]["url"], "http://127.0.0.1:3210/proxy/stream/test");
+    assert_eq!(result["play"]["header"], json!({}));
+    assert!(!result.to_string().contains("115.com"));
+}
 
-    let hls = crate::runtime::parse_play(json!({
-        "url": "https://cdn.example/live.m3u8",
-        "format": "m3u8",
-        "header": null,
-        "streams": null
-    }))
-    .unwrap();
-    assert_eq!(hls.parse, 0);
-    assert_eq!(hls.format, iris_model::MediaFormatHint::Hls);
+#[test]
+fn pan_errors_remove_sensitive_details_and_keep_readable_reason() {
+    assert_eq!(pan_media::safe_message("分享已过期 Cookie: sid=test"), "分享已过期");
+    assert_eq!(pan_media::safe_message("需要授权 https://example.invalid/?token=test"), "需要授权");
+    assert_eq!(pan_media::safe_message("  "), "网盘解析失败");
+}
+
+#[test]
+fn parse_play_preserves_v13_stream_metadata() {
+    let play = crate::runtime::parse_play(json!({
+        "parse": 1, "url": "https://cdn.example/a", "format": "application/dash+xml",
+        "header": {"Referer":"https://example.com"}, "needsProxy": true,
+        "streams": [{"quality":"hd","label":"高清","url":"https://cdn.example/b",
+            "format":"m3u8","adaptive":true,"needsHeader":true}]
+    })).unwrap();
+    assert_eq!(play.parse, 1);
+    assert!(play.needs_proxy);
+    assert_eq!(play.format.as_deref(), Some("application/dash+xml"));
+    assert_eq!(play.header["Referer"], "https://example.com");
+    let stream = &play.streams[0];
+    assert_eq!(stream.format.as_deref(), Some("m3u8"));
+    assert!(stream.adaptive && stream.needs_header);
+    assert!(crate::runtime::parse_play(json!({"url":"x","parse":2})).is_err());
+}
+
+#[tokio::test]
+async fn http_post_form_uses_default_and_extended_deadlines() {
+    let rt = runtime(r#"
+        return Promise.all([undefined,45000,60000,90000].map(async timeoutMs => {
+            const response = await irisHost.http({url:'https://origin.example/duration', timeoutMs,
+                method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'a=1&b=2'});
+            return Number(response.body);
+        }));"#, true);
+    let result = rt.search("sample", "", 1, false, CancellationToken::new()).await.unwrap();
+    for (index, expected) in [30000, 45000, 60000, 60000].into_iter().enumerate() {
+        let actual = result[index].as_u64().unwrap();
+        assert!((expected - 2000..=expected).contains(&actual), "{actual} expected near {expected}");
+    }
+}
+
+#[tokio::test]
+async fn pan_115_139_aes_cbc_pkcs7_utf8_roundtrips_match_fixed_vectors() {
+    let rt = runtime(r#"
+        return [16,32].map(size => {
+            const opts = {key:'k'.repeat(size), iv:'0123456789abcdef', mode:'cbc', padding:'pkcs7',
+                keyEncoding:'utf8', ivEncoding:'utf8'};
+            const data = irisHost.crypto.aesEncrypt({...opts, data:'样本 115/139 UTF8', input:'utf8', output:'base64'});
+            return [data, irisHost.crypto.aesDecrypt({...opts, data, input:'base64', output:'utf8'})];
+        });"#, false);
+    let result = rt.search("sample", "", 1, false, CancellationToken::new()).await.unwrap();
+    assert_eq!(result, json!([
+        ["l/9vOh0SgTQIWg51tERiyVAI9DnGslvhS/X324+qJr4=", "样本 115/139 UTF8"],
+        ["03Ps3elUFt1xxzA3bJwOjDjOH4A6vLxBBMKDEvMSDP8=", "样本 115/139 UTF8"]
+    ]));
+}
+
+#[tokio::test]
+async fn needs_proxy_without_headers_maps_each_track_format() {
+    let mut play = crate::runtime::parse_play(json!({
+        "needsProxy":true, "url":"https://cdn.example/main", "format":"application/dash+xml",
+        "streams":[{"url":"https://cdn.example/sub","format":"m3u8","quality":"auto","label":"自动"}]
+    })).unwrap();
+    let proxy = Proxy(|spec| {
+        assert!(spec.headers.is_empty());
+        let expected = if spec.upstream_url.ends_with("/main") { MediaFormatHint::Dash } else { MediaFormatHint::Hls };
+        assert_eq!(spec.format_hint, expected);
+    });
+    let rpc = RpcContext {
+        cancel: CancellationToken::new(), media_cancel: CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_secs(1), scope: None,
+    };
+    pan_media::proxy_play(&mut play, Some(&proxy), &rpc).await.unwrap();
+    assert!(!play.needs_proxy);
+    assert!(play.url.starts_with("http://127.0.0.1"));
+    assert_eq!(play.streams[0].url, play.url);
 }

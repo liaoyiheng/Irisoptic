@@ -1,11 +1,13 @@
 mod backend;
+mod native_rpc;
+use native_rpc::pan_id;
 
 use backend::{LivePanAuthBackend, account_value, auth_request_value};
 use std::{sync::Arc, time::Instant};
 
 use iris_model::{
     CancellationToken, Clock, ErrorCode, HttpFetcher, IrisError, MediaKey,
-    PanAccountState, PanAccountSummary, PanAuthRequirement, PanId, ProxyRegistryPort, SecureStore,
+    PanAuthRequirement, PanId, SecureStore,
 };
 use iris_pan::{
     PanAuthManager, PanCredentials, PanEngine, PanQrService, PanTempCopyManager,
@@ -26,6 +28,8 @@ use crate::{
 };
 
 pub(crate) struct PanServices {
+    vod: std::sync::Weak<tokio::sync::Mutex<crate::vod::VodState>>,
+    proxy: crate::vod::SharedProxy,
     pub(crate) engine: PanEngine,
     auth: PanAuthManager,
     pending: Mutex<Option<PendingAuth>>,
@@ -42,15 +46,16 @@ struct PendingAuth {
 
 impl PanServices {
     pub(crate) fn new(
+        vod: std::sync::Weak<tokio::sync::Mutex<crate::vod::VodState>>,
         http: Arc<dyn HttpFetcher>,
         secrets: Arc<dyn SecureStore>,
-        proxy: Arc<dyn ProxyRegistryPort>,
+        proxy: crate::vod::SharedProxy,
         preview: bool,
     ) -> Self {
         let creds = PanCredentials::new(secrets);
         let qr = PanQrService::new(http.clone());
         let engine =
-            PanEngine::new(http, creds.clone(), PanTempCopyManager::default()).with_proxy(proxy);
+            PanEngine::new(http, creds.clone(), PanTempCopyManager::default());
         let platform = if cfg!(target_os = "android") {
             AuthPlatform::Android
         } else {
@@ -67,13 +72,15 @@ impl PanServices {
         );
         Self {
             engine,
+            proxy,
+            vod,
             auth,
             pending: Mutex::default(),
             preview,
         }
     }
 
-    pub(crate) fn runtime_host(&self) -> RuntimeHost {
+    pub(crate) fn runtime_host(&self, events: tokio::sync::broadcast::Sender<String>) -> RuntimeHost {
         RuntimeHost {
             version: env!("CARGO_PKG_VERSION").into(),
             platform: if cfg!(target_os = "android") {
@@ -85,6 +92,9 @@ impl PanServices {
             proxy: None,
             pan: Some(Arc::new(CorePanHost {
                 engine: Arc::new(self.engine.clone()),
+                proxy: self.proxy.clone(),
+                vod: self.vod.clone(),
+                events,
                 preview: self.preview,
             })),
         }
@@ -92,13 +102,17 @@ impl PanServices {
 }
 
 impl IrisCore {
-    pub(crate) async fn source_detail_call(&self, key: &MediaKey) -> Result<Value, IrisError> {
-        let (pack, detail, share) = self.vod_detail(key, CancellationToken::new()).await?;
+    pub(crate) async fn source_detail_call(&self, key: &MediaKey, password: Option<&str>) -> Result<Value, IrisError> {
+        let (pack, detail, share) = match self.vod_detail(key, password, CancellationToken::new()).await {
+            Err(e) if e.code == ErrorCode::SharePasswordRequired =>
+                return Ok(crate::vod::password_prompt(key,None,e.details.as_ref().and_then(|v| v["pan"].as_str()))),
+            other => other?,
+        };
         let mut result = json!({"detail":detail});
         let detected = share.as_deref().and_then(iris_pan::detect_share);
         self.cache_vod_detail(pack.identity.config_id.clone(), detail, share)
             .await;
-        if let Some(share) = detected {
+        if result["detail"]["pan"] != "direct" && let Some(share) = detected {
             let pan = share.pan_id;
             let account = self.pan.engine.credentials().load(pan)?;
             if account.account_ref.is_none() && !capabilities(pan).may_resolve_public_shares {
@@ -134,7 +148,10 @@ impl IrisCore {
         let pan = raw
             .get("pan")
             .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value::<PanId>(v.clone()).ok());
+            .and_then(Value::as_str).and_then(PanId::parse_alias);
+        if code == ErrorCode::SharePasswordRequired {
+            return Ok(crate::vod::password_prompt(&target.media_key,Some(target), raw["pan"].as_str()));
+        }
         let detail = raw["message"]
             .as_str()
             .map(str::trim)
@@ -183,13 +200,7 @@ impl IrisCore {
     pub(crate) async fn pan_call(&self, method: &str, params: &Value) -> Result<Value, IrisError> {
         let manager = &self.pan.auth;
         match method {
-            "pan.capabilities" => {
-                let items: Vec<_> = ALL_PANS.into_iter().map(|pan| {
-                    let caps = capabilities(pan);
-                    json!({"panId":pan,"name":caps.name,"operations":caps.operations,"supportsCleanup":caps.supports_cleanup,"fields":caps.fields})
-                }).collect();
-                Ok(json!({"capabilities":items}))
-            }
+            "pan.capabilities" => self.pan_capabilities().await,
             "pan.accounts" => {
                 let accounts = ALL_PANS
                     .into_iter()
@@ -200,29 +211,12 @@ impl IrisCore {
                     .collect::<Result<Vec<_>, IrisError>>()?;
                 Ok(json!({"accounts":accounts}))
             }
-            "pan.verify" => {
-                let pan = field(params, "panId")?;
-                if self.pan.preview && pan == PanId::Quark {
-                    let account = self.pan.engine.credentials().load(pan)?;
-                    let account_ref = account.account_ref.ok_or_else(|| {
-                        IrisError::new(
-                            ErrorCode::PanAuthRequired,
-                            "Cloud account requires credentials",
-                        )
-                    })?;
-                    return Ok(
-                        json!({"account":PanAccountSummary {pan, account_ref, label:"Fixture".into(),state:PanAccountState::Ready,verified_at_ms:Some(self.clock.now_ms())},"notices":[]}),
-                    );
-                }
-                encode(
-                    self.pan
-                        .engine
-                        .verify_creds(pan, CancellationToken::new())
-                        .await?,
-                )
-            }
+            "pan.verify" | "pan.verify_account" => self.verify_pan(pan_id(params)?).await,
+            "pan.login_password" | "pan.sms_send" | "pan.sms_verify" => self.login_pan(method, params).await,
             "pan.delete_creds" => {
-                manager.clear_credentials(field(params, "panId")?)?;
+                let pan = pan_id(params)?;
+                manager.clear_credentials(pan)?;
+                crate::pan_host::auth_changed(&self.events, pan);
                 Ok(json!({"deleted":true}))
             }
             "pan.open_auth" => self.open_pan_auth(params).await,
@@ -241,7 +235,10 @@ impl IrisCore {
                 Ok(json!({"cancelled":true}))
             }
             "pan.cleanup_temp_copies" => {
-                let selected: Option<PanId> = field(params, "panId")?;
+                let selected = (!params["panId"].is_null()).then(|| pan_id(params)).transpose()?;
+                if let Some(pan) = selected && let Some(result) = self.delegate_cleanup(pan).await? {
+                    return Ok(result);
+                }
                 let mut deleted = 0;
                 let mut failed = 0;
                 for pan in ALL_PANS
@@ -269,7 +266,7 @@ impl IrisCore {
                         Err(_) => failed += 1,
                     }
                 }
-                Ok(json!({"deletedCount":deleted,"skippedActiveCount":0,"failedCount":failed}))
+                Ok(json!({"sourceDelegated":false,"deletedCount":deleted,"skippedActiveCount":0,"failedCount":failed}))
             }
             _ => Err(unknown_method()),
         }
@@ -278,7 +275,7 @@ impl IrisCore {
     async fn open_pan_auth(&self, params: &Value) -> Result<Value, IrisError> {
         let purpose = field::<String>(params, "entry")?;
         let entry = match purpose.as_str() {
-            "settings" => AuthEntry::Settings(field(params, "panId")?),
+            "settings" => AuthEntry::Settings(pan_id(params)?),
             "playback" => {
                 let id: Uuid = field(params, "requirementId")?;
                 let epoch = self.vod_epoch().await;
@@ -336,7 +333,7 @@ impl IrisCore {
             Some("manual") => AuthInput::Manual(field(input, "fields")?),
             Some("poll") => AuthInput::Poll,
             Some("browserCallback") => AuthInput::BrowserCallback {
-                pan: field(input, "panId")?,
+                pan: pan_id(input)?,
                 url: url::Url::parse(&field::<String>(input, "url")?)
                     .map_err(|_| IrisError::invalid_input("Invalid browser callback"))?,
             },
@@ -344,6 +341,7 @@ impl IrisCore {
         };
         let snapshot = self.pan.auth.advance_pan_authorization(id, input).await?;
         let authorized = snapshot.state == AuthState::Authorized;
+        if authorized { crate::pan_host::auth_changed(&self.events, snapshot.pan); }
         let mut result = self.auth_snapshot(snapshot);
         if authorized {
             let epoch = self.vod_epoch().await;
@@ -408,7 +406,7 @@ impl IrisCore {
                 }
             }
             Some(PendingContinuation::ExpandShare(key)) => {
-                match self.vod_detail(&key, CancellationToken::new()).await {
+                match self.vod_detail(&key, None, CancellationToken::new()).await {
                     Ok((pack, detail, share)) => {
                         result["detail"] = encode(&detail)?;
                         self.cache_vod_detail(pack.identity.config_id.clone(), detail, share)
@@ -464,3 +462,5 @@ fn auth_requirement(id: Uuid, requirement: PanAuthRequirement, operation: &str) 
 #[cfg(test)]
 #[path = "pan_tests.rs"]
 mod outcome_tests;
+#[cfg(test)]
+mod v13_tests;

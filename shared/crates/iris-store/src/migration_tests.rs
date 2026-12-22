@@ -34,7 +34,67 @@ fn idempotent_migrations_and_wal_reopen() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(versions, [1, 2, 3]);
+    assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn v3_upgrade_preserves_38_history_rows_settings_and_cache() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("v3.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);
+         INSERT INTO schema_migrations VALUES (1, 1), (2, 2), (3, 3);",
+    )
+    .unwrap();
+    for sql in [V1, V2, V3] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('fixture', 'persistent')",
+        [],
+    )
+    .unwrap();
+    for i in 1..=38 {
+        conn.execute("INSERT INTO watch_history (config_id,site_key,item_id,title,line_key,episode_key,episode_name,position_ms,duration_ms,updated_at_ms,site_name,pack_name)
+            VALUES ('pack','site',?1,'Title','line','ep','Episode',?1,999,?1,'Site','Pack')", [i]).unwrap();
+    }
+    drop(conn);
+
+    let store = IrisStore::open(&path).unwrap();
+    let rows = store.list_watch_history_keyset(None, 50).unwrap();
+    assert_eq!(rows.len(), 38);
+    for (row, i) in rows.iter().zip((1..=38).rev()) {
+        assert_eq!(row.media_key.item_id, i.to_string());
+        assert_eq!(row.position_ms, i);
+        assert_eq!(row.site_name.as_deref(), Some("Site"));
+        assert_eq!(row.pack_name.as_deref(), Some("Pack"));
+        assert!(row.file_id.is_none() && row.file_name.is_none());
+        assert!(row.season_number.is_none() && row.episode_number.is_none());
+        assert!(row.catalog_key.is_none());
+    }
+    store.put_catalog_cache("key", "{}", 10, 5, 10).unwrap();
+    drop(store);
+
+    let reopened = IrisStore::open(&path).unwrap();
+    assert_eq!(
+        reopened.get_setting("fixture").unwrap().as_deref(),
+        Some("persistent")
+    );
+    assert!(matches!(
+        reopened.get_catalog_cache("key", 11).unwrap(),
+        crate::CatalogCacheLookup::Fresh(_)
+    ));
+    let conn = reopened.connection.lock();
+    conn.execute_batch(V4).unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM catalog_cache INDEXED BY idx_catalog_cache_saved_at",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
 }
 
 #[test]
@@ -170,4 +230,25 @@ fn verify_migrated(store: &IrisStore, previous_version: i64) {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn v5_preserves_existing_sources_and_replays_safely() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(V1).unwrap();
+    conn.execute_batch(V2).unwrap();
+    conn.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);
+        INSERT INTO schema_migrations VALUES (4, 1);
+        INSERT INTO iptv_sources VALUES ('a','Name','url',NULL,1,123);").unwrap();
+    run_migrations(&mut conn).unwrap();
+    let read =
+        |conn: &Connection| {
+            conn.query_row(
+        "SELECT epg_offset_hours FROM iptv_sources WHERE source_id='a' AND updated_at_ms=123",
+        [], |row| row.get::<_,i32>(0)).unwrap()
+        };
+    assert_eq!(read(&conn), 0);
+    conn.execute_batch("UPDATE iptv_sources SET epg_offset_hours = 2;").unwrap();
+    run_migrations(&mut conn).unwrap();
+    assert_eq!(read(&conn), 2);
 }

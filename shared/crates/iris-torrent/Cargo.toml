@@ -1,0 +1,22 @@
+[package]
+name = "iris-torrent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+qa-observe = []
+
+[dependencies]
+reqwest.workspace = true
+iris-model.workspace = true
+tokio.workspace = true
+url.workspace = true
+parking_lot.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[build-dependencies]
+cc = "1"

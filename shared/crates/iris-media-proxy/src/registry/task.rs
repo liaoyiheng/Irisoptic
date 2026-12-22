@@ -1,17 +1,20 @@
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use axum::http::StatusCode;
-use iris_model::HttpHeaders;
+use iris_model::{HttpHeaders, HttpRequest};
 use parking_lot::Mutex;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use super::token;
+use super::{ProxyRefreshCallback, token};
 
 pub(super) const MAX_RESOURCES: usize = 16_384;
 const MAX_DEPTH: u8 = 8;
@@ -25,16 +28,100 @@ pub(crate) struct Source {
 }
 
 pub(crate) struct Task {
-    pub source: Source,
+    pub source: super::Input,
+    pub log_alias: String,
+    pub request_id: Option<String>,
+    pub refresh: Refresh,
     pub allowed_domains: Vec<String>,
     pub(super) expires: Mutex<Instant>,
-    pub(super) sliding_ttl: Option<Duration>,
-    pub(super) expires_at_ms: i64,
+    pub(super) sliding_ttl: Duration,
     pub(super) last_used: Mutex<Instant>,
     pub(super) resources: Mutex<Resources>,
     pub cancel: CancellationToken,
     pub(super) speed: Mutex<Speed>,
     pub requests: Arc<Semaphore>,
+    pub ranges: crate::transfer::RangeSession,
+}
+
+pub(crate) struct Refresh {
+    callback: Option<ProxyRefreshCallback>,
+    used: AtomicBool,
+    result: watch::Sender<RefreshResult>,
+}
+
+enum RefreshResult {
+    Pending,
+    Finished(Option<Source>),
+}
+
+impl Refresh {
+    pub(super) fn new(callback: Option<ProxyRefreshCallback>) -> Self {
+        Self {
+            callback,
+            used: AtomicBool::new(false),
+            result: watch::Sender::new(RefreshResult::Pending),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.callback.is_some()
+    }
+
+    pub fn current(&self, source: Source) -> (Source, bool) {
+        if source.depth == 0
+            && let RefreshResult::Finished(Some(refreshed)) = &*self.result.borrow()
+        {
+            return (refreshed.clone(), true);
+        }
+        (source, false)
+    }
+
+    pub async fn renew(&self, task: &Arc<Task>, source: &Source) -> Option<Source> {
+        let callback = self.callback.as_ref().filter(|_| source.depth == 0)?;
+        if !self.used.swap(true, Ordering::Relaxed) {
+            // Keep renewal alive across a seek, which can cancel the original request.
+            let task = task.clone();
+            let callback = callback.clone();
+            let hls = source.hls;
+            tokio::spawn(async move { task.finish_refresh(callback, hls).await });
+        }
+        let mut result = self.result.subscribe();
+        let updated = result
+            .wait_for(|result| matches!(result, RefreshResult::Finished(_)))
+            .await
+            .ok()?;
+        match &*updated {
+            RefreshResult::Finished(target) => target.clone(),
+            RefreshResult::Pending => None,
+        }
+    }
+}
+
+impl Task {
+    async fn finish_refresh(&self, callback: ProxyRefreshCallback, hls: bool) {
+        let task = self;
+        let renew = async {
+            tracing::debug!(req = task.request_id.as_deref(), task = %task.log_alias, "refreshing upstream media target");
+            callback().await.ok().and_then(|target| {
+                Some(Source {
+                    url: HttpRequest::get(target.upstream_url).resolved_url().ok()?,
+                    headers: target.headers,
+                    hls,
+                    depth: 0,
+                })
+            })
+        };
+        let target = tokio::select! {
+            biased;
+            _ = task.cancel.cancelled() => None,
+            _ = task.expired() => None,
+            target = renew => target,
+        };
+        tracing::debug!(req = task.request_id.as_deref(), task = %task.log_alias, success = target.is_some(), "upstream media refresh completed");
+        task.refresh
+            .result
+            .send_replace(RefreshResult::Finished(target));
+    }
 }
 
 struct Resource {
@@ -71,16 +158,26 @@ impl Task {
         *self.expires.lock()
     }
 
+    pub async fn expired(&self) {
+        loop {
+            tokio::time::sleep_until(self.deadline().into()).await;
+            if self.is_expired(Instant::now()) {
+                return;
+            }
+        }
+    }
+
     pub fn is_expired(&self, now: Instant) -> bool {
         now >= self.deadline()
     }
 
     pub fn touch(&self, now: Instant) {
         let mut last_used = self.last_used.lock();
-        if let Some(ttl) = self.sliding_ttl {
-            let mut expires = self.expires.lock();
-            *expires = (*expires).max(now + ttl);
+        let mut expires = self.expires.lock();
+        if now >= *expires {
+            return;
         }
+        *expires = (*expires).max(now + self.sliding_ttl);
         *last_used = (*last_used).max(now);
     }
 

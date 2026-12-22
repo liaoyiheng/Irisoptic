@@ -5,18 +5,19 @@ import android.media.MediaCodecList
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
-import android.view.Surface
 import android.view.SurfaceView
-import android.view.TextureView
+import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -35,6 +36,9 @@ import app.irisoptic.player.engine.PlayerStats
 import app.irisoptic.player.engine.SeekWindow
 import app.irisoptic.player.engine.TrackOption
 import app.irisoptic.player.engine.VideoAspectMode
+import app.irisoptic.player.engine.forPlayback
+import app.irisoptic.player.engine.playbackRate
+import app.irisoptic.player.engine.surfaceReason
 import app.irisoptic.player.engine.withAspectMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +50,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+
+internal object ExoBufferDurations {
+    const val MIN_MS = 20_000
+    const val MAX_MS = 60_000
+    const val PLAYBACK_MS = 2_500
+    const val REBUFFER_MS = 5_000
+}
 
 @OptIn(UnstableApi::class)
 internal fun VideoAspectMode.exoResizeMode(): Int = when (this) {
@@ -65,10 +76,13 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
     private var playerInstance: ExoPlayer? = null
     private var loadCount = 0L
     private var load: Load? = null
+    private var pendingSpec: PlaybackMediaSpec? = null
+    private var playWhenReady = false
+    private var speed = 1f
     private var view: PlayerView? = null
+    private var viewIsSecure = false
     private var sampler: Job? = null
     private var volume = 1f
-    private var playbackSpeed = 1f
     private var released = false
 
     private fun ensurePlayer(): ExoPlayer = playerInstance ?: ExoPlayer.Builder(
@@ -84,11 +98,15 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
         true,
     ).setHandleAudioBecomingNoisy(true).setLoadControl(
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
+            .setBufferDurationsMs(
+                ExoBufferDurations.MIN_MS,
+                ExoBufferDurations.MAX_MS,
+                ExoBufferDurations.PLAYBACK_MS,
+                ExoBufferDurations.REBUFFER_MS,
+            )
             .build(),
     ).build().also { built ->
         playerInstance = built
-        built.setPlaybackSpeed(playbackSpeed)
         built.volume = volume
         view?.let { target -> PlayerView.switchTargetView(built, null, target) }
     }
@@ -104,7 +122,6 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
         val startPositionMs = if (spec.isLive && spec.startPositionMs == 0L) C.TIME_UNSET else spec.startPositionMs.coerceAtLeast(0)
         var terminal = false
         var retriedAsHls = false
-        var usedHls = false
     }
 
     private val httpClient = client
@@ -112,21 +129,33 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
     override fun load(spec: PlaybackMediaSpec) {
         if (released) return
         stop()
+        val media = spec.forPlayback()
+        pendingSpec = media
+        feedback.start(media)
+        prepareWhenSurfaceReady()
+    }
+
+    private fun prepareWhenSurfaceReady() {
+        val spec = pendingSpec ?: return
+        // SurfaceView security must be configured before attachment, and before Exo starts decoding.
+        if (spec.requireProtectedSurface != viewIsSecure) return
+        pendingSpec = null
         val player = ensurePlayer()
+        player.setPlaybackSpeed(speed)
+        player.playWhenReady = playWhenReady
         val current = Load(spec, "${spec.requestId}/${++loadCount}", appContext, httpClient)
         load = current
-        feedback.start(spec)
         current.listener = analytics(current)
         player.addAnalyticsListener(current.listener)
         try {
-            current.usedHls = spec.formatHint == MediaFormatHint.HLS || spec.uri.contains(".m3u8", ignoreCase = true)
             val source = current.sources.create(spec, current.mediaId)
             player.volume = volume
             player.setMediaSource(source, current.startPositionMs)
             player.prepare()
-            Log.i("IrisExoPlayer", "load mediaId=${current.mediaId} live=${spec.isLive} delivery=${spec.delivery} format=${spec.formatHint}")
+            Log.i("IrisExoPlayer", "load ${current.spec.requestAlias} live=${spec.isLive} delivery=${spec.delivery} format=${spec.formatHint}")
         } catch (error: IllegalArgumentException) {
             current.terminal = true
+            Log.w("IrisExoPlayer", "error ${current.spec.requestAlias} code=INVALID_INPUT")
             feedback.failed("INVALID_INPUT", "播放地址或参数无效，请切换线路重试")
             return
         }
@@ -150,6 +179,26 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
             if (active(current)) publishPhase(current)
         }
 
+        override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
+            if (!belongs(current, eventTime)) return
+            if (tracks.groups.any { group ->
+                    (0 until group.length).any { group.isTrackSelected(it) && group.getTrackFormat(it).drmInitData != null }
+                }
+            ) publishDrmProtection(current)
+        }
+
+        override fun onVideoInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?,
+        ) {
+            if (format.drmInitData != null && belongs(current, eventTime)) publishDrmProtection(current)
+        }
+
+        override fun onDrmSessionAcquired(eventTime: AnalyticsListener.EventTime, state: Int) {
+            if (belongs(current, eventTime)) publishDrmProtection(current)
+        }
+
         override fun onPositionDiscontinuity(
             eventTime: AnalyticsListener.EventTime,
             oldPosition: Player.PositionInfo,
@@ -162,16 +211,11 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
         }
 
         override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
-            val surfaceView = view?.videoSurfaceView
-            val surfaceMatches = when (surfaceView) {
-                is SurfaceView -> output === surfaceView.holder.surface
-                is TextureView -> output is Surface
-                else -> view != null && output is Surface
-            }
-            if (surfaceMatches && belongs(current, eventTime) && !current.pendingSeek &&
+            val surface = (view?.videoSurfaceView as? SurfaceView)?.holder?.surface
+            if (surface != null && output === surface && belongs(current, eventTime) && !current.pendingSeek &&
                 !current.spec.audioOnly && renderTimeMs >= current.firstFrameAfterMs
             ) {
-                Log.i("IrisExoPlayer", "firstFrame mediaId=${current.mediaId}")
+                Log.i("IrisExoPlayer", "firstFrame ${current.spec.requestAlias}")
                 confirmOutput(current)
             }
         }
@@ -195,36 +239,31 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
         override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
             val player = playerInstance ?: return
             if (!belongs(current, eventTime)) return
-            if (!current.usedHls && !current.retriedAsHls && current.spec.formatHint == MediaFormatHint.AUTO &&
-                (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-                    error.cause is UnrecognizedInputFormatException)
+            if (shouldRetryAsHls(current.spec, current.sources.detectedHls, current.retriedAsHls,
+                    error.errorCode, error.cause)
             ) {
                 current.retriedAsHls = true
-                current.usedHls = true
                 current.sources.close()
-                player.setMediaSource(current.sources.create(current.spec, current.mediaId, forceHls = true), current.startPositionMs)
+                player.setMediaSource(current.sources.create(current.spec.copy(formatHint = MediaFormatHint.HLS), current.mediaId), current.startPositionMs)
                 player.prepare()
-                Log.i("IrisExoPlayer", "retry as HLS mediaId=${current.mediaId}")
+                Log.i("IrisExoPlayer", "retry as HLS ${current.spec.requestAlias}")
                 return
             }
             current.terminal = true
-            val code = when (error.errorCode) {
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "TIMEOUT"
-                in 2000..2999 -> "NETWORK"
-                in 3000..3999, in 6000..6999 -> "PLAYBACK_UNSUPPORTED"
-                in 4000..4999 -> "DECODE_FAILED"
-                else -> "INTERNAL"
-            }
-            Log.w("IrisExoPlayer", "error mediaId=${current.mediaId} code=$code exo=${error.errorCodeName} cause=${error.cause?.javaClass?.simpleName}")
-            val message = when (code) {
-                "TIMEOUT" -> "视频加载超时，请检查网络或切换线路"
-                "NETWORK" -> "视频网络加载失败，请检查网络或切换线路"
-                "PLAYBACK_UNSUPPORTED" -> "当前视频格式暂不支持，请切换线路或解码器"
-                "DECODE_FAILED" -> "视频解码失败，请切换解码器或线路重试"
-                else -> "播放失败，请重试或切换线路"
-            }
-            feedback.failed(code, message)
+            val failure = exoPlaybackFailure(error.errorCode, error.cause, current.spec.delivery)
+            Log.w("IrisExoPlayer", "error ${current.spec.requestAlias} code=${failure.code} exo=${error.errorCodeName}")
+            feedback.failed(failure.code, failure.detail)
         }
+    }
+
+    private fun publishDrmProtection(current: Load) {
+        feedback.surface(surfaceReason(drm = true))
+        if (current.spec.requireProtectedSurface) return
+        // Unexpected DRM cannot use the already attached ordinary surface.
+        current.terminal = true
+        playerInstance?.stop()
+        Log.w("IrisExoPlayer", "error ${current.spec.requestAlias} code=DRM_UNSUPPORTED")
+        feedback.failed("DRM_UNSUPPORTED", "此视频要求 DRM 保护输出，请选择支持 DRM 的线路")
     }
 
     private fun active(current: Load): Boolean = load === current && !current.terminal && playerInstance?.currentMediaItem?.mediaId == current.mediaId
@@ -256,6 +295,7 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
             Player.STATE_ENDED -> {
                 current.terminal = true
                 if (current.spec.isLive || !feedback.snapshot.value.hasConfirmedFirstFrame) {
+                    Log.w("IrisExoPlayer", "error ${current.spec.requestAlias} code=SITE_UNAVAILABLE")
                     feedback.failed("SITE_UNAVAILABLE", "播放流意外中断，请重试或切换线路")
                 } else {
                     feedback.ended()
@@ -336,8 +376,17 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
     override fun selectAudioTrack(id: String?) = select(C.TRACK_TYPE_AUDIO, id)
     override fun selectSubtitleTrack(id: String?) = select(C.TRACK_TYPE_TEXT, id)
 
-    override fun play() { if (!released && load?.terminal == false) playerInstance?.play() }
-    override fun pause() { if (!released) playerInstance?.pause() }
+    override fun play() {
+        if (released || (pendingSpec == null && load?.terminal != false)) return
+        playWhenReady = true
+        if (load != null) playerInstance?.play()
+    }
+
+    override fun pause() {
+        if (released) return
+        playWhenReady = false
+        playerInstance?.pause()
+    }
 
     override fun seekTo(positionMs: Long) {
         val player = playerInstance ?: return
@@ -354,11 +403,10 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
     }
 
     override fun setSpeed(speed: Float) {
-        if (released || !speed.isFinite() || speed <= 0f) return
-        val rate = speed.coerceIn(0.25f, 5f)
-        playbackSpeed = rate
-        playerInstance?.setPlaybackSpeed(rate)
-        feedback.speed(rate)
+        if (released || (pendingSpec == null && load == null) || !speed.isFinite() || speed <= 0f) return
+        this.speed = speed.playbackRate()
+        if (load != null) playerInstance?.setPlaybackSpeed(this.speed)
+        feedback.speed(this.speed)
     }
 
     override fun setVolume(volume: Float) {
@@ -373,20 +421,30 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
         view?.resizeMode = mode.exoResizeMode()
     }
 
-    internal fun bindView(target: PlayerView?) {
-        if (released) return
+    internal fun bindView(target: PlayerView?, secure: Boolean = false) {
+        if (released || target === view) return
+        if (target != null && load?.spec?.requireProtectedSurface?.let { it != secure } == true) return
         target?.resizeMode = aspectMode.value.exoResizeMode()
-        if (target === view) return
         playerInstance?.let { PlayerView.switchTargetView(it, view, target) }
         view = target
+        viewIsSecure = target != null && secure
+        if (target != null) prepareWhenSurfaceReady()
     }
 
-    internal val captureView: SurfaceView? get() = view?.videoSurfaceView as? SurfaceView
+    internal val captureView: View? get() = view?.videoSurfaceView
 
     internal fun unbindView(target: PlayerView) { if (view === target) bindView(null) }
 
     override fun stop() {
-        val current = load ?: return
+        val hadPendingLoad = pendingSpec != null
+        pendingSpec = null
+        speed = 1f
+        playWhenReady = false
+        val current = load
+        if (current == null) {
+            if (hadPendingLoad) feedback.reset()
+            return
+        }
         load = null
         sampler?.cancel()
         sampler = null
@@ -419,3 +477,10 @@ class ExoPlayerEngine(context: Context, client: OkHttpClient = OkHttpClient()) :
         return MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.firstOrNull { it.name == name }?.isHardwareAccelerated
     }
 }
+
+@OptIn(UnstableApi::class)
+internal fun shouldRetryAsHls(
+    spec: PlaybackMediaSpec, detectedHls: Boolean, retried: Boolean, code: Int, cause: Throwable?,
+): Boolean = spec.delivery == DeliveryMode.LOOPBACK_PROXY && spec.formatHint != MediaFormatHint.HLS &&
+    detectedHls && !retried && (code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+    cause is UnrecognizedInputFormatException)

@@ -24,19 +24,28 @@ internal class EngineFeedback(private val kind: PlayerEngineKind) {
             requestId = spec.requestId,
             engineKind = kind,
             positionMs = spec.startPositionMs.coerceAtLeast(0),
-            playbackSpeed = state.value.playbackSpeed,
-        )
+        ).withSurface(surfaceReason(requireProtected = spec.requireProtectedSurface))
         phase(PlaybackPhase.CONNECTING)
     }
 
     fun reset() {
         generation++
-        state.value = PlayerSnapshot(engineKind = kind, playbackSpeed = state.value.playbackSpeed)
+        state.value = PlayerSnapshot(engineKind = kind)
+    }
+
+    fun surface(reason: String?) {
+        val previous = state.value
+        val updated = previous.withSurface(reason)
+        if (updated == previous) return
+        state.value = updated
+        emit(PlayerEngineEvent.SurfaceChanged(updated.requestId, updated.surfaceProtectionReason))
     }
 
     fun seek() {
         generation++
-        state.value = state.value.copy(hasConfirmedFirstFrame = false, stats = PlayerStats())
+        state.value = state.value.copy(hasConfirmedFirstFrame = false, stats = PlayerStats(isLocalFile = state.value.stats.isLocalFile))
+        // A seek discards queued events, but does not change the current output requirement.
+        emit(PlayerEngineEvent.SurfaceChanged(state.value.requestId, state.value.surfaceProtectionReason))
         phase(PlaybackPhase.BUFFERING)
     }
 
@@ -82,7 +91,10 @@ internal class EngineFeedback(private val kind: PlayerEngineKind) {
     }
 
     fun failed(errorCode: String, message: String) {
-        state.value = state.value.copy(phase = PlaybackPhase.FAILED, isPlaying = false, errorCode = errorCode, errorMessage = message)
+        state.value = state.value.copy(
+            phase = PlaybackPhase.FAILED, isPlaying = false, errorCode = errorCode,
+            errorMessage = message, diagnosticDetail = message,
+        )
         emit(PlayerEngineEvent.Failed(state.value.requestId, errorCode, message))
     }
 }

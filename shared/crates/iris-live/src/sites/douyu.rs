@@ -8,8 +8,8 @@ use iris_model::{
 use serde_json::Value;
 
 use super::{
-    business_error, candidate, fetch_json, flag, i64_value, id, media_url, protocol, room_id, rows,
-    summary, text, u64_value,
+    business_error, candidate, fetch_json, first_text, flag, i64_value, id, normalize_image_url, protocol,
+    room_id, rows, summary, text, u64_value,
 };
 use crate::registry::{
     Category, LivePlatformAdapter, RoomCard, RoomDetail, RoomPage, RoomPlayback, RoomStatus,
@@ -93,7 +93,7 @@ impl LivePlatformAdapter for DouyuAdapter {
                         name: text(&child["cate2Name"])?.into(),
                         parent_id: Some(parent_id.clone()),
                     },
-                    image_url: text(&child["icon"]).and_then(media_url),
+                    image_url: text(&child["icon"]).and_then(normalize_image_url),
                 })
             }));
         }
@@ -137,15 +137,7 @@ impl LivePlatformAdapter for DouyuAdapter {
             } else {
                 RoomStatus::Online
             };
-            let room = summary(
-                LivePlatform::Douyu,
-                id(&row["rid"])?,
-                text(&row["rn"]),
-                text(&row["nn"]),
-                text(&row["rs16"]),
-                u64_value(&row["ol"]),
-                status,
-            );
+            let room = directory_summary(row, status)?;
             Some(RoomCard {
                 room,
                 category: row_category,
@@ -174,15 +166,17 @@ impl LivePlatformAdapter for DouyuAdapter {
                 None => RoomStatus::Unknown,
             }
         };
-        let real_id =
-            super::id(&row["room_id"]).ok_or_else(|| protocol("Missing formal Douyu room ID"))?;
-        room_id(&real_id)?;
+        let real_id = u64_value(&row["room_id"])
+            .filter(|rid| *rid > 0)
+            .ok_or_else(|| protocol("Missing formal Douyu room ID"))?
+            .to_string();
+        let avatar = room_avatar(row);
         let room = summary(
             LivePlatform::Douyu,
             real_id,
             text(&row["room_name"]),
             text(&row["nickname"]),
-            text(&row["room_pic"]),
+            (text(&row["room_pic"]), avatar.as_deref()),
             u64_value(&row["online"]),
             status,
         );
@@ -253,6 +247,35 @@ impl LivePlatformAdapter for DouyuAdapter {
         }
         Ok(outcome)
     }
+}
+
+fn room_avatar(row: &Value) -> Option<String> {
+    let raw = first_text(row, &["avatar_big", "avatar_mid", "avatar_small", "avatar", "owner_avatar", "av"])?;
+    if raw.starts_with("//") || raw.contains(':') {
+        return Some(raw.to_owned());
+    }
+    Some(format!("https://apic.douyucdn.cn/upload/{}", raw.trim_start_matches('/')))
+}
+
+fn directory_summary(row: &Value, status: RoomStatus) -> Option<iris_model::LiveRoomSummary> {
+    let avatar = room_avatar(row);
+    Some(summary(
+        LivePlatform::Douyu,
+        id(&row["rid"])?,
+        text(&row["rn"]),
+        text(&row["nn"]),
+        (text(&row["rs16"]), avatar.as_deref()),
+        u64_value(&row["ol"]),
+        status,
+    ))
+}
+
+#[test]
+fn directory_normalizes_cover_and_avatar() {
+    let row = serde_json::json!({"rid":42,"rs16":" http://img.example.org/douyu.jpg ","av":"avatar_v3/anchor.jpg"});
+    let room = directory_summary(&row, RoomStatus::Online).unwrap();
+    assert_eq!(room.cover_url.as_deref(), Some("https://img.example.org/douyu.jpg"));
+    assert_eq!(room.anchor_avatar_url.as_deref(), Some("https://apic.douyucdn.cn/upload/avatar_v3/anchor.jpg"));
 }
 
 fn check_code(response: &Value) -> Result<(), IrisError> {

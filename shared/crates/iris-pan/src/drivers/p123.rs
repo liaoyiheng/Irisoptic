@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::share_pages::{self, MAX_PAGES, SharePages};
+
 use crate::driver::HeaderEntry;
 use base64::Engine;
 use iris_model::{HttpMethod, HttpRequest};
@@ -53,7 +55,7 @@ impl PanDriver for P123Driver {
             Ok(_) | Err(PanError::AuthExpired { .. }) => {
                 // Stored token expired — retry sign_in if passport+password are present.
                 let (Some(passport), Some(password)) = (
-                    cred_str(ctx.creds, &["passport"]),
+                    cred_str(ctx.creds, &["passport", "account"]),
                     cred_str(ctx.creds, &["password"]),
                 ) else {
                     return Err(auth_error(true));
@@ -87,27 +89,42 @@ impl PanDriver for P123Driver {
         let (token, updated_creds) = optional_token(ctx).await;
         let parent_id = dir_fid.unwrap_or("0");
         let pwd = share.pwd.as_deref().unwrap_or("");
-        let raw_url = build_url(
-            &format!("{P123_API_BASE}/share/get"),
-            &[
-                ("limit", "100"),
-                ("next", "0"),
-                ("orderBy", "file_name"),
-                ("orderDirection", "asc"),
-                ("shareKey", &share.share_id),
-                ("SharePwd", pwd),
-                ("ParentFileId", parent_id),
-                ("Page", "1"),
-            ],
-        )?;
-        let url = sign_api_url(&raw_url)?;
-        let json = p123_request(ctx, "GET", &url, token.as_deref(), None).await?;
-        ensure_api_ok(&json, token.is_some())?;
-        Ok(PanShareListOutcome {
-            next_cursor: None,
-            files: parse_info_list(&json, parent_id),
-            updated_creds,
-        })
+        const PAGE_SIZE: usize = 100;
+        let mut pages = SharePages::default();
+        for page in 1..=MAX_PAGES {
+            let raw_url = build_url(
+                &format!("{P123_API_BASE}/share/get"),
+                &[
+                    ("limit", &PAGE_SIZE.to_string()),
+                    ("next", "0"),
+                    ("orderBy", "file_name"),
+                    ("orderDirection", "asc"),
+                    ("shareKey", &share.share_id),
+                    ("SharePwd", pwd),
+                    ("ParentFileId", parent_id),
+                    ("Page", &page.to_string()),
+                ],
+            )?;
+            let url = sign_api_url(&raw_url)?;
+            let json = p123_request(ctx, "GET", &url, token.as_deref(), None).await?;
+            ensure_api_ok(&json, token.is_some())?;
+            let data = &json["data"];
+            let count = share_pages::array(&data["InfoList"]).len();
+            let next = json_str(data, &["Next"]);
+            let has_more = count > 0
+                && next
+                    .as_deref()
+                    .map_or(count >= PAGE_SIZE, |next| next != "-1");
+            pages.append(self.id(), parse_info_list(&json, parent_id), has_more)?;
+            if !has_more {
+                return Ok(PanShareListOutcome {
+                    next_cursor: None,
+                    files: pages.files,
+                    updated_creds,
+                });
+            }
+        }
+        Err(share_pages::limit_error(self.id()))
     }
 
     async fn resolve_file(
@@ -116,7 +133,7 @@ impl PanDriver for P123Driver {
         token: &PanEpisodeToken,
     ) -> Result<PanPlayResolved, PanError> {
         let target = self.ensure_play_target(ctx, token).await?;
-        let (auth_token, mut updated_creds) = optional_token(ctx).await;
+        let (auth_token, updated_creds) = optional_token(ctx).await;
         let pwd = token.pwd.as_deref().unwrap_or("");
         let size_str = target.size.to_string();
 
@@ -136,15 +153,8 @@ impl PanDriver for P123Driver {
         let (dl_url, stream_referer) =
             match fetch_download_url(ctx, &share_dl_url, auth_token.as_deref()).await {
                 Ok(pair) => pair,
+                Err(e @ PanError::SharePasswordRequired { .. }) => return Err(e),
                 Err(first_err) => {
-                    let (fb_tok, exchanged) = if auth_token.is_some() {
-                        (auth_token, None)
-                    } else {
-                        try_optional_sign_in(ctx).await
-                    };
-                    if exchanged.is_some() {
-                        updated_creds = exchanged;
-                    }
                     let raw_fb = build_url(
                         &format!("{P123_API_BASE}/file/download_info"),
                         &[
@@ -156,7 +166,7 @@ impl PanDriver for P123Driver {
                         ],
                     )?;
                     let fb_url = sign_api_url(&raw_fb)?;
-                    fetch_download_url(ctx, &fb_url, fb_tok.as_deref())
+                    fetch_download_url(ctx, &fb_url, auth_token.as_deref())
                         .await
                         .map_err(|_| first_err)?
                 }

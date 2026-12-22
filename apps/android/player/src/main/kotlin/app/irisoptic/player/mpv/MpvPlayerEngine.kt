@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceView
 import app.irisoptic.player.engine.DeliveryMode
 import app.irisoptic.player.engine.EngineFeedback
 import app.irisoptic.player.engine.IrisPlayerEngine
@@ -16,6 +16,8 @@ import app.irisoptic.player.engine.PlayerStats
 import app.irisoptic.player.engine.SeekWindow
 import app.irisoptic.player.engine.TrackOption
 import app.irisoptic.player.engine.VideoAspectMode
+import app.irisoptic.player.engine.forPlayback
+import app.irisoptic.player.engine.playbackRate
 import app.irisoptic.player.engine.withAspectMode
 import `is`.xyz.mpv.MPV
 import `is`.xyz.mpv.MPVNode
@@ -30,6 +32,21 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 
+private val loopbackVodOptions = mapOf(
+    "cache" to "yes",
+    "demuxer-readahead-secs" to "30",
+    "demuxer-max-bytes" to "150MiB",
+    "demuxer-max-back-bytes" to "50MiB",
+    "network-timeout" to "90",
+    "stream-buffer-size" to "1MiB",
+)
+
+internal fun mpvStreamingOptions(spec: PlaybackMediaSpec): Map<String, String> {
+    if (spec.delivery != DeliveryMode.LOOPBACK_PROXY || spec.isLive) return emptyMap()
+    if (spec.formatHint == MediaFormatHint.HLS || spec.formatHint == MediaFormatHint.DASH) return emptyMap()
+    return loopbackVodOptions
+}
+
 class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -41,7 +58,8 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
     private var load: Load? = null
     private var sampler: Job? = null
     private var surface: Surface? = null
-    internal var captureView: TextureView? = null
+    private var surfaceIsSecure = false
+    internal var captureView: SurfaceView? = null
         private set
     private var surfaceSize = "0x0"
     private var speed = 1f
@@ -55,8 +73,7 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
         var restarted = false
         var seeking = false
         var sawSeek = false
-        var frameCount = 0L
-        var frameBaseline = 0L
+        var hasSurface = false
         var audioStartMs: Long? = null
         var terminal = false
         var upstreamSpeed: Long? = null
@@ -65,6 +82,10 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
     override fun load(spec: PlaybackMediaSpec) {
         if (released) return
         stop()
+        prepare(spec.forPlayback())
+    }
+
+    private fun prepare(spec: PlaybackMediaSpec) {
         feedback.start(spec)
         val current = try {
             Load(spec, MPV()).also { load = it }
@@ -81,8 +102,8 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
             mpv.addObserver(current.observer)
             mpv.init()
             applyAspectMode(mpv, aspectMode.value)
-            surface?.takeIf { it.isValid && !spec.audioOnly }?.let { attach(mpv, it) }
-            setHeaders(mpv, spec.headers)
+            surface?.let { attach(current, it) }
+            if (spec.delivery != DeliveryMode.LOCAL_FILE) setHeaders(mpv, spec.headers)
             mpv.command("loadfile", uri, "replace")
         } catch (error: IOException) {
             failStart(current, "无法打开本地媒体文件，请检查文件权限或重新选择")
@@ -117,6 +138,7 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
         setOptionString("speed", speed.toString())
         setOptionString("volume", (volume * 100).toString())
         setOptionString("force-window", "no")
+        mpvStreamingOptions(spec).forEach { (name, value) -> setOptionString(name, value) }
         if (spec.audioOnly) setOptionString("vid", "no")
         if (spec.startPositionMs > 0) setOptionString("start", (spec.startPositionMs / 1000.0).toString())
         val format = when (spec.formatHint) {
@@ -135,6 +157,7 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
     private fun inputUri(current: Load, value: String): String {
         require(value.isNotBlank() && '\u0000' !in value)
         val uri = Uri.parse(value)
+        if (uri.scheme == "file") return requireNotNull(uri.path)
         if (uri.scheme != "content") return value
         val file = appContext.contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("No descriptor")
         current.files.add(file)
@@ -200,18 +223,32 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
     }
 
     private fun endFile(current: Load, data: MPVNode) {
-        val reason = ((data as? MPVNode.MapNode)?.value?.get("reason") as? MPVNode.StringNode)?.value
+        val fields = (data as? MPVNode.MapNode)?.value
+        val reason = (fields?.get("reason") as? MPVNode.StringNode)?.value
         if (reason == "redirect") {
             current.loaded = false
             current.restarted = false
-            current.frameBaseline = current.frameCount
             return
         }
         current.terminal = true
         if (reason == "eof" && feedback.snapshot.value.hasConfirmedFirstFrame && !current.spec.isLive) {
             feedback.ended()
         } else {
-            feedback.failed("SITE_UNAVAILABLE", "播放流意外中断，请重试或切换线路")
+            val error = (fields?.get("error") as? MPVNode.IntNode)?.value
+                ?: (fields?.get("file_error") as? MPVNode.IntNode)?.value
+            val description = (fields?.get("file_error") as? MPVNode.StringNode)?.value
+            when {
+                error == -14L || description == "audio output initialization failed" ->
+                    feedback.failed("DECODE_FAILED", "MPV 无法初始化音频输出")
+                error == -15L || description == "video output initialization failed" ->
+                    feedback.failed("DECODE_FAILED", "MPV 无法初始化视频输出或解码器")
+                error == -16L || description == "nothing to play" ->
+                    feedback.failed("DECODE_FAILED", "MPV 未找到可播放的音频或视频轨道")
+                error in setOf(-17L, -18L) || description in setOf("unrecognized file format", "unsupported format") ->
+                    feedback.failed("PLAYBACK_UNSUPPORTED", "MPV 无法识别或解码当前媒体格式")
+                else -> feedback.failed("SITE_UNAVAILABLE", if (current.loaded) "MPV 播放流中断，请重试或切换线路"
+                    else "MPV 无法打开媒体，请检查文件、网络或切换线路")
+            }
         }
     }
 
@@ -255,8 +292,8 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
             val audioStart = current.audioStartMs ?: return false
             return playing && positionMs > audioStart && !mpv.getPropertyString("current-ao").isNullOrEmpty()
         }
-        return surface?.isValid == true && current.frameCount > current.frameBaseline &&
-            mpv.getPropertyBoolean("vo-configured") == true
+        if (!current.hasSurface || surface?.isValid != true || mpv.getPropertyBoolean("vo-configured") != true) return false
+        return mpv.getPropertyString("current-vo") == "gpu" && mpv.getPropertyNode("video-frame-info") is MPVNode.MapNode
     }
 
     private fun seekWindow(current: Load, duration: Long, position: Long): SeekWindow? {
@@ -327,15 +364,14 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
         current.seeking = true
         current.sawSeek = false
         current.restarted = false
-        current.frameBaseline = current.frameCount
         current.upstreamSpeed = null
         feedback.seek()
         current.native.command("seek", (window.clamp(positionMs) / 1000.0).toString(), "absolute+exact")
     }
 
     override fun setSpeed(speed: Float) {
-        if (released || !speed.isFinite() || speed <= 0f) return
-        this.speed = speed.coerceIn(0.25f, 5f)
+        if (released || load == null || !speed.isFinite() || speed <= 0f) return
+        this.speed = speed.playbackRate()
         load?.native?.setPropertyDouble("speed", this.speed.toDouble())
         feedback.speed(this.speed)
     }
@@ -367,28 +403,31 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
     override fun selectAudioTrack(id: String?) { load?.native?.setPropertyString("aid", id ?: "auto") }
     override fun selectSubtitleTrack(id: String?) { load?.native?.setPropertyString("sid", id ?: "no") }
 
-    internal fun bindSurface(target: Surface, view: TextureView, width: Int, height: Int) {
+    internal fun bindSurface(target: Surface, view: SurfaceView, width: Int, height: Int, secure: Boolean) {
         if (released || !target.isValid) return
-        surfaceSize = "${width}x$height"
-        val current = load?.takeIf { !it.spec.audioOnly }
         if (surface === target) {
-            current?.native?.setPropertyString("android-surface-size", surfaceSize)
+            resizeSurface(target, width, height)
             return
         }
         surface?.let(::unbindSurface)
         surface = target
+        surfaceIsSecure = secure
+        surfaceSize = "${width}x$height"
         captureView = view
-        if (current != null) attach(current.native, target)
+        load?.takeIf(::active)?.let { attach(it, target) }
     }
 
     internal fun resizeSurface(target: Surface, width: Int, height: Int) {
         if (surface !== target) return
         surfaceSize = "${width}x$height"
-        load?.takeUnless { it.spec.audioOnly }?.native?.setPropertyString("android-surface-size", surfaceSize)
+        load?.takeIf { it.hasSurface }?.native?.setPropertyString("android-surface-size", surfaceSize)
     }
 
-    private fun attach(mpv: MPV, target: Surface) {
+    private fun attach(current: Load, target: Surface) {
+        if (!target.isValid || current.spec.audioOnly || current.spec.requireProtectedSurface != surfaceIsSecure) return
+        val mpv = current.native
         mpv.attachSurface(target)
+        current.hasSurface = true
         mpv.setPropertyString("android-surface-size", surfaceSize)
         mpv.setPropertyString("vo", "gpu")
     }
@@ -397,23 +436,20 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
         if (surface !== target) return
         surface = null
         captureView = null
-        load?.takeUnless { it.spec.audioOnly }?.let { current ->
-            current.frameBaseline = current.frameCount
-            current.native.setPropertyString("vo", "null")
-            current.native.detachSurface()
-        }
+        load?.let(::detach)
     }
 
-    internal fun onSurfaceFrame(target: Surface) {
-        val current = load?.takeIf(::active) ?: return
-        if (surface !== target || !current.loaded) return
-        current.frameCount++
-        if (!current.seeking && !feedback.snapshot.value.hasConfirmedFirstFrame) sample(current)
+    private fun detach(current: Load) {
+        if (!current.hasSurface) return
+        current.hasSurface = false
+        current.native.setPropertyString("vo", "null")
+        current.native.detachSurface()
     }
 
     override fun stop() {
         val current = load ?: return
         load = null
+        speed = 1f
         sampler?.cancel()
         sampler = null
         close(current)
@@ -434,10 +470,7 @@ class MpvPlayerEngine(context: Context) : IrisPlayerEngine {
             mpv.setPropertyBoolean("pause", true)
             mpv.command("stop")
             mpv.removeObserver(current.observer)
-            if (surface != null && !current.spec.audioOnly) {
-                mpv.setPropertyString("vo", "null")
-                mpv.detachSurface()
-            }
+            detach(current)
             mpv.destroy()
         } finally {
             current.files.forEach { descriptor -> runCatching { descriptor.close() } }

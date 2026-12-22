@@ -74,6 +74,11 @@ impl SyncStore for StoreSync {
                 .history
                 .into_iter()
                 .map(|item| WatchHistoryRecord {
+                    file_id: None,
+                    file_name: None,
+                    season_number: None,
+                    episode_number: None,
+                    catalog_key: None,
                     media_key: item.media_key,
                     title: item.title,
                     poster_url: item.poster_url,

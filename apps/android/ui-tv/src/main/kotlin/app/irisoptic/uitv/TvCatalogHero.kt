@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -116,6 +117,12 @@ internal fun TvCatalogHero(
     val backdrop = item.tvBackdrop()
     val setAmbient = LocalTvAmbient.current
     val motion = IrisTheme.motion
+    val context = LocalContext.current
+    val width = context.resources.displayMetrics.widthPixels
+    LaunchedEffect(context, frames, safeFrame, width) {
+        val slides = frames.map { HeroSlidePrefetchSpec(irisUpgradeTmdbImageUrl(it.tvBackdrop())) }
+        IrisImagePrefetcher.prefetchHeroSlides(context, slides, safeFrame, IrisImageUsage.HeroLandscape, width)
+    }
     LaunchedEffect(backdrop) { setAmbient(backdrop) }
 
     val topPad = if (isAnime) 96.dp else 112.dp
@@ -133,7 +140,7 @@ internal fun TvCatalogHero(
                     animationSpec = tween(if (motion.reduced || isAnime) 0 else 240),
                     label = "tv hero crossfade",
                 ) { idx ->
-                    val current = frames[idx]
+                    val current = frames.getOrNull(idx) ?: return@Crossfade
                     val fav = favorites.catalogFavorites.any { it.catalogKey() == current.catalogKey() }
                     val matchedRec = remember(current, continueRecords) { findHeroContinueRecord(current, continueRecords) }
                     TvHeroCopy(
@@ -149,23 +156,26 @@ internal fun TvCatalogHero(
                     )
                 }
             }
-            if (!isAnime && frames.size > 1) {
-                Row(
-                    Modifier.padding(start = 24.dp, bottom = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    frames.forEachIndexed { index, frameItem ->
-                        TvHeroDot(
-                            title = frameItem.tvName(),
-                            index = index,
-                            active = index == safeFrame,
-                            ambient = frameItem.tvBackdrop(),
-                            onSelect = { frame = index },
-                        )
-                    }
-                }
-            }
+            if (!isAnime && frames.size > 1) TvHeroDots(frames, safeFrame) { frame = it }
+        }
+    }
+}
+
+@Composable
+private fun TvHeroDots(frames: List<JsonObject>, safeFrame: Int, select: (Int) -> Unit) {
+    Row(
+        Modifier.padding(start = 24.dp, bottom = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        frames.forEachIndexed { index, frameItem ->
+            TvHeroDot(
+                title = frameItem.tvName(),
+                index = index,
+                active = index == safeFrame,
+                ambient = frameItem.tvBackdrop(),
+                onSelect = { select(index) },
+            )
         }
     }
 }

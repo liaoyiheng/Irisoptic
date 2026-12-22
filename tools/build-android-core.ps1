@@ -27,6 +27,54 @@ $clangInc = if ($clangIncItem) { (Join-Path $clangIncItem.FullName 'include') -r
 $llvmAr = Join-Path $llvmBin 'llvm-ar.exe'
 $llvmRanlib = Join-Path $llvmBin 'llvm-ranlib.exe'
 $clangExe = Join-Path $llvmBin 'clang.exe'
+$llvmReadelf = Join-Path $llvmBin 'llvm-readelf.exe'
+
+function Assert-LibtorrentCache([string]$CacheRoot, [string[]]$Targets) {
+    $required = @('.ready-v2.0.11')
+    foreach ($target in $Targets) {
+        foreach ($library in @('libtorrent-rasterbar.a', 'libssl.a', 'libcrypto.a')) {
+            $required += "lib\$target\$library"
+        }
+    }
+    $missing = foreach ($relativePath in $required) {
+        $path = Join-Path $CacheRoot $relativePath
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
+            $relativePath
+        }
+    }
+    if ($missing) {
+        if ($missing -match '^lib\\armv7-linux-androideabi\\') {
+            throw "Incomplete libtorrent cache at $CacheRoot. Missing or empty: $($missing -join ', '). Supply a prepared armv7-linux-androideabi cache or select arm64-v8a and/or x86_64 with -Abis."
+        }
+        $Targets = @($Targets | Where-Object { $_ -ne 'armv7-linux-androideabi' })
+        if ($Targets.Count -eq 0) {
+            throw "Missing .ready-v2.0.11 at $CacheRoot. Supply an armv7-linux-androideabi cache with its readiness marker."
+        }
+        $targetArgs = ($Targets | ForEach-Object { "'$_'" }) -join ','
+        throw "Incomplete libtorrent cache at $CacheRoot. Missing or empty: $($missing -join ', '). With IRIS_LIBTORRENT_DIR set to that path (or unset for the default), run & '$PSScriptRoot\prepare-libtorrent.ps1' -Targets $targetArgs in PowerShell, then retry."
+    }
+}
+
+function Assert-AndroidCoreElf([string]$Library) {
+    $segments = & $llvmReadelf -l --wide $Library
+    if ($LASTEXITCODE -ne 0) { throw "llvm-readelf -l failed for $Library ($LASTEXITCODE)." }
+    $loadSegments = @($segments | Where-Object { $_ -match '^\s*LOAD\s+' })
+    if ($loadSegments.Count -eq 0) { throw "No LOAD segments found in $Library." }
+    foreach ($segment in $loadSegments) {
+        if ($segment -notmatch '\s0x4000\s*$') {
+            throw "Expected 0x4000 alignment for every LOAD segment in ${Library}: $segment"
+        }
+    }
+
+    $dynamic = & $llvmReadelf -d $Library
+    if ($LASTEXITCODE -ne 0) { throw "llvm-readelf -d failed for $Library ($LASTEXITCODE)." }
+    if (-not ($dynamic -match '\(NEEDED\).*\[libc\.so\]')) {
+        throw "$Library must use Android's shared libc.so. Check the API stub search order."
+    }
+    if ($dynamic -match '\(NEEDED\).*\[libc\+\+_shared\.so\]') {
+        throw "$Library depends on libc++_shared.so. Link the static C++ runtime."
+    }
+}
 
 $savedEnv = @{}
 function Set-TempEnv([string]$Name, [string]$Value) {
@@ -39,6 +87,16 @@ function Set-TempEnv([string]$Name, [string]$Value) {
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     Set-TempEnv 'ANDROID_NDK_HOME' $ndk
+    $libtorrentRoot = $env:IRIS_LIBTORRENT_DIR
+    if (-not $libtorrentRoot) { $libtorrentRoot = 'D:\Dev\Caches\iris-native\libtorrent-2.0.11' }
+    $libtorrentRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($libtorrentRoot)
+    $nativeTargets = @($Abis | ForEach-Object { $abiMap[$_].Triple } | Select-Object -Unique)
+    Assert-LibtorrentCache $libtorrentRoot $nativeTargets
+    Set-TempEnv 'IRIS_LIBTORRENT_DIR' $libtorrentRoot
+    $validatedAbis = @('arm64-v8a', 'x86_64')
+    if (($Abis | Where-Object { $_ -in $validatedAbis }) -and -not (Test-Path -LiteralPath $llvmReadelf -PathType Leaf)) {
+        throw "NDK llvm-readelf.exe does not exist: $llvmReadelf"
+    }
     if (-not $env:LIBCLANG_PATH -and (Test-Path 'C:\Program Files\LLVM\bin\libclang.dll')) {
         Set-TempEnv 'LIBCLANG_PATH' 'C:\Program Files\LLVM\bin'
     }
@@ -63,10 +121,10 @@ try {
         Set-TempEnv "CARGO_TARGET_$($info.EnvUpper)_LINKER" $cc
         Set-TempEnv "CARGO_TARGET_$($info.EnvUpper)_AR" $llvmAr
         Set-TempEnv "BINDGEN_EXTRA_CLANG_ARGS_$($info.EnvLower)" $bindgenArgs
-        if ($abi -in @('arm64-v8a', 'x86_64')) {
+        if ($abi -in $validatedAbis) {
             $rustflagsName = "CARGO_TARGET_$($info.EnvUpper)_RUSTFLAGS"
             $rustflags = [Environment]::GetEnvironmentVariable($rustflagsName, 'Process')
-            Set-TempEnv $rustflagsName ("$rustflags -C link-arg=-Wl,-z,max-page-size=16384".Trim())
+            Set-TempEnv $rustflagsName ("$rustflags -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--exclude-libs,ALL".Trim())
         }
 
         $cargoArgs = @('build', '--target', $info.Triple, '-p', 'iris-ffi', '--lib')
@@ -77,7 +135,19 @@ try {
         $builtSo = Join-Path "target\$($info.Triple)\$Profile" 'libiris_ffi.so'
         $destDir = Join-Path $jniDir $abi
         New-Item -ItemType Directory -Force -Path $destDir | Out-Null
-        Copy-Item -LiteralPath $builtSo -Destination (Join-Path $destDir 'libiris_ffi.so') -Force
+        $destSo = Join-Path $destDir 'libiris_ffi.so'
+        if ($abi -in $validatedAbis) {
+            $pendingSo = "$destSo.$PID.partial"
+            try {
+                Copy-Item -LiteralPath $builtSo -Destination $pendingSo -Force
+                Assert-AndroidCoreElf $pendingSo
+                Move-Item -LiteralPath $pendingSo -Destination $destSo -Force
+            } finally {
+                if (Test-Path -LiteralPath $pendingSo -PathType Leaf) { Remove-Item -LiteralPath $pendingSo }
+            }
+        } else {
+            Copy-Item -LiteralPath $builtSo -Destination $destSo -Force
+        }
     }
 
     if (-not $SkipBindgen) {

@@ -3,52 +3,65 @@ package app.irisoptic.featurestate
 import app.irisoptic.corebridge.*
 import app.irisoptic.player.engine.PlayerEngineKind
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-
-data class SettingsState(
-    val coreReady: Boolean? = null,
-    val coreError: String? = null,
-    val preview: Boolean = false,
-    val darkTheme: Boolean = true,
-    val tmdb: JsonObject = obj(),
-    val bangumi: JsonObject = obj(),
-    val panCapabilities: List<JsonObject> = emptyList(),
-    val panAccounts: List<JsonObject> = emptyList(),
-    val panAuth: JsonObject? = null,
-    val backup: String? = null,
-    val message: String? = null,
-    val defaultEngine: PlayerEngineKind = PlayerEngineKind.EXO,
-    val reducedMotion: Boolean = false,
-    val soundFxEnabled: Boolean = true,
-    val savingTmdb: Boolean = false,
-    val testingTmdb: Boolean = false,
-    val savingBangumi: Boolean = false,
-    val openingPanAuth: Boolean = false,
-    val submittingPanAuth: Boolean = false,
-    val busyPanId: String? = null,
-)
+import kotlinx.serialization.json.JsonPrimitive
 
 class SettingsPresenter internal constructor(private val runtime: FeatureRuntime, private val playback: PlaybackPresenter) {
     private val mutable = MutableStateFlow(SettingsState())
     val state = mutable.asStateFlow()
+    private val torrentCache = SettingsTorrentCache(runtime, mutable)
     private var authJob: Job? = null
     private var panPollJob: Job? = null
     private val panQrWaitingStates = setOf("awaitingUser", "awaitingConfirmation")
+    private val panActions = PanActions(runtime, mutable, { onPanChanged() }, ::refreshPanAccounts)
+    private var accountsRevision = 0L
+    private val preferencesLock = Mutex()
+    private val sourcePacksLock = Mutex()
+    private var refreshJob: Job? = null
+
+    internal var onPacksChanged: () -> Unit = ::refreshSourcePacks
+    internal var onCatalogChanged: (String?) -> Unit = {}
+    internal var onPanChanged: () -> Unit = {}
+    internal var onRestore: () -> Unit = {}
+    internal var onClearCaches: () -> Unit = {}
+
+    fun clearAllCaches() {
+        onClearCaches()
+        message("已清理内存中的资料和片源详情缓存")
+    }
+
+    fun refreshTorrentCacheStatus() { runtime.launch { torrentCache.refresh() } }
+
+    fun setTorrentCacheLimit(limitBytes: Long = 2L * 1024 * 1024 * 1024) {
+        runtime.launch { torrentCache.setLimit(limitBytes) }
+    }
+
+    fun clearTorrentCache() { runtime.launch { torrentCache.clear() } }
 
     internal suspend fun refreshCore(): Boolean {
         val status = runtime.request("core.status") ?: return false
         val ready = status.bool("coreReady")
-        val statusDark = status.field("darkTheme")?.let { status.bool("darkTheme", true) } ?: true
-        val darkTheme = if (ready) setting("dark_theme")?.let { it.text("value") != "false" } ?: statusDark else statusDark
-        val reducedMotion = ready && setting("reduced_motion")?.text("value") == "true"
-        val soundFxEnabled = !ready || setting("tv_sound_fx_enabled")?.text("value") != "false"
+        suspend fun preference(field: String, key: String, default: Boolean): Boolean {
+            if (status.field(field) != null) return status.bool(field, default)
+            if (!ready) return default
+            return setting(key)?.text("value")?.toBooleanStrictOrNull() ?: default
+        }
+        val darkTheme = preference("darkTheme", "dark_theme", true)
+        val reducedMotion = preference("reducedMotion", "reduced_motion", false)
+        val soundFxEnabled = preference("tvSoundFxEnabled", "tv_sound_fx_enabled", true)
         mutable.update {
             it.copy(coreReady = ready, coreError = status.child("error").text("message").ifBlank { null },
                 preview = status.bool("preview"), darkTheme = darkTheme, reducedMotion = reducedMotion, soundFxEnabled = soundFxEnabled)
@@ -58,14 +71,134 @@ class SettingsPresenter internal constructor(private val runtime: FeatureRuntime
 
     private suspend fun setting(key: String) = runtime.request("settings.get", obj("key" to key))
 
-    fun refresh() = runtime.launch {
-        val tmdb = runtime.request("catalog.get_tmdb_config")
-        val bangumi = runtime.request("catalog.get_bangumi_config")
-        val capabilities = runtime.request("pan.capabilities")
-        val engine = runtime.request("settings.get", obj("key" to "default_player_engine"))?.text("value")
-        mutable.update { it.copy(tmdb = tmdb ?: it.tmdb, bangumi = bangumi ?: it.bangumi, panCapabilities = capabilities?.items("capabilities") ?: it.panCapabilities,
-            defaultEngine = PlayerEngineKind.entries.firstOrNull { kind -> kind.name == engine } ?: PlayerEngineKind.EXO) }
-        refreshPanAccounts()
+    @Synchronized
+    fun refresh(): Job {
+        refreshJob?.takeIf { it.isActive }?.let { return it }
+        return runtime.launch { refreshSettings() }.also { refreshJob = it }
+    }
+
+    private suspend fun refreshSettings() = coroutineScope {
+        val tmdb = async { runtime.request("catalog.get_tmdb_config") }
+        val bangumi = async { runtime.request("catalog.get_bangumi_config") }
+        val capabilities = async { runtime.request("pan.capabilities") }
+        val engine = async { setting("default_player_engine")?.text("value") }
+        val accounts = async { refreshPanAccounts() }
+        val appearance = async { refreshAppearanceAndPreferences() }
+        val cache = async { torrentCache.refresh() }
+        val tmdbConfig = tmdb.await()
+        val bangumiConfig = bangumi.await()
+        val panCapabilities = capabilities.await()?.items("capabilities")
+        val engineName = engine.await()
+        mutable.update {
+            it.copy(
+                tmdb = tmdbConfig ?: it.tmdb,
+                bangumi = bangumiConfig ?: it.bangumi,
+                panCapabilities = panCapabilities ?: it.panCapabilities,
+                defaultEngine = PlayerEngineKind.entries.firstOrNull { kind -> kind.name == engineName } ?: PlayerEngineKind.EXO,
+            )
+        }
+        accounts.await()
+        appearance.await()
+        cache.await()
+    }
+
+    private suspend fun refreshAppearanceAndPreferences() = preferencesLock.withLock {
+        val gateway = runtime.gateway
+        val (glass, tier, catalog, blocklist) = coroutineScope {
+            awaitAll(
+                async { runtime.extensionPayload(gateway.getGlassTransparency()) as? JsonObject },
+                async { runtime.extensionPayload(gateway.getRenderTierOverride()) as? JsonObject },
+                async { runtime.extensionPayload(gateway.getCatalogPreferences()) as? JsonObject },
+                async { runtime.extensionPayload(gateway.getLiveDanmakuBlocklist()) as? JsonObject },
+            )
+        }
+        mutable.update {
+            it.copy(
+                glassTransparency = glass?.let { response -> response.transparency(0.5f) } ?: it.glassTransparency,
+                renderTierOverride = tier?.text("value") ?: it.renderTierOverride,
+                catalogPreferences = catalog?.let { response -> response.jsonSetting() as? JsonObject ?: obj() }
+                    ?: it.catalogPreferences,
+                liveDanmakuBlocklist = blocklist?.let { response -> response.blocklist().orEmpty() }
+                    ?: it.liveDanmakuBlocklist,
+            )
+        }
+    }
+
+    fun setGlassTransparency(value: Float) {
+        val clamped = if (value.isNaN()) 0.5f else value.coerceIn(0f, 1f)
+        savePreference({ this.setGlassTransparency(clamped.toDouble()) }) { copy(glassTransparency = it.transparency(clamped)) }
+    }
+
+    fun setRenderTierOverride(value: String) {
+        savePreference({ this.setRenderTierOverride(value) }) { copy(renderTierOverride = it.text("value", value)) }
+    }
+
+    fun setCatalogPreferences(
+        language: String, region: String, certification: String, includeAdult: Boolean, watchRegion: String? = null,
+    ) {
+        savePreference({ this.setCatalogPreferences(language, region, certification, includeAdult, watchRegion) },
+            { onCatalogChanged("tmdb") }) {
+            val requested = obj(
+                "language" to language, "region" to region, "certification" to certification, "includeAdult" to includeAdult,
+            )
+            val saved = it.jsonSetting() as? JsonObject ?: it.child("preferences").ifEmpty { requested }
+            copy(catalogPreferences = if (watchRegion == null) saved else saved.with("watchRegion" to watchRegion))
+        }
+    }
+
+    fun setLiveDanmakuBlocklist(items: List<String>) {
+        val requested = items.toList()
+        savePreference({ this.setLiveDanmakuBlocklist(requested) }) {
+            copy(liveDanmakuBlocklist = it.blocklist() ?: requested)
+        }
+    }
+
+    private fun savePreference(
+        write: suspend IrisCoreGateway.() -> CoreCallResult,
+        afterSave: () -> Unit = {},
+        update: SettingsState.(JsonObject) -> SettingsState,
+    ) {
+        runtime.launch {
+            preferencesLock.withLock {
+                val response = runtime.extensionPayload(runtime.gateway.write()) as? JsonObject ?: return@withLock
+                mutable.update { it.update(response) }
+                afterSave()
+            }
+        }
+    }
+
+    fun refreshSourcePacks() {
+        runtime.launch { sourcePacksLock.withLock { loadSourcePacks() } }
+    }
+
+    fun importLocalSourcePack(path: String, activate: Boolean = true) { changeSourcePacks { importLocalPack(path, activate) } }
+    fun switchSourcePack(packId: String) { changeSourcePacks { switchPack(packId) } }
+    fun removeSourcePack(packId: String) { changeSourcePacks { removePack(packId) } }
+
+    fun checkSourcePackUpdates(packId: String? = null, autoApply: Boolean = false) {
+        runtime.launch {
+            sourcePacksLock.withLock {
+                val result = runtime.extensionPayload(runtime.gateway.checkPackUpdates(packId, autoApply)) as? JsonObject
+                    ?: return@withLock
+                val results = result.items("results")
+                mutable.update { it.copy(packUpdateResults = results) }
+                if (autoApply && results.any { it.child("status").text("state") == "updated" }) onPacksChanged()
+            }
+        }
+    }
+
+    private fun changeSourcePacks(write: suspend IrisCoreGateway.() -> CoreCallResult) {
+        runtime.launch {
+            sourcePacksLock.withLock {
+                runtime.extensionPayload(runtime.gateway.write()) ?: return@withLock
+                onPacksChanged()
+            }
+        }
+    }
+
+    private suspend fun loadSourcePacks() {
+        val response = runtime.extensionPayload(runtime.gateway.listPacks()) as? JsonObject ?: return
+        mutable.update { it.copy(sourcePacks = response.items("packs")) }
     }
 
     fun setDarkTheme(enabled: Boolean) = runtime.launch {
@@ -94,6 +227,7 @@ class SettingsPresenter internal constructor(private val runtime: FeatureRuntime
             val response = runtime.request("catalog.set_tmdb_config", obj(*fields.toTypedArray())) ?: return@launch
             val configuration = runtime.request("catalog.get_tmdb_config") ?: state.value.tmdb.with("configured" to response.bool("configured"))
             mutable.update { it.copy(tmdb = configuration) }
+            onCatalogChanged("tmdb")
             runtime.toast("TMDB 配置已保存", "success")
             onSaved()
         } finally {
@@ -106,6 +240,7 @@ class SettingsPresenter internal constructor(private val runtime: FeatureRuntime
         try {
             runtime.request("catalog.clear_tmdb_credentials") ?: return@launch
             mutable.update { it.copy(tmdb = it.tmdb.with("configured" to false)) }
+            onCatalogChanged("tmdb")
             runtime.toast("已清除 TMDB 凭据", "info")
             onCleared()
         } finally {
@@ -136,8 +271,23 @@ class SettingsPresenter internal constructor(private val runtime: FeatureRuntime
             if (accessToken.isNotBlank()) fields += "accessToken" to accessToken.trim()
             runtime.request("catalog.set_bangumi_config", obj(*fields.toTypedArray())) ?: return@launch
             runtime.request("catalog.get_bangumi_config")?.let { config -> mutable.update { it.copy(bangumi = config) } }
+            onCatalogChanged("bangumi")
             runtime.toast("Bangumi 配置已保存", "success")
             onSaved()
+        } finally {
+            mutable.update { it.copy(savingBangumi = false) }
+        }
+    }
+
+    fun clearBangumi(onCleared: () -> Unit = {}) = runtime.launch {
+        if (state.value.savingBangumi) return@launch
+        mutable.update { it.copy(savingBangumi = true) }
+        try {
+            runtime.request("catalog.set_bangumi_config", obj("accessToken" to "")) ?: return@launch
+            mutable.update { it.copy(bangumi = it.bangumi.with("hasToken" to false)) }
+            onCatalogChanged("bangumi")
+            runtime.toast("已清除 Bangumi 凭据", "info")
+            onCleared()
         } finally {
             mutable.update { it.copy(savingBangumi = false) }
         }
@@ -235,6 +385,7 @@ class SettingsPresenter internal constructor(private val runtime: FeatureRuntime
         val success = snapshot.text("state") in setOf("authorized", "success", "succeeded")
         mutable.update { it.copy(panAuth = if (success) null else snapshot) }
         if (success) {
+            onPanChanged()
             runtime.toast("网盘授权成功", "success")
             runtime.launch { refreshPanAccounts() }
         }
@@ -271,6 +422,7 @@ class SettingsPresenter internal constructor(private val runtime: FeatureRuntime
         mutable.update { it.copy(busyPanId = panId) }
         try {
             runtime.request("pan.delete_creds", obj("panId" to panId)) ?: return@launch
+            onPanChanged()
             refreshPanAccounts()
             runtime.toast("已清除本机网盘凭据", "info")
         } finally {
@@ -289,9 +441,26 @@ class SettingsPresenter internal constructor(private val runtime: FeatureRuntime
             mutable.update { it.copy(busyPanId = null) }
         }
     }
-    private suspend fun refreshPanAccounts() {
-        runtime.request("pan.accounts")?.let { response -> mutable.update { it.copy(panAccounts = response.items("accounts")) } }
+    internal suspend fun refreshPanAccounts() {
+        val revision = ++accountsRevision
+        val response = runtime.request("pan.accounts") { if (revision == accountsRevision) runtime.onError(it) } ?: return
+        if (revision == accountsRevision) mutable.update { it.copy(panAccounts = response.items("accounts")) }
     }
+
+    fun loginPanPassword(panId: String, account: String, password: String) =
+        panActions.login(normalizePanId(panId), account, password)
+
+    fun sendPanSmsCode(panId: String, phone: String, captchaToken: String? = null, captchaCode: String? = null) =
+        panActions.send(normalizePanId(panId), phone, captchaToken, captchaCode)
+
+    fun verifyPanSmsCode(panId: String, phone: String, code: String, sessionId: String? = null, deviceId: String? = null) =
+        panActions.verifySms(normalizePanId(panId), phone, code, sessionId, deviceId)
+
+    fun clearPanSmsSession() = panActions.clearSms()
+
+    fun verifyPanAccount(panId: String) = panActions.verify(normalizePanId(panId))
+
+    fun cleanupPanTempCopies(panId: String? = null) = panActions.cleanup(panId?.let(::normalizePanId))
 
     fun exportBackup(onExported: (String) -> Unit = {}) = runtime.launch {
         val backup = runtime.request("backup.export")?.toString() ?: return@launch
@@ -303,10 +472,24 @@ class SettingsPresenter internal constructor(private val runtime: FeatureRuntime
         if (payload == null) { message("请选择有效的 JSON 备份"); return@launch }
         runtime.request("backup.restore", obj("payload" to payload, "overwriteExisting" to overwrite)) ?: return@launch
         message("备份已恢复")
+        refreshJob?.cancel()
         refreshCore()
+        refresh()
         playback.loadPreferences()
+        onRestore()
         onRestored()
     }
     fun clearMessage() { mutable.update { it.copy(message = null) } }
     private fun message(text: String) { mutable.update { it.copy(message = text) } }
+}
+
+private fun JsonObject.transparency(default: Float): Float =
+    text("value").toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: default
+
+private fun JsonObject.jsonSetting() = text("value").takeIf { it.isNotEmpty() }?.let { value ->
+    try { Json.parseToJsonElement(value) } catch (_: IllegalArgumentException) { null }
+}
+
+private fun JsonObject.blocklist(): List<String>? = (jsonSetting() as? JsonArray)?.mapNotNull {
+    (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content
 }

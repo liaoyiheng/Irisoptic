@@ -45,6 +45,8 @@ impl SearchAdapter for ActivePack {
                     item_id: item.vod_id,
                 },
                 title: item.vod_name,
+                vod_pic_landscape: item.vod_pic_landscape,
+                vod_pic_hd: item.vod_pic_hd,
                 poster_url: item.vod_pic,
                 remarks: item.vod_remarks,
                 year: item.vod_year,
@@ -72,6 +74,8 @@ struct SiteCard {
     vod_id: String,
     vod_name: String,
     vod_pic: Option<String>,
+    vod_pic_landscape: Option<String>,
+    vod_pic_hd: Option<String>,
     vod_remarks: Option<String>,
     vod_year: Option<String>,
 }

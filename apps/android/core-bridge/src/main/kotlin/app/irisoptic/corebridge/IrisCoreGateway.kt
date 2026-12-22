@@ -1,10 +1,8 @@
 package app.irisoptic.corebridge
 
 import app.irisoptic.platform.SecureStorePort
-import uniffi.iris_ffi.FfiEventListener
 import uniffi.iris_ffi.FfiException
 import uniffi.iris_ffi.FfiIrisCore
-import uniffi.iris_ffi.FfiMediaKey
 import uniffi.iris_ffi.FfiSecureStore
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -14,7 +12,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 
 interface IrisCoreGateway : AutoCloseable {
@@ -35,7 +32,12 @@ interface IrisCoreGateway : AutoCloseable {
     }
 }
 
-data class CoreError(val code: String, val message: String, val retryable: Boolean = false)
+data class CoreError(
+    val code: String,
+    val message: String,
+    val retryable: Boolean = false,
+    val sharePasswordRequirement: JsonObject? = null,
+)
 
 sealed interface CoreCallResult {
     data class Success(val data: JsonElement) : CoreCallResult
@@ -45,7 +47,10 @@ sealed interface CoreCallResult {
         fun parse(envelope: String): CoreCallResult = try {
             val value = Json.parseToJsonElement(envelope).asObject()
             if (value.bool("ok")) Success(value["data"] ?: JsonNull)
-            else Failure(value.child("error").let { CoreError(it.text("code", "BRIDGE_ERROR"), it.text("message", "核心调用失败"), it.bool("retryable")) })
+            else Failure(value.child("error").let {
+                CoreError(it.text("code", "BRIDGE_ERROR"), it.text("message", "核心调用失败"), it.bool("retryable"),
+                    it.field("sharePasswordRequirement") as? JsonObject)
+            })
         } catch (_: IllegalArgumentException) {
             Failure(CoreError("INVALID_RESPONSE", "核心返回了无效的响应"))
         }
@@ -85,7 +90,8 @@ object NativeIrisCoreGatewayFactory : IrisCoreGateway.Opener {
                 override fun delete(scope: String, key: String) = secureStore.delete(scope, key)
                 override fun listKeys(scope: String): List<String> = secureStore.listKeys(scope)
             }
-            NativeGateway(FfiIrisCore.open(databasePath, cacheDirPath, bridgeStore))
+            val core = FfiIrisCore.open(databasePath, cacheDirPath, bridgeStore)
+            NativeGateway(core, core::close)
         } catch (_: FfiException) {
             UnavailableGateway("应用核心初始化失败，请重启应用重试")
         } catch (_: LinkageError) {
@@ -94,45 +100,6 @@ object NativeIrisCoreGatewayFactory : IrisCoreGateway.Opener {
             UnavailableGateway("应用核心初始化失败，请重启应用重试")
         }
     }
-}
-
-private class NativeGateway(private val core: FfiIrisCore) : IrisCoreGateway {
-    override suspend fun callJson(method: String, paramsJson: String): CoreCallResult = withContext(Dispatchers.IO) {
-        try {
-            CoreCallResult.parse(core.callJson(method, paramsJson))
-        } catch (_: FfiException) {
-            CoreCallResult.Failure(CoreError("BRIDGE_ERROR", "请求处理失败，请稍后重试", true))
-        } catch (_: RuntimeException) {
-            CoreCallResult.Failure(CoreError("BRIDGE_ERROR", "请求处理失败，请稍后重试", true))
-        }
-    }
-    override fun startSourceSearch(paramsJson: String, onEvent: (String) -> Unit): Long =
-        core.startSourceSearch(paramsJson, object : FfiEventListener {
-            override fun onEvent(eventJson: String) = onEvent(eventJson)
-        }).toLong()
-    override fun cancelRequest(requestId: Long) { core.cancelRequest(requestId.toULong()) }
-    override fun subscribeEvents(onEvent: (String) -> Unit): Long =
-        core.subscribeEvents(object : FfiEventListener {
-            override fun onEvent(eventJson: String) = onEvent(eventJson)
-        }).toLong()
-    override fun unsubscribeEvents(subId: Long) { core.unsubscribeEvents(subId.toULong()) }
-    override suspend fun removeWatchHistory(configId: String, siteKey: String, itemId: String): CoreCallResult = withContext(Dispatchers.IO) {
-        try {
-            core.removeWatchHistory(FfiMediaKey(configId, siteKey, itemId))
-            CoreCallResult.Success(obj("deleted" to true))
-        } catch (_: FfiException) {
-            CoreCallResult.Failure(CoreError("BRIDGE_ERROR", "删除历史记录失败，请稍后重试", true))
-        }
-    }
-    override suspend fun clearWatchHistory(): CoreCallResult = withContext(Dispatchers.IO) {
-        try {
-            core.clearWatchHistory()
-            CoreCallResult.Success(obj("cleared" to true))
-        } catch (_: FfiException) {
-            CoreCallResult.Failure(CoreError("BRIDGE_ERROR", "清空历史记录失败，请稍后重试", true))
-        }
-    }
-    override fun close() { core.close() }
 }
 
 private class UnavailableGateway(message: String) : IrisCoreGateway {
@@ -158,6 +125,8 @@ class PreviewIrisCoreGateway(
     private val subscriptions = ConcurrentHashMap<Long, (String) -> Unit>()
     private val searches = ConcurrentHashMap<Long, (String) -> Unit>()
     private val settings = mutableMapOf<String, String>()
+    private var torrentCacheLimit = 2L * 1024 * 1024 * 1024
+    private var torrentCacheUsage = 0L
     private val history = linkedMapOf<JsonObject, JsonObject>()
     private val catalogFavorites = linkedMapOf<JsonObject, JsonObject>()
     private val sourceFavorites = linkedMapOf<JsonObject, JsonObject>()
@@ -172,8 +141,7 @@ class PreviewIrisCoreGateway(
     private val anime = entry("bangumi", "subject", "8", "样本动画")
     private val mediaKey = obj("config_id" to "fixture", "site_key" to "sample", "item_id" to "series-7")
     private val platforms = listOf("bilibili" to "哔哩哔哩", "huya" to "虎牙", "douyu" to "斗鱼")
-    private val pans = listOf("quark" to "夸克", "uc" to "UC", "aliyun" to "阿里云盘", "baidu" to "百度网盘",
-        "115" to "115", "xunlei" to "迅雷", "tianyi" to "天翼云盘", "123" to "123 云盘", "mobile" to "中国移动云盘")
+    private val mappings = mutableMapOf<Pair<String, String>, JsonObject>()
     private val panAccounts = mutableSetOf<String>()
     private val authRequests = mutableMapOf<Long, String>()
     private var liveAccount = false
@@ -193,7 +161,7 @@ class PreviewIrisCoreGateway(
             return@synchronized fail("INVALID_INPUT", "无效的请求参数")
         }
         when (method.substringBefore('.')) {
-            "core", "settings", "backup" -> settingsCall(method, params)
+            "core", "settings", "backup", "torrent" -> settingsCall(method, params)
             "catalog" -> catalogCall(method.substringAfter('.'), params)
             "source_pack", "pan" -> sourceCall(method, params)
             "library" -> libraryCall(method.substringAfter('.'), params)
@@ -212,6 +180,15 @@ class PreviewIrisCoreGateway(
         "settings.delete" -> { settings.remove(p.text("key")); ok("deleted" to true) }
         "settings.get_auto_next" -> ok("enabled" to autoNext())
         "settings.set_auto_next" -> { settings["vod_auto_next_enabled"] = p.bool("enabled").toString(); ok("enabled" to autoNext()) }
+        "torrent.get_cache_status" -> torrentCacheStatus()
+        "torrent.set_cache_limit" -> {
+            val limit = p.number("limitBytes")
+            if (limit !in setOf(1_073_741_824L, 2_147_483_648L, 4_294_967_296L)) return fail("INVALID_INPUT", "无效的磁力缓存上限")
+            torrentCacheLimit = limit
+            torrentCacheStatus()
+        }
+        "torrent.clear_cache" -> ok("clearedBytes" to torrentCacheUsage, "usageBytes" to 0L)
+            .also { torrentCacheUsage = 0L }
         "backup.export" -> ok("version" to 1, "settings" to obj(*settings.filterKeys { it in BACKUP_KEYS }.map { it.key to it.value }.toTypedArray()),
             "watchHistory" to history.values, "catalogFavorites" to catalogFavorites.values, "sourceFavorites" to sourceFavorites.values)
         "backup.restore" -> {
@@ -229,7 +206,10 @@ class PreviewIrisCoreGateway(
         }
     }
 
+    private fun torrentCacheStatus() = ok("usageBytes" to torrentCacheUsage, "limitBytes" to torrentCacheLimit, "active" to false)
+
     private fun catalogCall(method: String, p: JsonObject): CoreCallResult = when (method) {
+        "set_preferences" -> { settings["catalogPreferences"] = p.toString(); ok("preferences" to p) }
         "get_tmdb_config" -> CoreCallResult.Success(tmdb)
         "set_tmdb_config" -> {
             tmdb = JsonObject(tmdb + p.filterKeys { it in setOf("apiBase", "imageBase", "language", "region", "watchRegion") })
@@ -283,9 +263,16 @@ class PreviewIrisCoreGateway(
         "source_pack.resolve_episode" -> if (p.text("lineKey") == "pan" && "quark" !in panAccounts) {
             ok("outcome" to "needsAuth", "authRequirement" to obj("requirementId" to "fixture-pan", "panId" to "quark"))
         } else ok("outcome" to "media", "playRequest" to media(requestId, p.text("lineName"), p.number("startPositionMs")))
-        "pan.capabilities" -> ok("capabilities" to pans.map { (id, name) -> obj("panId" to id, "name" to name, "methods" to listOf(obj("id" to "manual", "name" to "手动授权"))) })
-        "pan.accounts" -> ok("accounts" to panAccounts.map { obj("panId" to it, "state" to "authorized") })
-        "pan.verify" -> ok("state" to if (p.text("panId") in panAccounts) "authorized" else "missing")
+        "pan.capabilities" -> ok("capabilities" to previewPanCapabilities())
+        "pan.sms_send" -> ok("sessionId" to "preview-sms", "captchaRequired" to false, "message" to "示范验证码已发送")
+        "pan.login_password", "pan.sms_verify" -> {
+            val id = p.text("panId")
+            panAccounts.add(id)
+            emit(obj("kind" to "pan_auth_changed", "panId" to id))
+            CoreCallResult.Success(previewPan(id).with("state" to "authorized"))
+        }
+        "pan.accounts" -> ok("accounts" to panAccounts.map { previewPan(it).with("state" to "authorized") })
+        "pan.verify", "pan.verify_account" -> ok("state" to if (p.text("panId") in panAccounts) "authorized" else "missing")
         "pan.delete_creds" -> { panAccounts.remove(p.text("panId")); ok("deleted" to true) }
         "pan.open_auth" -> {
             val id = ids.incrementAndGet()
@@ -342,14 +329,26 @@ class PreviewIrisCoreGateway(
         "live.poll_qr_login" -> { liveAccount = true; ok("state" to "authorized", "nickname" to "示范账号") }
         "live.cancel_qr_login" -> ok("cancelled" to true)
         "live.clear_account" -> { liveAccount = false; ok("cleared" to true) }
+        else -> tvAndCastCall(method, p)
+    }
+
+    private fun tvAndCastCall(method: String, p: JsonObject): CoreCallResult = when (method) {
         "iptv.list_sources" -> ok("sources" to sources.values)
+        "iptv.set_epg_offset" -> {
+            val id = p.text("sourceId")
+            sources[id]?.let { sources[id] = it.with("epgOffsetHours" to p.number("offsetHours")) }
+            ok("saved" to true)
+        }
+        "iptv.list_channel_mappings" -> ok("mappings" to mappings.filterKeys { it.first == p.text("sourceId") }.values)
+        "iptv.set_channel_mapping" -> { mappings[p.text("sourceId") to p.text("channelId")] = p; ok("saved" to true) }
+        "iptv.delete_channel_mapping" -> { mappings.remove(p.text("sourceId") to p.text("channelId")); ok("deleted" to true) }
         "iptv.add_source" -> {
             val id = "user-${ids.incrementAndGet()}"
             val source = source(id, p.text("name"), p.text("url")).with("epgUrl" to p["epgUrl"])
             sources[id] = source
             ok("source" to source, "snapshot" to snapshot(id))
         }
-        "iptv.remove_source" -> { sources.remove(p.text("sourceId")); ok("removed" to true) }
+        "iptv.remove_source" -> { sources.remove(p.text("sourceId")); mappings.keys.removeAll { it.first == p.text("sourceId") }; ok("removed" to true) }
         "iptv.get_snapshot" -> ok("snapshot" to p.text("sourceId").takeIf(sources::containsKey)?.let(::snapshot))
         "iptv.refresh_source" -> if (p.text("sourceId") == "demo-2") ok("snapshot" to snapshot("demo-2"), "refreshed" to false, "error" to obj("code" to "NETWORK_ERROR", "message" to "刷新失败，已保留频道表")) else ok("snapshot" to snapshot(p.text("sourceId")), "refreshed" to true)
         "iptv.get_epg" -> if (p.text("channelId") == "1") ok("current" to obj("title" to "示范新闻"), "next" to obj("title" to "示范节目"), "canCatchup" to false) else ok("programmes" to emptyList<JsonObject>(), "canCatchup" to false)
@@ -461,12 +460,12 @@ class PreviewIrisCoreGateway(
         return ok("favorited" to p.bool("desired"))
     }
     private fun packStatus(): JsonObject {
-        val sites = if (pack) listOf("sample", "mirror").map { site -> obj("siteKey" to site, "name" to siteName(site), "enabled" to (site !in disabledSites)) } else emptyList()
+        val sites = if (pack) listOf("sample", "mirror").map { site -> obj("siteKey" to site, "tier" to 2, "name" to siteName(site), "enabled" to (site !in disabledSites)) } else emptyList()
         return obj("installed" to pack, "packId" to "fixture", "name" to "示范源包", "version" to packVersion.toString(), "configId" to "fixture", "siteCount" to sites.size, "sites" to sites)
     }
     private fun siteName(site: String) = if (site == "sample") "示范站" else "备用站"
     private fun hit(site: String) = obj("mediaKey" to mediaKey.with("site_key" to site), "title" to "样本剧", "siteName" to siteName(site), "packName" to "示范源包")
-    private fun siteEvent(keyword: String, site: String = "sample") = obj("siteKey" to site, "siteName" to siteName(site), "hits" to if (pack && site !in disabledSites && listOf("样本剧", "样本动画").any { it.contains(keyword, true) }) listOf(hit(site)) else emptyList())
+    private fun siteEvent(keyword: String, site: String = "sample") = obj("siteKey" to site, "tier" to 2, "siteName" to siteName(site), "hits" to if (pack && site !in disabledSites && listOf("样本剧", "样本动画").any { it.contains(keyword, true) }) listOf(hit(site)) else emptyList())
     private fun line(id: String, name: String, prefix: String) = obj("lineKey" to id, "lineName" to name, "episodes" to (1..2).map { obj("episodeKey" to "$prefix$it", "episodeName" to "第${it}集", "name" to "第${it}集", "episodeToken" to "$prefix$it") })
     private fun entry(provider: String, kind: String, id: String, title: String) = obj("key" to obj("provider" to provider, "kind" to kind, "id" to id), "title" to title)
     private fun results(query: String, entry: JsonObject): CoreCallResult {
@@ -491,8 +490,8 @@ class PreviewIrisCoreGateway(
         else summary.with("trailers" to listOf(obj("name" to "预告片", "kind" to "Trailer", "url" to "https://preview.invalid/trailer"))))
     }
     private fun room(platform: String, id: String, title: String) = obj("platform" to platform, "roomId" to id, "title" to title, "isLive" to true, "canAutoPlay" to true)
-    private fun source(id: String, name: String, url: String) = obj("id" to id, "sourceId" to id, "name" to name, "url" to url)
-    private fun snapshot(id: String) = obj("sourceId" to id, "groups" to listOf(obj("name" to "综合", "channels" to (1..3).map { obj("id" to "$it", "channelId" to "$it", "number" to it, "name" to "示范频道 $it", "lines" to listOf(obj("name" to "主线"), obj("name" to "备线"))) })))
+    private fun source(id: String, name: String, url: String) = obj("id" to id, "epgOffsetHours" to 0, "sourceId" to id, "name" to name, "url" to url)
+    private fun snapshot(id: String) = obj("sourceId" to id, "epgOffsetHours" to sources[id]?.number("epgOffsetHours"), "groups" to listOf(obj("name" to "综合", "channels" to (1..3).map { obj("id" to "$it", "channelId" to "$it", "number" to it, "name" to "示范频道 $it", "lines" to listOf(obj("name" to "主线"), obj("name" to "备线"))) })))
     private fun media(id: Long, line: String, position: Long = 0) = obj("requestId" to id, "uri" to "preview://video", "lineName" to line, "startPositionMs" to position)
     private fun ok(vararg fields: Pair<String, Any?>) = CoreCallResult.Success(obj(*fields))
     private fun fail(code: String, message: String) = CoreCallResult.Failure(CoreError(code, message))

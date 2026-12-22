@@ -1,0 +1,260 @@
+{
+  "version": "sniff-v1",
+  "method": "playback.sniff_result",
+  "status": "approved shape, implementation pending",
+  "notes": [
+    "All strings enclosed in angle brackets are local test substitutions. Never send placeholders or log the resulting values.",
+    "Response examples are partial matches. absent lists fields which must not be returned. Bind R and L to the current needsSniff result. R is the numeric data.state.requestId and L is the nonempty string data.loadToken. Start a fresh attempt for each independent case.",
+    "Keep the original requestId and loadToken. Consume the pending attempt exactly once. Only an accepted media response for the still current attempt may be loaded."
+  ],
+  "cases": [
+    {
+      "id": "H1",
+      "precondition": "pending, no suffix, confirmed HLS, media scoped headers",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-extensionless-hls>",
+        "format": "hls",
+        "headers": "<media-headers-map>"
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "media",
+          "loadToken": "<L:string>",
+          "playRequest": {
+            "requestId": "<R:u64>",
+            "engineUri": "<returned-uri>",
+            "formatHint": "hls",
+            "delivery": "loopbackProxy",
+            "proxyTaskId": "<nonempty>"
+          }
+        }
+      },
+      "effect": "one active registration, one load, no first frame yet"
+    },
+    {
+      "id": "M1",
+      "precondition": "pending, plain MP4, needsProxy false",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-mp4>",
+        "format": "mp4",
+        "headers": {}
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "media",
+          "loadToken": "<L:string>",
+          "playRequest": {
+            "requestId": "<R:u64>",
+            "engineUri": "<returned-uri>",
+            "formatHint": "mp4",
+            "delivery": "direct"
+          }
+        }
+      },
+      "effect": "ordinary direct media, one load"
+    },
+    {
+      "id": "M2",
+      "precondition": "pending, MP4, original needsProxy true",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-mp4>",
+        "format": "mp4",
+        "headers": {}
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "media",
+          "loadToken": "<L:string>",
+          "playRequest": {
+            "requestId": "<R:u64>",
+            "engineUri": "<returned-uri>",
+            "formatHint": "mp4",
+            "delivery": "loopbackProxy",
+            "proxyTaskId": "<nonempty>"
+          }
+        }
+      },
+      "effect": "preserve forced proxy"
+    },
+    {
+      "id": "S1",
+      "precondition": "switch line before the old callback. R and L name the old attempt",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-extensionless-hls>",
+        "format": "hls",
+        "headers": {}
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "ignored"
+        }
+      },
+      "effect": "no effect on new attempt",
+      "absent": [
+        "data.playRequest"
+      ]
+    },
+    {
+      "id": "S2",
+      "precondition": "R current and L old (nonempty)",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-mp4>",
+        "format": "mp4",
+        "headers": {}
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "ignored"
+        }
+      },
+      "effect": "no effect on new attempt",
+      "absent": [
+        "data.playRequest"
+      ]
+    },
+    {
+      "id": "D1",
+      "precondition": "repeat H1 after success or lose a concurrent duplicate race",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-extensionless-hls>",
+        "format": "hls",
+        "headers": "<media-headers-map>"
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "ignored"
+        }
+      },
+      "effect": "no extra registration, no extra load, preserve winner",
+      "absent": [
+        "data.playRequest"
+      ]
+    },
+    {
+      "id": "F1",
+      "precondition": "pending",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "failed"
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "failed"
+        }
+      },
+      "effect": "terminate and release only this attempt, no load or watch history",
+      "absent": [
+        "data.playRequest"
+      ]
+    },
+    {
+      "id": "C1",
+      "precondition": "pending",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "cancelled"
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "cancelled"
+        }
+      },
+      "effect": "terminate and release only this attempt, no load or watch history",
+      "absent": [
+        "data.playRequest"
+      ]
+    },
+    {
+      "id": "C2",
+      "precondition": "callback after stop, F1 or C1",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-mp4>",
+        "format": "mp4",
+        "headers": {}
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "ignored"
+        }
+      },
+      "effect": "no load, no new registration",
+      "absent": [
+        "data.playRequest"
+      ]
+    },
+    {
+      "id": "E1",
+      "precondition": "pending, required registration fails",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-extensionless-hls>",
+        "format": "hls",
+        "headers": "<media-headers-map>"
+      },
+      "expected": {
+        "ok": false,
+        "error": "<existing-redacted-error>"
+      },
+      "effect": "clean up this registration, no direct fallback, no load",
+      "absent": [
+        "data.playRequest"
+      ]
+    },
+    {
+      "id": "S3",
+      "precondition": "switch line during H1 registration",
+      "params": {
+        "requestId": "<R:u64>",
+        "loadToken": "<L:string>",
+        "outcome": "success",
+        "url": "<local-confirmed-extensionless-hls>",
+        "format": "hls",
+        "headers": "<media-headers-map>"
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "outcome": "ignored"
+        }
+      },
+      "effect": "release any provisional old registration, preserve the new one",
+      "absent": [
+        "data.playRequest"
+      ]
+    }
+  ]
+}

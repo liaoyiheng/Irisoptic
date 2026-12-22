@@ -30,6 +30,13 @@ impl IrisCore {
         let mut state = self.vod.lock().await;
         let id = event.request_id;
         let step = |state: &VodState| json!({"state":state.player.state(),"commits":[]});
+        // A page may report resolution before any playable media exists.
+        if state.sniff.is_some()
+            && (event.load_token.is_none()
+                || !matches!(event.kind.as_str(), "resolved" | "capabilities"))
+        {
+            return Ok(step(&state));
+        }
         if state.player.state().request_id != id
             || !state.attempt.as_ref().is_some_and(|attempt| {
                 attempt.request_id == id
@@ -53,6 +60,8 @@ impl IrisCore {
                 Ok(step(&state))
             }
             "failed" => {
+                super::log_playback(id, state.attempt.as_ref().and_then(|a| a.proxy_task.as_deref()),
+                    event.error_code.unwrap_or(ErrorCode::DecodeFailed).as_wire_code());
                 state.player.apply(PlaybackInput::Failed {
                     request_id: id,
                     error_code: event.error_code.unwrap_or(ErrorCode::DecodeFailed),
@@ -85,6 +94,7 @@ impl IrisCore {
         if attempt.saved.is_some() || !ready {
             return Ok(json!({"state":state.player.state(),"commits":[]}));
         }
+        super::log_playback(event.request_id, attempt.proxy_task.as_deref(), "first frame");
         let point = checkpoint(attempt, event, self.clock.now_ms());
         let wrote = self.store.commit_vod_started(&VodCommitStarted {
             checkpoint: point.clone(),

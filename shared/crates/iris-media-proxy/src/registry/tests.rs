@@ -8,6 +8,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{task::MAX_RESOURCES, *};
 
+mod ranges;
+
 fn spec(url: String) -> ProxyStreamSpec {
     ProxyStreamSpec {
         upstream_url: url,
@@ -49,7 +51,10 @@ async fn range_suffix_and_ignored_range_keep_accurate_semantics() {
                 }
             }),
         )
-        .route("/ignored", get(|| async { "0123456789" }));
+        .route(
+            "/ignored",
+            get(|| async { ([(header::CONTENT_TYPE, "video/mp4")], "0123456789") }),
+        );
     let upstream = tokio::spawn(async { axum::serve(listener, router).await });
     let proxy = StreamProxyServer::with_lan(Some(Ipv4Addr::LOCALHOST.into())).unwrap();
     let ranged = proxy
@@ -109,8 +114,12 @@ async fn truncated_response_resumes_at_first_missing_byte_with_validator() {
     let listener = listen().await;
     let origin = format!("http://{}/media", listener.local_addr().unwrap());
     let upstream = tokio::spawn(async move {
+        let (mut probe, _) = listener.accept().await.unwrap();
+        assert!(accept_headers(&mut probe).await.starts_with("head "));
+        probe.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n").await.unwrap();
+        probe.shutdown().await.unwrap();
         let (mut first, _) = listener.accept().await.unwrap();
-        accept_headers(&mut first).await;
+        assert!(accept_headers(&mut first).await.starts_with("get "));
         first.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nAccept-Ranges: bytes\r\nETag: \"version1\"\r\nConnection: close\r\n\r\n01234").await.unwrap();
         first.shutdown().await.unwrap();
         let (mut second, _) = listener.accept().await.unwrap();
@@ -172,7 +181,10 @@ async fn redirected_manifest_uses_final_base_and_drops_cross_origin_credentials(
                     "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\nsegment.ts\n"
                 }),
             )
-            .route("/final/segment.ts", get(|| async { "media bytes" }));
+            .route(
+                "/final/segment.ts",
+                get(|| async { ([(header::CONTENT_TYPE, "video/mp2t")], "media bytes") }),
+            );
         axum::serve(target, router).await
     });
     let proxy = StreamProxyServer::new().unwrap();
@@ -219,24 +231,59 @@ async fn redirected_manifest_uses_final_base_and_drops_cross_origin_credentials(
 }
 
 #[tokio::test]
-async fn activity_renews_default_idle_lease_but_keeps_explicit_deadline() {
+async fn activity_renews_default_idle_lease() {
     let proxy = StreamProxyServer::new().unwrap();
-    let mut stream = spec("https://example.com/media".into());
-    let sliding = proxy.register_stream(stream.clone()).await.unwrap();
-    stream.ttl_ms = 45_000;
-    let fixed = proxy.register_stream(stream).await.unwrap();
+    let handle = proxy
+        .register_stream(spec("https://example.com/media".into()))
+        .await
+        .unwrap();
     let registry = proxy.registry.lock();
-    let sliding = &registry.0[&sliding.task_id].task;
-    let fixed = &registry.0[&fixed.task_id].task;
-    let deadline = sliding.deadline();
+    let task = &registry.0[&handle.task_id].task;
+    let deadline = task.deadline();
     let activity = deadline - Duration::from_secs(60);
-    sliding.touch(activity);
-    assert_eq!(sliding.deadline(), activity + Duration::from_secs(1800));
-    assert!(!sliding.is_expired(deadline));
-    let deadline = fixed.deadline();
-    fixed.touch(deadline - Duration::from_secs(1));
-    assert_eq!(fixed.deadline(), deadline);
-    assert!(fixed.is_expired(deadline));
+    task.touch(activity);
+    assert_eq!(task.deadline(), activity + Duration::from_secs(1800));
+    assert!(!task.is_expired(deadline));
+}
+
+#[tokio::test]
+async fn range_reads_slide_explicit_ttl_until_idle() {
+    let listener = listen().await;
+    let mut spec = spec(format!("http://{}/media", listener.local_addr().unwrap()));
+    spec.ttl_ms = 45_000;
+    let router = Router::new().route(
+        "/media",
+        get(|| async {
+            Response::builder()
+                .status(206)
+                .header(header::CONTENT_RANGE, "bytes 7-9/10")
+                .body(Body::from("789"))
+                .unwrap()
+        }),
+    );
+    let upstream = tokio::spawn(async move { axum::serve(listener, router).await });
+    let proxy = StreamProxyServer::new().unwrap();
+    let handle = proxy.register_stream(spec).await.unwrap();
+    let task = proxy.registry.lock().0[&handle.task_id].task.clone();
+    let client = reqwest::Client::new();
+    let read = || {
+        client
+            .get(&handle.engine_uri)
+            .header(header::RANGE, "bytes=7-9")
+            .send()
+    };
+    for _ in 0..2 {
+        let before = Instant::now();
+        *task.expires.lock() = before + Duration::from_secs(5);
+        let response = read().await.unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.text().await.unwrap(), "789");
+        assert!(task.deadline() >= before + Duration::from_secs(45));
+        assert!(task.deadline() <= Instant::now() + Duration::from_secs(45));
+    }
+    *task.expires.lock() = Instant::now();
+    assert_eq!(read().await.unwrap().status(), StatusCode::GONE);
+    upstream.abort();
 }
 
 #[tokio::test]
@@ -265,7 +312,10 @@ async fn lookup_only_returns_live_loopback_tasks_on_this_listener() {
     proxy.release_stream(&handle.task_id).await.unwrap();
     assert_eq!(lookup(&handle.engine_uri), None);
     let expired = proxy.register_stream(stream).await.unwrap();
-    *proxy.registry.lock().0[&expired.task_id].task.expires.lock() = Instant::now();
+    *proxy.registry.lock().0[&expired.task_id]
+        .task
+        .expires
+        .lock() = Instant::now();
     assert_eq!(lookup(&expired.engine_uri), None);
 }
 
@@ -277,8 +327,11 @@ async fn child_reuses_source_token_and_eviction_clears_its_index() {
         .await
         .unwrap();
     let task = proxy.registry.lock().0[&handle.task_id].task.clone();
+    let Input::Http(root) = &task.source else {
+        panic!()
+    };
     let source = |index: usize| Source {
-        url: task.source.url.join(&format!("{index}.ts")).unwrap(),
+        url: root.url.join(&format!("{index}.ts")).unwrap(),
         headers: HttpHeaders::new(),
         hls: false,
         depth: 1,
@@ -289,9 +342,17 @@ async fn child_reuses_source_token_and_eviction_clears_its_index() {
     for index in 1..MAX_RESOURCES {
         task.child(source(index)).unwrap();
     }
-    task.resources.lock().resolve(&old_token, before_fill).unwrap();
+    task.resources
+        .lock()
+        .resolve(&old_token, before_fill)
+        .unwrap();
     task.child(source(MAX_RESOURCES)).unwrap();
-    assert!(task.resources.lock().resolve(&old_token, Instant::now()).is_none());
+    assert!(
+        task.resources
+            .lock()
+            .resolve(&old_token, Instant::now())
+            .is_none()
+    );
     let new_token = task.child(source(0)).unwrap();
     assert_ne!(new_token, old_token);
     assert_eq!(task.child(source(0)).unwrap(), new_token);

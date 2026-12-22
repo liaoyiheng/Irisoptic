@@ -76,3 +76,43 @@ async fn pan_selected_file_survives_authorization_and_keeps_original_episode() {
     let media = http.send(HttpRequest::get(uri.as_str())).await.unwrap();
     assert_eq!(media.body.as_ref(), b"iris-fixture:E02\n");
 }
+
+#[tokio::test]
+async fn stop_publishes_final_short_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = IrisCore::open_preview(dir.path().into()).unwrap();
+    let pack = call(&core, "source_pack.status", json!({})).await;
+    let key = MediaKey {
+        config_id: pack["configId"].as_str().unwrap().into(),
+        site_key: "sample".into(), item_id: "series-7".into(),
+    };
+    let token = core.store.begin_vod_attempt(&VodAttemptTarget {
+        file_id: None,
+        file_name: None,
+        season_number: None,
+        episode_number: None,
+        catalog_key: None,
+        media_key: key.clone(), title: "Fixture".into(), poster_url: None, site_name: None,
+        pack_name: None, line_key: "line".into(), line_name: "Fixture".into(),
+        episode_key: "episode".into(), episode_name: "Episode".into(), history_scope: None,
+    }).unwrap();
+    let point = VodCheckpoint {
+        media_key: key.clone(), load_token: token.clone(), seq: 0, position_ms: 0,
+        duration_ms: Some(5000), checkpoint_id: "start".into(), updated_at_ms: 1,
+    };
+    assert!(core.store.commit_vod_started(&iris_model::VodCommitStarted {
+        checkpoint: point.clone(),
+    }).unwrap());
+    let mut events = core.subscribe_events();
+    let mut state = VodState::default();
+    state.attempt = Some(VodAttempt {
+        media_key: key.clone(), request_id: 1, load_token: Some(token), initial_position_ms: 0,
+        cancel: CancellationToken::new(), proxy_task: None, seen_seq: Some(1),
+        saved: Some(point.clone()), latest: Some(VodCheckpoint {
+            seq: 1, position_ms: 900, checkpoint_id: "stop".into(), updated_at_ms: 901, ..point
+        }),
+    });
+    core.release_vod(&mut state, true).await.unwrap();
+    assert_eq!(core.store.get_watch_history(&key).unwrap().unwrap().position_ms, 900);
+    assert!(events.try_recv().unwrap().contains("watch_history"));
+}

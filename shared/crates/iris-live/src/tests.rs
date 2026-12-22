@@ -24,6 +24,8 @@ use crate::{
     },
 };
 
+mod audit_tests;
+
 fn room(platform: LivePlatform, id: &str) -> LiveRoomKey {
     LiveRoomKey {
         platform,
@@ -79,13 +81,21 @@ impl HttpFetcher for Directory {
             }
             ("api.live.bilibili.com", "/xlive/web-room/v1/index/getInfoByRoom") => {
                 json!({"code":0,"data":{
-                    "room_info":{"room_id":31057885,"live_status":1,"title":"固定房卡"},"anchor_info":{"base_info":{"uname":"主播"}}
+                    "room_info":{"room_id":31057885,"live_status":1,"title":"固定房卡"},"anchor_info":{"base_info":{"uname":"主播","face":"http://img.example.org/bili-profile.jpg"}}
                 }})
             }
             ("api.live.bilibili.com", "/xlive/web-room/v2/index/getRoomPlayInfo") => {
+                let quality = match request.headers.get("Cookie").map(String::as_str) {
+                    Some("SESSDATA=fixture") => {
+                        assert!(url.query_pairs().any(|(key, value)| key == "qn" && value == "0"));
+                        400
+                    }
+                    None => 250,
+                    _ => panic!("Unexpected playback Cookie"),
+                };
                 json!({"code":0,"data":{"playurl_info":{"playurl":{
                     "g_qn_desc":[{"qn":400,"desc":"原画","need_login":true},{"qn":250,"desc":"高清"}],
-                    "stream":[{"protocol_name":"http_hls","format":[{"format_name":"ts","codec":[{"current_qn":250,"accept_qn":[250],"base_url":"/index.m3u8","url_info":[{"host":"https://bili1.example.invalid","extra":"?token=1"},{"host":"https://bili2.example.invalid","extra":"?token=2"}]}]}]}]
+                    "stream":[{"protocol_name":"http_hls","format":[{"format_name":"ts","codec":[{"current_qn":quality,"accept_qn":[quality],"base_url":"/index.m3u8","url_info":[{"host":"https://bili1.example.invalid","extra":"?token=1"},{"host":"https://bili2.example.invalid","extra":"?token=2"}]}]}]}]
                 }}}})
             }
             ("www.huya.com", "/cache.php") => {
@@ -118,7 +128,7 @@ impl HttpFetcher for Directory {
                 json!({"code":0,"data":{"cate1Info":[{"cate1Id":1,"cate1Name":"网游"}],"cate2Info":[self.fixture["douyuCategory"]]}})
             }
             ("www.douyu.com", "/betard/42") => {
-                json!({"room":{"room_id":6979222,"room_name":"比赛","show_status":1,"videoLoop":u8::from(self.douyu_replays)}})
+                json!({"room":{"room_id":6979222,"room_name":"比赛","show_status":1,"videoLoop":u8::from(self.douyu_replays),"avatar_big":"//img.example.org/douyu-profile.jpg"}})
             }
             _ => panic!("Unexpected endpoint path: {path}"),
         };
@@ -137,7 +147,8 @@ impl DouyuPlayback for ScriptedDouyu {
         cdn: Option<&str>,
         _: &CancellationToken,
     ) -> Result<Value, IrisError> {
-        assert_eq!((room, rate), ("6979222", "2"));
+        assert_eq!(room, "6979222");
+        assert!(matches!(rate, "0" | "2"));
         Ok(json!({"error":0,"data":{"rate":2,"cdn":cdn.unwrap_or("A"),
             "rtmp_url":format!("https://{}.example.invalid", cdn.unwrap_or("A")),"rtmp_live":"video.flv?token=redacted",
             "multirates":[{"rate":0,"name":"原画"},{"rate":2,"name":"高清"}],"cdnsWithName":[{"cdn":"A"},{"cdn":"B"}]
@@ -193,9 +204,13 @@ async fn directory_fixture_and_single_platform_failure() {
     assert_eq!(huya.next_page, Some(2));
     assert_eq!(huya.rooms[0].room.key.room_id, "10188");
     assert_eq!(huya.rooms[0].room.viewer_count, Some(9052429));
+    assert_eq!(huya.rooms[0].room.popularity_kind, iris_model::PopularityKind::Heat);
+    assert_eq!(huya.rooms[0].room.popularity_label.as_deref(), Some("热度"));
     assert_eq!(huya.rooms[0].category.as_ref().unwrap().name, "CS2");
     let douyu = &pages[2].1.as_ref().unwrap().rooms[0];
     assert_eq!(douyu.room.key.room_id, "6979222");
+    assert_eq!(douyu.room.popularity_kind, iris_model::PopularityKind::Popularity);
+    assert_eq!(douyu.room.popularity_label.as_deref(), Some("人气"));
     assert_eq!(douyu.category.as_ref().unwrap().id, "6");
     for platform in PLATFORMS {
         let caps = service.capabilities(platform);
@@ -231,6 +246,8 @@ async fn quality_and_room_state_use_formal_room_and_keep_same_tier_lines() {
         .await
         .unwrap();
     assert_eq!(bili.room.detail.room.key.room_id, "31057885");
+    assert_eq!(bili.room.detail.room.popularity_kind, iris_model::PopularityKind::OnlineViewers);
+    assert_eq!(bili.room.detail.room.popularity_label.as_deref(), Some("在线"));
     assert_eq!(bili.quality_error.unwrap().code, ErrorCode::PanAuthRequired);
     assert_eq!(bili.streams.len(), 2);
     assert!(
@@ -261,12 +278,19 @@ async fn quality_and_room_state_use_formal_room_and_keep_same_tier_lines() {
     assert_eq!(douyu.streams.len(), 2);
     assert_eq!(douyu.room.detail.qualities.len(), 2);
     assert_eq!(douyu.room.status, RoomStatus::Online);
+    let ordinary = service(Arc::new(Directory::new(false)))
+        .enter_room(&room(LivePlatform::Douyu, "42"), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(ordinary.room.status, RoomStatus::Online);
+    assert!(!ordinary.room.detail.room.is_replay);
     let replay = service(Arc::new(Directory::new(true)))
         .enter_room(&room(LivePlatform::Douyu, "42"), &cancel)
         .await
         .unwrap();
     assert_eq!(replay.room.status, RoomStatus::Replay);
     assert!(!replay.room.detail.room.is_live);
+    assert!(replay.room.detail.room.is_replay);
     assert!(replay.streams.is_empty());
 }
 
@@ -449,6 +473,7 @@ fn message(text: &str) -> LiveDanmakuItem {
         sender: None,
         color_rgb: None,
         received_at_ms: 1,
+        super_chat: None,
     }
 }
 

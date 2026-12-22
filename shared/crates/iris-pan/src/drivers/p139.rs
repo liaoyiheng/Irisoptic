@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use super::share_pages::{self, MAX_PAGES, SharePages};
+
 use crate::driver::HeaderEntry;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
@@ -40,8 +42,8 @@ impl PanDriver for P139Driver {
                 message: "未配置移动云盘 Authorization 或 Cookie".into(),
             });
         }
-        let normalized_auth = raw_auth.map(normalize_basic_auth);
-        let parsed_meta = raw_auth.and_then(decode_auth_meta);
+        let normalized_auth = raw_auth.as_deref().map(normalize_basic_auth);
+        let parsed_meta = raw_auth.as_deref().and_then(decode_auth_meta);
         if let Some(meta) = &parsed_meta
             && meta.expired
         {
@@ -94,39 +96,55 @@ impl PanDriver for P139Driver {
         dir_fid: Option<&str>,
     ) -> Result<PanShareListOutcome, PanError> {
         let (raw_auth, cookie) = read_creds(ctx);
-        let normalized_auth = raw_auth.map(normalize_basic_auth);
+        let normalized_auth = raw_auth.as_deref().map(normalize_basic_auth);
         let has_creds = normalized_auth.is_some() || cookie.is_some();
+        let account = session_field(ctx, "account")
+            .or_else(|| cred_str(ctx.creds, &["user"]).map(str::to_owned))
+            .unwrap_or_default();
         let p_ca_id = dir_fid.unwrap_or("root");
         let url = format!("{P139_OUTLINK_BASE}/getOutLinkInfoV6");
-        let body = json!({
-            "getOutLinkInfoReq": {
-                "account": "",
-                "linkID": share.share_id,
-                "passwd": share.pwd.as_deref().unwrap_or(""),
-                "caSrt": 1,
-                "coSrt": 1,
-                "srtDr": 0,
-                "bNum": 1,
-                "pCaID": p_ca_id,
-                "eNum": 200,
-            }
-        });
+        const PAGE_SIZE: usize = 200;
+        let mut pages = SharePages::default();
+        for page in 0..MAX_PAGES {
+            let body = json!({
+                "getOutLinkInfoReq": {
+                    "account": account,
+                    "linkID": share.share_id,
+                    "passwd": share.pwd.as_deref().unwrap_or(""),
+                    "caSrt": 1,
+                    "coSrt": 1,
+                    "srtDr": 0,
+                    "bNum": page * PAGE_SIZE + 1,
+                    "pCaID": p_ca_id,
+                    "eNum": (page + 1) * PAGE_SIZE,
+                }
+            });
 
-        let json = p139_outlink_post_json(
-            ctx,
-            &url,
-            body,
-            normalized_auth.as_deref(),
-            cookie,
-            has_creds,
-        )
-        .await?;
-        ensure_outlink_ok(&json, has_creds)?;
-        Ok(PanShareListOutcome {
-            next_cursor: None,
-            files: parse_outlink_items(&json, p_ca_id),
-            updated_creds: None,
-        })
+            let json = p139_outlink_post_json(
+                ctx,
+                &url,
+                body,
+                normalized_auth.as_deref(),
+                cookie,
+                has_creds,
+            )
+            .await?;
+            ensure_outlink_ok(&json, has_creds)?;
+            let data = &json["data"];
+            let folders = share_pages::array(&data["caLst"]).len();
+            let files = share_pages::array(&data["coLst"]).len();
+            let has_more = folders + files >= PAGE_SIZE
+                || json_str(data, &["nextPageCursor"]).is_some_and(|cursor| !cursor.is_empty());
+            pages.append(self.id(), parse_outlink_items(&json, p_ca_id), has_more)?;
+            if !has_more {
+                return Ok(PanShareListOutcome {
+                    next_cursor: None,
+                    files: pages.files,
+                    updated_creds: None,
+                });
+            }
+        }
+        Err(share_pages::limit_error(self.id()))
     }
 
     async fn resolve_file(
@@ -135,7 +153,7 @@ impl PanDriver for P139Driver {
         token: &PanEpisodeToken,
     ) -> Result<PanPlayResolved, PanError> {
         let (raw_auth, cookie) = read_creds(ctx);
-        let normalized_auth = raw_auth.map(normalize_basic_auth);
+        let normalized_auth = raw_auth.as_deref().map(normalize_basic_auth);
         let has_creds = normalized_auth.is_some() || cookie.is_some();
         let (fid, name) = self.ensure_play_target(ctx, token).await?;
 

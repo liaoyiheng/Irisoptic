@@ -8,11 +8,91 @@ use std::{
 };
 
 use iris_model::{
-    CancellationToken, ErrorCode, IrisError, SearchOutcome, SiteSearchEvent, SiteSearchStatus,
+    CancellationToken, ErrorCode, IrisError, RankedSearchHit, SearchOutcome, SiteSearchEvent,
+    SiteSearchStatus,
 };
+use iris_source_pack::SearchHandle;
 use parking_lot::Mutex;
-use serde_json::json;
-use tokio::{runtime::Handle, sync::broadcast};
+use serde_json::{Value, json};
+use tokio::{
+    runtime::Handle,
+    sync::{Mutex as AsyncMutex, broadcast},
+};
+
+pub(crate) struct SearchDelivery {
+    pub events: broadcast::Sender<String>,
+    pub completed: Arc<AsyncMutex<Option<SearchHandle>>>,
+    pub active: Arc<Mutex<Option<(u64, CancellationToken)>>>,
+    pub outcomes: SearchOutcomes,
+}
+
+impl SearchDelivery {
+    pub async fn collect(
+        self,
+        mut handle: SearchHandle,
+        cancel: CancellationToken,
+        include_hits: bool,
+    ) -> (Vec<Value>, Vec<RankedSearchHit>, SearchOutcome) {
+        let Self {
+            events,
+            completed,
+            active,
+            outcomes,
+        } = self;
+        let id = handle.request_id();
+        let mut results = Vec::new();
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => { handle.cancel(); break SearchOutcome::Cancelled; }
+                event = handle.recv() => match event {
+                    Some(SiteSearchEvent::SearchFinished { outcome, .. }) => break outcome,
+                    Some(event) => if let Ok(event) = site_event(event) {
+                        let _ = events.send(json!({"kind":"search_site_finished","requestId":id,"event":event}).to_string());
+                        if include_hits {
+                            results.push(event);
+                        }
+                    },
+                    None => break SearchOutcome::Cancelled,
+                },
+            }
+        };
+        let hits = if include_hits {
+            handle.hits()
+        } else {
+            Vec::new()
+        };
+        record_completed(&completed, &active, handle, false).await;
+        publish_search_outcome(&events, &outcomes, id, &outcome);
+        (results, hits, outcome)
+    }
+}
+
+pub(crate) async fn record_completed(
+    completed: &AsyncMutex<Option<SearchHandle>>,
+    active: &Mutex<Option<(u64, CancellationToken)>>,
+    handle: SearchHandle,
+    retry: bool,
+) {
+    let mut completed = completed.lock().await;
+    let mut active = active.lock();
+    if active
+        .as_ref()
+        .is_some_and(|(id, _)| *id == handle.request_id())
+    {
+        active.take();
+        if !retry || (completed.is_none() && handle.is_current()) {
+            *completed = Some(handle);
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EventHeader {
+    request_id: u64,
+    kind: Option<String>,
+}
 
 type OutcomeChecker = dyn Fn(u64) -> Option<&'static str> + Send;
 
@@ -122,7 +202,18 @@ impl EventSubscriptions {
         let thread = thread::Builder::new()
             .name("iris-events".into())
             .spawn(move || {
+                let mut fallback: Option<String> = None;
+                let mut remaining: usize = 0;
                 loop {
+                    if token.is_cancelled() {
+                        break;
+                    }
+                    if let Some(ref terminal) = fallback {
+                        if remaining == 0 {
+                            callback(terminal.clone());
+                            break;
+                        }
+                    }
                     let event = runtime.block_on(async {
                         tokio::select! {
                             biased;
@@ -131,26 +222,33 @@ impl EventSubscriptions {
                         }
                     });
                     let event = match event {
-                        Ok(event) => event,
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            if let (Some(id), Some(outcome)) = (request_id, &outcome)
+                        Ok(event) => {
+                            remaining = remaining.saturating_sub(1);
+                            event
+                        }
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            eprintln!("iris-events: skipped {skipped} broadcast events");
+                            if fallback.is_some() {
+                                remaining = remaining.saturating_sub(skipped.try_into().unwrap_or(usize::MAX));
+                            } else if let (Some(id), Some(outcome)) = (request_id, &outcome)
                                 && let Some(status) = outcome(id)
                             {
-                                callback(search_finished(id, status));
-                                break;
+                                // Deliver retained site results before synthesizing a lost terminal.
+                                fallback = Some(search_finished(id, status));
+                                remaining = events.len();
                             }
                             continue;
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     };
                     if let Some(id) = request_id {
-                        let Ok(value) = serde_json::from_str::<serde_json::Value>(&event) else {
+                        let Ok(value) = serde_json::from_str::<EventHeader>(&event) else {
                             continue;
                         };
-                        if value["requestId"].as_u64() != Some(id) {
+                        if value.request_id != id {
                             continue;
                         }
-                        let finished = value["kind"] == "search_finished";
+                        let finished = value.kind.as_deref() == Some("search_finished");
                         callback(event);
                         if finished {
                             break;
@@ -201,6 +299,34 @@ mod tests {
     use std::{sync::mpsc, time::Duration};
 
     use super::*;
+
+    #[tokio::test]
+    async fn lagged_subscription_drains_retained_sites_before_terminal_event() {
+        let subscriptions = EventSubscriptions::default();
+        let (events, receiver) = broadcast::channel(2);
+        let site = json!({"kind":"search_site_finished","requestId":42}).to_string();
+        let finished = search_finished(42, "completed");
+        events.send("{}".into()).unwrap();
+        events.send(site.clone()).unwrap();
+        events.send(finished.clone()).unwrap();
+        let (send, received) = mpsc::channel();
+        subscriptions
+            .subscribe_search(
+                Handle::current(),
+                receiver,
+                42,
+                |_| Some("completed"),
+                move |event| send.send(event).unwrap(),
+            )
+            .unwrap();
+        let timeout = Duration::from_secs(1);
+        assert_eq!(received.recv_timeout(timeout).unwrap(), site);
+        assert_eq!(received.recv_timeout(timeout).unwrap(), finished);
+        assert_eq!(
+            received.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 
     #[tokio::test]
     async fn lagged_search_subscription_recovers_terminal_event_and_exits() {

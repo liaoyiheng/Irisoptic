@@ -249,6 +249,7 @@ pub enum ProxyStreamKind {
     Direct,
     Hls,
     Pan,
+    Torrent,
 }
 
 #[derive(Clone)]
@@ -269,14 +270,24 @@ pub struct ProxyTaskHandle {
     pub expires_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProxyStreamStats {
     pub upstream_media_bytes: u64,
     pub download_bytes_per_sec: Option<u64>,
+    pub torrent: Option<crate::TorrentPlaybackStats>,
 }
 
 #[async_trait]
 pub trait ProxyRegistryPort: Send + Sync {
+    async fn register_torrent_stream(
+        &self,
+        _source: crate::TorrentStreamSource,
+    ) -> Result<ProxyTaskHandle, IrisError> {
+        Err(IrisError::new(
+            crate::ErrorCode::PlaybackUnsupported,
+            "Torrent stream unavailable",
+        ))
+    }
     async fn register_stream(&self, spec: ProxyStreamSpec) -> Result<ProxyTaskHandle, IrisError>;
     async fn release_stream(&self, task_id: &str) -> Result<(), IrisError>;
     async fn get_stream_stats(&self, task_id: &str) -> Result<ProxyStreamStats, IrisError>;
@@ -289,6 +300,11 @@ pub trait ProxyRegistryPort: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VodAttemptTarget {
+    pub file_id: Option<String>,
+    pub file_name: Option<String>,
+    pub season_number: Option<u32>,
+    pub episode_number: Option<u32>,
+    pub catalog_key: Option<crate::CatalogKey>,
     pub media_key: MediaKey,
     pub title: String,
     pub poster_url: Option<String>,

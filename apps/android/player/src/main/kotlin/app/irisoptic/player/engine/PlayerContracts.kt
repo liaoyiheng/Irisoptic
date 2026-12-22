@@ -11,7 +11,16 @@ enum class PlayerEngineKind { EXO, MPV }
 enum class DeliveryMode { DIRECT, LOOPBACK_PROXY, LAN_RELAY, LOCAL_FILE }
 enum class MediaFormatHint { AUTO, HLS, DASH, MP4, FLV, MPEG_TS, MKV, Y4M, AUDIO }
 enum class PlaybackPhase { IDLE, CONNECTING, BUFFERING, WAITING_FIRST_FRAME, PLAYING, PAUSED, ENDED, FAILED }
-enum class VideoAspectMode { FIT, FILL, RATIO_16_9, RATIO_4_3, RATIO_239 }
+enum class VideoSurfaceMode { TEXTURE_VIEW, SURFACE_VIEW }
+enum class VideoAspectMode {
+    FIT, FILL, RATIO_16_9, RATIO_4_3, RATIO_239;
+
+    companion object {
+        val RATIO_2_39_1 = RATIO_239
+    }
+}
+
+internal fun Float.playbackRate() = coerceIn(0.5f, 3f)
 
 internal fun StateFlow<PlayerSnapshot>.withAspectMode(
     mode: StateFlow<VideoAspectMode>,
@@ -43,7 +52,17 @@ data class PlaybackMediaSpec(
     val isLive: Boolean = false,
     val subtitles: List<SubtitleSpec> = emptyList(),
     val audioOnly: Boolean = false,
+    val requireProtectedSurface: Boolean = false,
+    val requestAlias: String = playbackRequestAlias(requestId, null),
 )
+
+// The proxy task id is also a bearer path component. Log only its correlation digest.
+fun playbackRequestAlias(requestId: Long, proxyTaskId: String?): String {
+    val req = "req=$requestId"
+    if (proxyTaskId.isNullOrBlank()) return req
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(proxyTaskId.toByteArray())
+    return "$req task=" + digest.take(6).joinToString("") { "%02x".format(it) }
+}
 
 data class TrackOption(
     val id: String,
@@ -88,7 +107,19 @@ data class PlayerSnapshot(
     val stats: PlayerStats = PlayerStats(),
     val errorCode: String? = null,
     val errorMessage: String? = null,
-)
+    val surfaceMode: VideoSurfaceMode = VideoSurfaceMode.SURFACE_VIEW,
+    val isHardwareProtectedSurface: Boolean = false,
+    val surfaceProtectionReason: String? = null,
+    val volume: Float = 1f,
+    val muted: Boolean = false,
+    val externalSubtitle: SubtitleSpec? = null,
+    val externalSubtitleVisible: Boolean = false,
+    val externalSubtitleError: String? = null,
+    val autoFallbackToMpv: Boolean = false,
+    val diagnosticDetail: String? = null,
+) {
+    val aspectRatioMode: VideoAspectMode get() = aspectMode
+}
 
 sealed interface PlayerEngineEvent {
     val requestId: Long
@@ -108,6 +139,7 @@ sealed interface PlayerEngineEvent {
         val audio: List<TrackOption>,
         val subtitle: List<TrackOption>,
     ) : PlayerEngineEvent
+    data class SurfaceChanged(override val requestId: Long, val reason: String?) : PlayerEngineEvent
     data class Ended(override val requestId: Long) : PlayerEngineEvent
     data class Failed(override val requestId: Long, val errorCode: String, val message: String) : PlayerEngineEvent
 }

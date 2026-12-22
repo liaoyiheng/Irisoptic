@@ -5,8 +5,8 @@ use std::{
 };
 
 use iris_model::{
-    CancellationToken, ErrorCode, HttpRequest, IrisError, MediaFormatHint, MediaStreamOption,
-    PanId, ProxyStreamKind, ProxyStreamSpec, ShareFileItem, ShareResolveOutcome, SourcePlayResult,
+    CancellationToken, ErrorCode, HttpRequest, IrisError, MediaFormatHint, PanId, ProxyStreamKind,
+    ProxyStreamSpec, ShareFileItem, ShareResolveOutcome, SourcePlayResult, SourcePlayStream,
 };
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
@@ -230,7 +230,8 @@ impl PanSelection {
         let token = episode_token(share, file);
         let result = match driver.resolve_file(&ctx, &token).await {
             Err(error @ crate::driver::PanError::QuotaFull { .. })
-                if current.account_ref.is_some() =>
+                if current.account_ref.is_some()
+                    && error.message() != crate::drivers::VIP_QUOTA =>
             {
                 let removed = self
                     .engine
@@ -328,19 +329,8 @@ impl PanSelection {
                 let Some(proxy) = &self.engine.proxy else {
                     continue;
                 };
-                let spec = ProxyStreamSpec {
-                    upstream_url: url.to_string(),
-                    headers: stream
-                        .headers
-                        .into_iter()
-                        .map(|entry| (entry.name, entry.value))
-                        .collect(),
-                    allowed_domains: vec![url.host_str().expect("validated HTTP host").to_owned()],
-                    kind: ProxyStreamKind::Pan,
-                    format_hint: format,
-                    ttl_ms: stream.ttl_seconds.saturating_mul(1000),
-                    request_id: self.id.as_u64_pair().0,
-                };
+                let spec =
+                    pan_stream_spec(url, stream.headers, format, stream.ttl_seconds, self.id);
                 match proxy.register_stream(spec).await {
                     Ok(handle) => {
                         tasks.push(handle.task_id);
@@ -354,11 +344,12 @@ impl PanSelection {
             } else {
                 url.to_string()
             };
-            options.push(MediaStreamOption {
+            options.push(SourcePlayStream {
                 quality: stream.quality,
                 label: stream.label,
                 url: engine_uri,
-                format,
+                format: stream.format,
+                needs_header: false, // Proxy already owns upstream headers.
                 adaptive: stream.adaptive,
             });
         }
@@ -369,12 +360,60 @@ impl PanSelection {
             SourcePlayResult {
                 parse: 0,
                 url: first.url.clone(),
-                format: first.format,
+                format: first.format.clone(),
+                needs_proxy: false,
                 header: BTreeMap::new(),
                 streams: options,
             },
             tasks,
         ))
+    }
+}
+
+fn pan_stream_spec(
+    url: url::Url,
+    headers: Vec<crate::driver::HeaderEntry>,
+    format_hint: MediaFormatHint,
+    ttl_seconds: u64,
+    id: Uuid,
+) -> ProxyStreamSpec {
+    ProxyStreamSpec {
+        allowed_domains: iris_model::source_redirect_allowed_domains(&url, true),
+        upstream_url: url.into(),
+        headers: headers
+            .into_iter()
+            .map(|entry| (entry.name, entry.value))
+            .collect(),
+        kind: ProxyStreamKind::Pan,
+        format_hint,
+        ttl_ms: ttl_seconds.saturating_mul(1000),
+        request_id: id.as_u64_pair().0,
+    }
+}
+
+#[test]
+fn pan_proxy_specs_allow_only_the_providers_cdn_group() {
+    for (host, cdn) in [
+        ("pan.baidu.com", "*.baidupcs.com"),
+        ("drive-pc.quark.cn", "*.quark.cn"),
+        ("drive.uc.cn", "*.uc.cn"),
+        ("115.com", "*.115cdn.net"),
+        ("www.alipan.com", "*.aliyundrive.net"),
+        ("cloud.189.cn", "*.ctyunxs.cn"),
+        ("www.123pan.com", "*.cjjd19.com"),
+        ("yun.139.com", "*.139.com"),
+        ("pan.xunlei.com", "*.xunlei.com"),
+    ] {
+        let url = url::Url::parse(&format!("https://{host}/media")).unwrap();
+        let spec = pan_stream_spec(url, Vec::new(), MediaFormatHint::Auto, 45, Uuid::nil());
+        assert!(
+            spec.allowed_domains.iter().any(|domain| domain == cdn),
+            "{host}"
+        );
+        assert_eq!(
+            spec.allowed_domains.iter().any(|d| d == "*.baidupcs.com"),
+            host == "pan.baidu.com"
+        );
     }
 }
 

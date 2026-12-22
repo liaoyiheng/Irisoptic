@@ -7,6 +7,9 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+qa-observe = ["iris-core/qa-observe"]
+
 [dependencies]
 iris-core.workspace = true
 iris-model.workspace = true

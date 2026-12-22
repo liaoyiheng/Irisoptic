@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{
     auth_required, business_error, candidate, fetch_json, first_text, flag, i64_value, id,
-    media_url, protocol, room_id, rows, summary, text, u64_value,
+    normalize_image_url, protocol, room_id, rows, summary, text, u64_value,
 };
 use crate::registry::{
     Category, LivePlatformAdapter, RoomCard, RoomDetail, RoomPage, RoomPlayback, RoomStatus,
@@ -98,6 +98,22 @@ impl BilibiliAdapter {
         let mut root = fetch_json(&*self.http, request, cancel).await?;
         check_code(&root)?;
         Ok(root["data"].take())
+    }
+
+    async fn authenticated_play_info(
+        &self,
+        room: &str,
+        quality: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>, IrisError> {
+        let Some((cookie, account_cancel)) = self.account.verified_cookie()? else {
+            return Ok(None);
+        };
+        tokio::select! {
+            biased;
+            _ = account_cancel.cancelled() => Err(super::cancelled()),
+            data = self.play_info(room, quality, Some(&cookie), cancel) => data.map(Some),
+        }
     }
 
     async fn play_info(
@@ -185,7 +201,7 @@ impl LivePlatformAdapter for BilibiliAdapter {
                 }
             }
             Some(RoomCard {
-                room: parse_room(row, text(&row["uname"]), RoomStatus::Online)?,
+                room: parse_room(row, text(&row["uname"]), None, RoomStatus::Online)?,
                 category: parse_room_category(row).or_else(|| category.cloned()),
             })
         });
@@ -208,7 +224,7 @@ impl LivePlatformAdapter for BilibiliAdapter {
         {
             Ok(data) => fallback::parse_room_detail(
                 &data["room_info"],
-                text(&data["anchor_info"]["base_info"]["uname"]),
+                &data["anchor_info"]["base_info"],
             ),
             Err(error) if fallback::use_room_detail_fallback(&error) => {
                 self.fallback_room_detail(&query, cancel).await
@@ -231,26 +247,24 @@ impl LivePlatformAdapter for BilibiliAdapter {
             .parse::<u32>()
             .map_err(|_| IrisError::invalid_input("Invalid Bilibili quality"))?;
         let mut outcome = room_playback(room, quality);
-        let guest = self
-            .play_info(&room_number, requested, None, cancel)
-            .await?;
-        let (guest_qualities, guest_streams) = parse_play_info(&guest)?;
-        let exact_guest = guest_streams
-            .iter()
-            .any(|stream| stream.quality_id == requested);
-        let needs_auth = !exact_guest
-            && guest_qualities
-                .iter()
-                .any(|option| option.id == requested && option.requires_auth);
-        outcome.room.detail.qualities = guest_qualities;
-        outcome.streams = guest_streams;
+        let default_quality = quality_number == 0;
+        let authenticated = if default_quality {
+            self.authenticated_play_info(&room_number, requested, cancel).await?
+        } else {
+            None
+        };
+        let data = match authenticated {
+            Some(data) => data,
+            None => self.play_info(&room_number, requested, None, cancel).await?,
+        };
+        let (qualities, streams) = parse_play_info(&data)?;
+        let exact = streams.iter().any(|stream| stream.quality_id == requested);
+        let needs_auth = !default_quality && !exact
+            && qualities.iter().any(|option| option.id == requested && option.requires_auth);
+        outcome.room.detail.qualities = qualities;
+        outcome.streams = streams;
         if needs_auth {
-            if let Some((cookie, account_cancel)) = self.account.verified_cookie()? {
-                let signed = tokio::select! {
-                    biased;
-                    _ = account_cancel.cancelled() => return Err(super::cancelled()),
-                    data = self.play_info(&room_number, requested, Some(&cookie), cancel) => data?,
-                };
+            if let Some(signed) = self.authenticated_play_info(&room_number, requested, cancel).await? {
                 let (qualities, streams) = parse_play_info(&signed)?;
                 if streams.iter().any(|stream| stream.quality_id == requested) {
                     outcome.room.detail.qualities = qualities;
@@ -260,9 +274,9 @@ impl LivePlatformAdapter for BilibiliAdapter {
                 }
             }
             outcome.quality_error = Some(auth_required());
-        } else if exact_guest {
+        } else if exact {
             retain_quality(&mut outcome, requested);
-        } else if quality_number != 0 {
+        } else if !default_quality {
             outcome.quality_error = Some(IrisError::new(
                 iris_model::ErrorCode::PlaybackUnsupported,
                 "Bilibili returned a different quality",
@@ -290,7 +304,7 @@ fn parse_category(row: &Value, parent: Option<&str>) -> Option<Category> {
             name: text(&row["name"])?.into(),
             parent_id: parent.map(str::to_owned),
         },
-        image_url: text(&row["pic"]).and_then(media_url),
+        image_url: text(&row["pic"]).and_then(normalize_image_url),
     })
 }
 
@@ -314,6 +328,7 @@ fn status(row: &Value, fallback: RoomStatus) -> RoomStatus {
 fn parse_room(
     row: &Value,
     anchor: Option<&str>,
+    avatar: Option<&str>,
     fallback: RoomStatus,
 ) -> Option<iris_model::LiveRoomSummary> {
     Some(summary(
@@ -321,10 +336,21 @@ fn parse_room(
         id(&row["room_id"]).or_else(|| id(&row["roomid"]))?,
         text(&row["title"]),
         anchor,
-        first_text(row, &["cover", "system_cover", "user_cover", "keyframe"]),
+        (
+            first_text(row, &["cover", "system_cover", "user_cover", "keyframe"]),
+            avatar.or_else(|| first_text(row, &["face", "uface", "avatar"])),
+        ),
         u64_value(&row["online"]),
         status(row, fallback),
     ))
+}
+
+#[test]
+fn directory_normalizes_cover_and_avatar() {
+    let row = serde_json::json!({"roomid":42,"cover":" ","user_cover":"http://img.example.org/bili.jpg","face":"//img.example.org/anchor.jpg"});
+    let room = parse_room(&row, None, None, RoomStatus::Online).unwrap();
+    assert_eq!(room.cover_url.as_deref(), Some("https://img.example.org/bili.jpg"));
+    assert_eq!(room.anchor_avatar_url.as_deref(), Some("https://img.example.org/anchor.jpg"));
 }
 
 fn parse_play_info(

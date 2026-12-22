@@ -15,8 +15,8 @@ use iris_model::{
 use serde_json::Value;
 
 use super::{
-    business_error, fetch_json, first_text, flag, i64_value, id, media_url, protocol, request,
-    room_id, rows, summary, text, u64_value,
+    business_error, fetch_json, first_text, flag, i64_value, id, normalize_image_url, protocol,
+    request, room_id, rows, summary, text, u64_value,
 };
 use crate::registry::{
     Category, LivePlatformAdapter, RoomCard, RoomDetail, RoomPage, RoomPlayback, RoomStatus,
@@ -124,7 +124,7 @@ impl LivePlatformAdapter for HuyaAdapter {
                         name: first_text(row, &["gameFullName", "gameShortName"])?.into(),
                         parent_id: Some((*id).into()),
                     },
-                    image_url: first_text(row, &["gameImg", "pic"]).and_then(media_url),
+                    image_url: first_text(row, &["gameImg", "pic"]).and_then(normalize_image_url),
                 })
             }));
             Ok::<_, IrisError>(categories)
@@ -239,16 +239,35 @@ impl LivePlatformAdapter for HuyaAdapter {
     }
 }
 
+pub(super) fn room_avatar(row: &Value) -> Option<&str> {
+    first_text(row, &["avatar180", "avatar", "avatar52", "headPic"])
+}
+
 fn room_summary(row: &Value, status: RoomStatus) -> Option<iris_model::LiveRoomSummary> {
     Some(summary(
         LivePlatform::Huya,
         id(&row["profileRoom"])?,
         first_text(row, &["introduction", "roomName"]),
         text(&row["nick"]),
-        text(&row["screenshot"]),
+        (text(&row["screenshot"]), room_avatar(row)),
         u64_value(&row["totalCount"]),
         status,
     ))
+}
+
+#[test]
+fn directory_normalizes_cover_and_avatar() {
+    let row = serde_json::json!({"profileRoom":42,"screenshot":"//img.example.org/huya.jpg","avatar180":"http://img.example.org/anchor.jpg"});
+    let room = room_summary(&row, RoomStatus::Online).unwrap();
+    assert_eq!(room.cover_url.as_deref(), Some("https://img.example.org/huya.jpg"));
+    assert_eq!(room.anchor_avatar_url.as_deref(), Some("https://img.example.org/anchor.jpg"));
+}
+
+#[test]
+fn profile_uses_anchor_avatar() {
+    let data = serde_json::json!({"profileInfo":{"profileRoom":42,"avatar":"//img.example.org/profile.jpg"}});
+    let detail = parse_profile(&data, "42").unwrap();
+    assert_eq!(detail.detail.room.anchor_avatar_url.as_deref(), Some("https://img.example.org/profile.jpg"));
 }
 
 fn room_category(row: &Value, requested: Option<&LiveCategory>) -> Option<LiveCategory> {
@@ -299,7 +318,7 @@ fn parse_profile(data: &Value, requested: &str) -> Result<RoomDetail, IrisError>
         room_id,
         first_text(live, &["introduction", "roomName"]),
         text(&live["nick"]).or_else(|| text(&profile["nick"])),
-        text(&live["screenshot"]),
+        (text(&live["screenshot"]), room_avatar(profile).or_else(|| room_avatar(live))),
         u64_value(&live["totalCount"]),
         status,
     );

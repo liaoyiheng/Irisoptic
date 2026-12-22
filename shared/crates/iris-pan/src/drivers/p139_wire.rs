@@ -1,8 +1,18 @@
-fn read_creds<'a>(ctx: &'a PanContext<'_>) -> (Option<&'a str>, Option<&'a str>) {
-    (
-        cred_str(ctx.creds, &["authorization"]),
-        cred_str(ctx.creds, &["cookie"]),
-    )
+fn session_field(ctx: &PanContext<'_>, key: &str) -> Option<String> {
+    let session: Value = serde_json::from_str(cred_str(ctx.creds, &["session"])?).ok()?;
+    json_str(&session, &[key])
+}
+
+fn read_creds<'a>(ctx: &'a PanContext<'_>) -> (Option<String>, Option<&'a str>) {
+    let cookie = cred_str(ctx.creds, &["cookie"]);
+    let auth = session_field(ctx, "authorization")
+        .or_else(|| cred_str(ctx.creds, &["authorization"]).map(str::to_owned))
+        .or_else(|| {
+            cookie
+                .filter(|v| v.starts_with("Basic ") || v.starts_with("Bearer "))
+                .map(str::to_owned)
+        });
+    (auth, cookie)
 }
 
 pub(crate) fn normalize_basic_auth(raw: &str) -> String {
@@ -66,7 +76,13 @@ async fn p139_signed_post_json(
     let ts = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}");
     let rand_str = format!("iris{:012x}", unix_secs as u64);
     let sign = cal_mcloud_sign(&body_str, &ts, &rand_str);
-    let mut headers = p139_headers(auth, cookie);
+    let mut headers = p139_headers(ctx, auth, cookie);
+    if !headers.iter().any(|h| h.name == "x-DeviceInfo") {
+        headers.push(hdr(
+            "x-DeviceInfo",
+            "||9|7.14.0|chrome|124.0.0.0|||windows 10||zh-CN|||",
+        ));
+    }
     headers.extend([
         hdr("CMS-DEVICE", "default"),
         hdr("mcloud-channel", "1000101"),
@@ -74,10 +90,6 @@ async fn p139_signed_post_json(
         hdr("mcloud-sign", &format!("{ts},{rand_str},{sign}")),
         hdr("mcloud-version", "7.14.0"),
         hdr("Origin", P139_ORIGIN),
-        hdr(
-            "x-DeviceInfo",
-            "||9|7.14.0|chrome|124.0.0.0|||windows 10||zh-CN|||",
-        ),
         hdr("x-huawei-channelSrc", "10000034"),
         hdr("x-inner-ntwk", "2"),
         hdr("x-m4c-caller", "PC"),
@@ -97,7 +109,14 @@ async fn p139_outlink_post_json(
     has_creds: bool,
 ) -> Result<Value, PanError> {
     let payload = serde_json::to_vec(&body).unwrap_or_default();
-    send_p139_json(ctx, url, p139_headers(auth, cookie), payload, has_creds).await
+    send_p139_json(
+        ctx,
+        url,
+        p139_headers(ctx, auth, cookie),
+        payload,
+        has_creds,
+    )
+    .await
 }
 
 async fn send_p139_json(
@@ -109,6 +128,8 @@ async fn send_p139_json(
 ) -> Result<Value, PanError> {
     let (status, _, text) =
         http_text_request(ctx, "POST", url, headers, Some(payload), "p139").await?;
+    let json = super::parse_provider_response("p139", status, &text)?;
+    super::check_share_password("p139", &json["result"])?;
     if status == 403 {
         return Err(PanError::PermissionDenied {
             pan: "p139".into(),
@@ -118,14 +139,6 @@ async fn send_p139_json(
     if status == 401 {
         return Err(auth_error(has_creds));
     }
-    let json = if text.trim().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(&text).map_err(|err| PanError::Network {
-            pan: "p139".into(),
-            message: format!("HTTP {status} JSON 解析失败: {err}"),
-        })?
-    };
     if status >= 400 {
         return Err(PanError::Network {
             pan: "p139".into(),
@@ -301,13 +314,24 @@ fn hdr(name: &str, value: &str) -> HeaderEntry {
     }
 }
 
-fn p139_headers(auth: Option<&str>, cookie: Option<&str>) -> Vec<HeaderEntry> {
+fn p139_headers(
+    ctx: &PanContext<'_>,
+    auth: Option<&str>,
+    cookie: Option<&str>,
+) -> Vec<HeaderEntry> {
+    let device: Value = cred_str(ctx.creds, &["device"])
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let agent = json_str(&device, &["userAgent"]).unwrap_or_else(|| CHROME_UA.into());
     let mut headers = vec![
         hdr("Accept", "application/json, text/plain, */*"),
         hdr("Content-Type", "application/json"),
-        hdr("User-Agent", CHROME_UA),
+        hdr("User-Agent", &agent),
         hdr("Referer", P139_REFERER),
     ];
+    if let Some(info) = json_str(&device, &["deviceInfo"]) {
+        headers.push(hdr("x-DeviceInfo", &info));
+    }
     if let Some(a) = auth {
         headers.push(hdr("Authorization", a));
     }

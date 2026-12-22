@@ -17,7 +17,13 @@ pub(crate) const TOKEN_URL: &str = "https://account.guangyapan.com/v1/auth/token
 const PROBE_URL: &str = "https://api.guangyapan.com/nd.bizuserres.s/v1/file/get_file_list";
 const REFERER: &str = "https://www.guangyapan.com/";
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
-const FIELD_KEYS: [&str; 4] = ["access_token", "refresh_token", "token_type", "sub"];
+const FIELD_KEYS: [&str; 5] = [
+    "access_token",
+    "refresh_token",
+    "token_type",
+    "sub",
+    "kaiser_folder",
+];
 
 pub struct GuangyaDriver;
 
@@ -303,6 +309,7 @@ mod tests {
             &[
                 ("access_token", " old-access "),
                 ("refresh_token", "old-refresh"),
+                ("kaiser_folder", "folder"),
                 ("sub", "fixture-user"),
             ],
             [
@@ -330,6 +337,7 @@ mod tests {
             CredentialFields::from([
                 ("access_token".into(), "new-access".into()),
                 ("refresh_token".into(), "new-refresh".into()),
+                ("kaiser_folder".into(), "folder".into()),
                 ("token_type".into(), "Bearer".into()),
                 ("sub".into(), "fixture-user".into()),
             ])

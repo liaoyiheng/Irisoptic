@@ -1,4 +1,10 @@
 mod events;
+mod resolve;
+mod resume;
+#[cfg(test)]
+mod resume_tests;
+mod sniff;
+pub(crate) use resolve::password_prompt;
 #[cfg(test)]
 mod file_choice_tests;
 #[cfg(test)]
@@ -14,7 +20,7 @@ use iris_model::{
     VodAttemptTarget, VodCheckpoint,
 };
 use iris_playback::{PlaybackInput, PlaybackSessionReducer, PlaybackTarget};
-use iris_source_pack::{ActivePack, PanScope, runtime::parse_play};
+use iris_source_pack::{ActivePack, runtime::parse_play};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -27,6 +33,7 @@ const DETAIL_CACHE_TTL: Duration = Duration::from_secs(600);
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VodTarget {
+    #[serde(serialize_with = "iris_model::serialize_media_key")]
     pub(crate) media_key: MediaKey,
     pub(crate) line_key: String,
     line_name: String,
@@ -35,6 +42,18 @@ pub(crate) struct VodTarget {
     pub(crate) episode_token: String,
     #[serde(default)]
     pub(crate) file_id: Option<String>,
+    file_name: Option<String>,
+    season_number: Option<u32>,
+    episode_number: Option<u32>,
+    catalog_key: Option<iris_model::CatalogKey>,
+    #[serde(skip)]
+    site_name: Option<String>,
+    #[serde(skip)]
+    pack_name: Option<String>,
+    #[serde(skip)]
+    from_history: bool,
+    #[serde(skip)]
+    refresh: Option<iris_media_proxy::ProxyRefreshCallback>,
     title: String,
     poster_url: Option<String>,
     history_scope: Option<HistoryScope>,
@@ -44,10 +63,20 @@ pub(crate) struct VodTarget {
 #[derive(Default)]
 pub(crate) struct VodState {
     player: PlaybackSessionReducer,
+    sniff: Option<sniff::Pending>,
+    telemetry: Option<crate::torrent::Telemetry>,
     attempt: Option<VodAttempt>,
     selected: Option<VodTarget>,
     next: Option<VodTarget>,
     detail_cache: VecDeque<CachedDetail>,
+    history_lookup: Option<CancellationToken>,
+}
+
+impl VodState {
+    pub(crate) fn pan_context(&self) -> Option<(u64, CancellationToken, bool)> {
+        let attempt = self.attempt.as_ref()?;
+        Some((attempt.request_id, attempt.cancel.clone(), self.selected.as_ref()?.from_history))
+    }
 }
 
 struct CachedDetail {
@@ -70,6 +99,16 @@ struct VodAttempt {
     latest: Option<VodCheckpoint>,
 }
 
+// The engine's synchronous destructor cancels the session and closes its active cache.
+// Stop the forwarding task first, without waiting on a runtime during destruction.
+impl Drop for IrisCore {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.vod.try_lock() {
+            state.telemetry.take();
+        }
+    }
+}
+
 impl IrisCore {
     pub(crate) async fn playback_call(
         &self,
@@ -77,8 +116,10 @@ impl IrisCore {
         params: &Value,
     ) -> Result<Value, IrisError> {
         match method {
+            "playback.resume_history" => self.resume_history(field(params, "mediaKey")?).await,
             "playback.state" => encode(self.vod.lock().await.player.state()),
-            "playback.select" => self.resolve_episode(field(params, "target")?).await,
+            "playback.sniff_result" => self.sniff_result(params).await,
+            "playback.select" => self.resolve_with_password(field(params, "target")?, None, field::<Option<String>>(params,"sharePassword")?.as_deref()).await,
             "playback.engine_event" => {
                 self.engine_event(
                     serde_json::from_value(params.clone())
@@ -93,13 +134,16 @@ impl IrisCore {
             "playback.retry" => {
                 let (target, epoch) = {
                     let state = self.vod.lock().await;
-                    (
-                        state
-                            .selected
-                            .clone()
-                            .filter(|_| state.player.state().phase == PlaybackPhase::Failed),
-                        state.player.state().request_id,
-                    )
+                    let player = state.player.state();
+                    let retryable = matches!(
+                        player.phase,
+                        PlaybackPhase::Failed
+                            | PlaybackPhase::Resolving
+                            | PlaybackPhase::Connecting
+                            | PlaybackPhase::Buffering
+                            | PlaybackPhase::WaitingFirstFrame
+                    );
+                    (state.selected.clone().filter(|_| retryable), player.request_id)
                 };
                 match target {
                     Some(target) => self.resolve_episode_at(target, Some(epoch)).await,
@@ -134,9 +178,10 @@ impl IrisCore {
                     .proxy
                     .get_stream_stats(&field::<String>(params, "taskId")?)
                     .await?;
-                Ok(
-                    json!({"upstreamMediaBytes":stats.upstream_media_bytes,"downloadBytesPerSec":stats.download_bytes_per_sec}),
-                )
+                let mut result = stats.torrent.map_or_else(|| json!({}), |stats| json!(stats));
+                result["upstreamMediaBytes"] = json!(stats.upstream_media_bytes);
+                result["downloadBytesPerSec"] = json!(stats.download_bytes_per_sec);
+                Ok(result)
             }
             _ => Err(unknown_method()),
         }
@@ -174,9 +219,35 @@ impl IrisCore {
         Ok(())
     }
 
+    pub(crate) async fn clear_torrent(&self) -> Result<u64, IrisError> {
+        let mut state = self.vod.lock().await;
+        let engine = &self.torrent.engine;
+        if state.telemetry.take().is_none() {
+            return engine.clear_cache().await;
+        }
+        // Let clear_cache measure the active stream before cancellation removes its pieces.
+        if !engine.is_active() && let Some(attempt) = &state.attempt {
+            attempt.cancel.cancel();
+        }
+        let cleared = engine.clear_cache().await;
+        self.release_vod(&mut state, true).await?;
+        state.player.stop();
+        state.selected = None;
+        state.next = None;
+        cleared
+    }
+
     async fn release_vod(&self, state: &mut VodState, flush: bool) -> Result<(), IrisError> {
+        state.sniff = None;
+        if let Some(lookup) = state.history_lookup.take() {
+            lookup.cancel();
+        }
         if let Some(mut old) = state.attempt.take() {
+            let torrent = state.telemetry.take().is_some();
             old.cancel.cancel();
+            if torrent {
+                self.torrent.engine.stop().await?;
+            }
             if let Some(task) = old.proxy_task.take() {
                 self.proxy.release_stream(&task).await?;
             }
@@ -187,7 +258,9 @@ impl IrisCore {
                     .as_ref()
                     .is_some_and(|saved| saved.seq < latest.seq)
             {
-                self.store.save_vod_checkpoint(&latest)?;
+                if self.store.save_vod_checkpoint(&latest)? {
+                    self.library_changed("watch_history");
+                }
             }
             if let Some(token) = old.load_token {
                 self.store.cancel_vod_attempt(&old.media_key, &token)?;
@@ -196,14 +269,21 @@ impl IrisCore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn resolve_episode(&self, target: VodTarget) -> Result<Value, IrisError> {
         self.resolve_episode_at(target, None).await
     }
 
     pub(crate) async fn resolve_episode_at(
         &self,
-        mut target: VodTarget,
+        target: VodTarget,
         expected_epoch: Option<u64>,
+    ) -> Result<Value, IrisError> {
+        self.resolve_with_password(target, expected_epoch, None).await
+    }
+
+    pub(crate) async fn resolve_with_password(
+        &self, target: VodTarget, expected_epoch: Option<u64>, password: Option<&str>,
     ) -> Result<Value, IrisError> {
         let scene_gen = if let Some(epoch) = expected_epoch {
             let state = self.vod.lock().await;
@@ -214,16 +294,28 @@ impl IrisCore {
         } else {
             self.next_playback_generation()
         };
+        self.resolve_generation(target, expected_epoch, password, scene_gen).await
+    }
+
+    async fn resolve_generation(
+        &self, mut target: VodTarget, expected_epoch: Option<u64>, password: Option<&str>, scene_gen: u64,
+    ) -> Result<Value, IrisError> {
         self.stop_iptv_at(None, Some(scene_gen)).await?;
         self.stop_live_at(None, Some(scene_gen)).await?;
         let (id, cancel) = self.select_vod(&mut target, expected_epoch, scene_gen).await?;
-        let result = self.resolve_selected(&target, id, cancel.clone(), scene_gen).await;
+        let result = self.resolve_selected(&mut target, id, cancel.clone(), scene_gen, password).await;
+        let result = match result {
+            Err(e) if e.code == ErrorCode::SharePasswordRequired => Ok(password_prompt(
+                &target.media_key, Some(&target), e.details.as_ref().and_then(|v| v["pan"].as_str()))),
+            other => other,
+        };
         let result = self.check_playback_generation(scene_gen).and(result);
         if let Err(error) = &result
             && !cancel.is_cancelled()
         {
             let mut state = self.vod.lock().await;
             if state.player.state().request_id == id {
+                log_playback(id, state.attempt.as_ref().and_then(|a| a.proxy_task.as_deref()), error.as_wire_code());
                 state.player.apply(PlaybackInput::Failed {
                     request_id: id,
                     error_code: error.code,
@@ -299,127 +391,14 @@ impl IrisCore {
         cache.push_front(CachedDetail { media_key, config_id, detail, share, cached_at: Instant::now() });
     }
 
-    async fn selected_detail(&self, target: &VodTarget, cancel: CancellationToken) -> Result<(Arc<ActivePack>, MediaDetail, Option<String>), IrisError> {
-        let pack = self.packs.active().await?.ok_or_else(pack_required)?;
-        let cached = self.vod.lock().await.detail_cache.iter().find(|entry| {
-            entry.media_key == target.media_key && entry.config_id == pack.identity.config_id
-                && entry.cached_at.elapsed() < DETAIL_CACHE_TTL
-                && entry.detail.lines.iter().any(|line| line.key == target.line_key && exact_episode(line, target).is_some())
-        }).map(|entry| (entry.detail.clone(), entry.share.clone()));
-        if let Some((detail, share)) = cached
-            && self.pack_sites(&pack)?.iter().any(|site| site.key == target.media_key.site_key
-                && site.iris_meta.enabled && site.capabilities.detail != Some(false))
-        {
-            return Ok((pack, detail, share));
-        }
-        let (pack, detail, share) = self.vod_detail(&target.media_key, cancel.clone()).await?;
-        if cancel.is_cancelled() {
-            return Err(cancelled());
-        }
-        self.cache_vod_detail(pack.identity.config_id.clone(), detail.clone(), share.clone()).await;
-        Ok((pack, detail, share))
-    }
-
-    async fn resolve_selected(
-        &self,
-        target: &VodTarget,
-        id: u64,
-        cancel: CancellationToken,
-        scene_gen: u64,
-    ) -> Result<Value, IrisError> {
-        let (pack, detail, share) = self.selected_detail(target, cancel.clone()).await?;
-        let line = detail.lines.iter().find(|line| line.key == target.line_key)
-            .ok_or_else(|| IrisError::invalid_input("Unknown playback line"))?;
-        let episode = exact_episode(line, target)
-            .or_else(|| line.episodes.iter().position(|episode| episode.key == target.episode_key))
-            .or_else(|| line.episodes.iter().position(|episode| episode.name == target.episode_name))
-            .ok_or_else(|| IrisError::invalid_input("Unknown playback episode"))?;
-        let episode_token = &line.episodes[episode].token;
-        let next = line.episodes.get(episode + 1).map(|episode| VodTarget {
-            episode_key: episode.key.clone(),
-            episode_name: episode.name.clone(),
-            episode_token: episode.token.clone(),
-            file_id: None,
-            start_position_ms: Some(0),
-            ..target.clone()
-        });
-        if share.is_none() && let Some(detected) = iris_pan::detect_share(&target.episode_token) {
-            let outcome = self.pan.engine.resolve_share(
-                detected.pan_id, &target.episode_token, target.file_id.as_deref(), None, cancel.clone(),
-            ).await;
-            if cancel.is_cancelled() || !self.is_current_playback_generation(scene_gen) {
-                return Err(cancelled());
-            }
-            return match outcome {
-                ShareResolveOutcome::Media { play } => self.publish_play(target, id, next, play, scene_gen).await,
-                outcome => self.pan_play_outcome(encode(outcome)?, target, id).await,
-            };
-        }
-        let scope = share.and_then(|url| {
-            iris_pan::detect_share(&url).map(|share| PanScope {
-                pan: share.pan_id,
-                share_url: url,
-                file_id: target
-                    .file_id
-                    .clone()
-                    .filter(|id| !id.trim().is_empty())
-                    .or_else(|| Some(episode_token.clone())),
-            })
-        });
-        // Share packs may forward the play argument as the file ID in irisHost.pan.resolveShare.
-        let play_token = scope
-            .as_ref()
-            .and_then(|scope| scope.file_id.clone())
-            .unwrap_or_else(|| episode_token.clone());
-        let mut raw = pack
-            .runtime
-            .play(
-                &target.media_key.site_key,
-                &target.line_key,
-                &play_token,
-                scope,
-                cancel.clone(),
-            )
-            .await?;
-        self.check_playback_generation(scene_gen)?;
-        match raw["kind"].as_str() {
-            Some("media") => raw = raw["play"].take(),
-            _ if raw.get("kind").is_some() => return self.pan_play_outcome(raw, target, id).await,
-            _ => (),
-        }
-        if let Some(outcome) = crate::pan_host::empty_play_outcome(
-            self.pan.engine.credentials(),
-            &raw,
-            &format!("{} {}", target.line_name, target.line_key),
-        ) {
-            return self.pan_play_outcome(outcome?, target, id).await;
-        }
-        let mut play = parse_play(raw)?;
-        if play.parse != 0 {
-            let state = self.vod.lock().await;
-            if state.player.state().request_id != id || cancel.is_cancelled() {
-                return Err(cancelled());
-            }
-            return Ok(
-                json!({"outcome":"needsParser","parserUrl":play.url,"state":state.player.state()}),
-            );
-        }
-        if self.preview.is_some()
-            && HttpRequest::get(&play.url).resolved_url()?.host_str()
-                == Some("media.example.invalid")
-        {
-            play.url = self.fixture_media.url(&play.url).await?;
-        }
-        self.publish_play(target, id, next, play, scene_gen).await
-    }
-
     async fn publish_play(
         &self,
         target: &VodTarget,
         id: u64,
         next: Option<VodTarget>,
-        play: SourcePlayResult,
+        mut play: SourcePlayResult,
         scene_gen: u64,
+        torrent: Option<iris_model::TorrentStreamSource>,
     ) -> Result<Value, IrisError> {
         let mut state = self.vod.lock().await;
         self.check_playback_generation(scene_gen)?;
@@ -428,22 +407,66 @@ impl IrisCore {
             .as_mut()
             .filter(|attempt| attempt.request_id == id)
             .ok_or_else(cancelled)?;
-        let request = self
-            .media_request(
-                id,
-                PlaybackScene::Vod,
-                target.media_key.safe_storage_hash(),
-                play,
-            )
-            .await?;
-        attempt.proxy_task.clone_from(&request.proxy_task_id);
+        let mime = if let Some(stream) = torrent {
+            let mime = stream.content_type();
+            let task = self.proxy.register_torrent_stream(stream).await?;
+            attempt.proxy_task = Some(task.task_id);
+            play = crate::torrent::loopback_play(task.engine_uri, mime);
+            Some(mime)
+        } else {
+            None
+        };
+        let mut result = json!({
+            "streams": play.streams, "format":play.format,"needsProxy":play.needs_proxy
+        });
+        let pending = (play.parse == 1).then(|| sniff::Pending::new(scene_gen, play.needs_proxy));
+        if pending.is_some() {
+            result["status"] = json!("needsSniff");
+            result["needsSniff"] = json!(true);
+            result["needsParser"] = json!(true);
+            result["outcome"] = json!("needsParser");
+            result["parserUrl"] = json!(play.url);
+            result["sniffUrl"] = json!(play.url);
+            result["headers"] = json!(play.header);
+        } else {
+            let request = self.media_request_with(
+                id, PlaybackScene::Vod, target.media_key.safe_storage_hash(), play,
+                crate::media_delivery::MediaPolicy::Standard,
+                |spec| self.proxy.register_stream_with_options(spec, iris_media_proxy::ProxyStreamOptions {
+                    request_id: Some(id.to_string()),
+                    refresh_callback: target.refresh.clone(),
+                }),
+            ).await?;
+            attempt.proxy_task.clone_from(&request.proxy_task_id);
+            result["outcome"] = json!("media");
+            result["playRequest"] = encode(PlayRequest {
+                media_key: Some(target.media_key.clone()),
+                line_key: Some(target.line_key.clone()),
+                episode_key: Some(target.episode_key.clone()),
+                start_position_ms: target.start_position_ms.unwrap_or(0),
+                ..request
+            })?;
+            if let Some(mime) = mime {
+                result["playRequest"]["delivery"] = json!("LOOPBACK_PROXY");
+                result["playRequest"]["mimeType"] = json!(mime);
+            }
+            for key in ["streams","format","needsProxy"] {
+                result["playRequest"][key] = result[key].clone();
+            }
+        }
         self.check_playback_generation(scene_gen)?;
+        log_playback(id, attempt.proxy_task.as_deref(), "ready");
         let load_token = self.store.begin_vod_attempt(&VodAttemptTarget {
             media_key: target.media_key.clone(),
             title: target.title.clone(),
             poster_url: target.poster_url.as_deref().map(clean_poster),
-            site_name: None,
-            pack_name: None,
+            site_name: target.site_name.clone(),
+            pack_name: target.pack_name.clone(),
+            file_id: target.file_id.clone(),
+            file_name: target.file_name.clone(),
+            season_number: target.season_number,
+            episode_number: target.episode_number,
+            catalog_key: target.catalog_key.clone(),
             line_key: target.line_key.clone(),
             line_name: target.line_name.clone(),
             episode_key: target.episode_key.clone(),
@@ -451,20 +474,14 @@ impl IrisCore {
             history_scope: target.history_scope,
         })?;
         attempt.load_token = Some(load_token.clone());
+        state.sniff = pending;
         state
             .player
             .set_next_episode(id, next.as_ref().map(|next| next.episode_key.clone()));
         state.next = next;
-        let request = PlayRequest {
-            media_key: Some(target.media_key.clone()),
-            line_key: Some(target.line_key.clone()),
-            episode_key: Some(target.episode_key.clone()),
-            start_position_ms: target.start_position_ms.unwrap_or(0),
-            ..request
-        };
-        Ok(
-            json!({"outcome":"media","playRequest":request,"loadToken":load_token,"state":state.player.state()}),
-        )
+        result["loadToken"] = json!(load_token);
+        result["state"] = json!(state.player.state());
+        Ok(result)
     }
 }
 
@@ -472,6 +489,13 @@ fn exact_episode(line: &PlayLine, target: &VodTarget) -> Option<usize> {
     line.episodes.iter().position(|episode| {
         episode.token == target.episode_token && episode.key == target.episode_key
     })
+}
+
+fn log_playback(id: u64, task: Option<&str>, event: &'static str) {
+    match task.filter(|task| !task.trim().is_empty()) {
+        Some(task) => eprintln!("vod req={id} task={} {event}", iris_model::proxy_task_alias(task)),
+        None => eprintln!("vod req={id} {event}"),
+    }
 }
 
 fn clean_poster(value: &str) -> String {
@@ -482,5 +506,5 @@ pub(crate) fn cancelled() -> IrisError {
     IrisError::new(ErrorCode::Cancelled, "Playback was replaced")
 }
 
-pub(crate) type SharedVod = Mutex<VodState>;
+pub(crate) type SharedVod = Arc<Mutex<VodState>>;
 pub(crate) type SharedProxy = Arc<StreamProxyServer>;

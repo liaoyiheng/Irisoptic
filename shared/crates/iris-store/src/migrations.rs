@@ -6,10 +6,13 @@ use crate::favorites::{decode_legacy_catalog_key, write_catalog_favorite};
 const V1: &str = include_str!("migrations_v1.sql");
 const V2: &str = include_str!("migrations_v2.sql");
 const V3: &str = include_str!("migrations_v3.sql");
-const LATEST_VERSION: i64 = 3;
+const V4: &str = include_str!("migrations_v4.sql");
+const V5: &str = include_str!("migrations_v5.sql");
+const V6: &str = include_str!("migrations_v6.sql");
+const LATEST_VERSION: i64 = 6;
 
 pub(crate) fn run_migrations(conn: &mut Connection) -> rusqlite::Result<()> {
-    for (version, sql) in [(1, V1), (2, V2), (3, V3)] {
+    for (version, sql) in [(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)] {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -32,6 +35,18 @@ pub(crate) fn run_migrations(conn: &mut Connection) -> rusqlite::Result<()> {
             // Databases shipped by the earlier V2 writer can predate the new V2 tables.
             tx.execute_batch(V2)?;
             backfill_live_history(&tx)?;
+        }
+        if version == 5
+            && !tx
+                .prepare(
+                    "SELECT 1 FROM pragma_table_info('iptv_sources') WHERE name='epg_offset_hours'",
+                )?
+                .exists([])?
+        {
+            tx.execute_batch(
+                "ALTER TABLE iptv_sources ADD COLUMN epg_offset_hours INTEGER NOT NULL
+                DEFAULT 0 CHECK(epg_offset_hours BETWEEN -12 AND 12)",
+            )?;
         }
         tx.execute_batch(sql)?;
         if version == 3 {

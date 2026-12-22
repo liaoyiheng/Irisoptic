@@ -1,17 +1,16 @@
-use crate::sites::{DESKTOP_UA, bilibili::BilibiliWbiCache};
+mod session;
+mod websocket;
+
+use crate::sites::{DESKTOP_UA, bilibili::BilibiliWbiCache, normalize_image_url};
 use flate2::read::ZlibDecoder;
 use iris_model::{CancellationToken, HttpFetcher, HttpRequest, LiveDanmakuItem, LivePlatform};
 use serde_json::{Value, json};
 use std::{
     io::{self, Read},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpStream, ToSocketAddrs},
-    time::{Instant, MissedTickBehavior, interval_at, timeout},
-};
+use tokio::time::timeout;
 
 pub type DanmakuMessage = LiveDanmakuItem;
 type BatchHandler = Arc<dyn Fn(Vec<DanmakuMessage>) + Send + Sync>;
@@ -67,7 +66,36 @@ fn parse_bilibili(
 
 fn parse_bilibili_message(body: &[u8]) -> Option<DanmakuMessage> {
     let value: Value = serde_json::from_slice(body).ok()?;
-    if !value["cmd"].as_str()?.starts_with("DANMU_MSG") {
+    let command = value["cmd"].as_str()?;
+    if command.starts_with("SUPER_CHAT_MESSAGE") {
+        let data = &value["data"];
+        let user_info = &data["user_info"];
+        let message = data["message"].as_str().unwrap_or_default().to_owned();
+        return Some(LiveDanmakuItem {
+            text: message.clone(),
+            sender: user_info["uname"].as_str().map(str::to_owned),
+            color_rgb: None,
+            received_at_ms: 0,
+            super_chat: Some(iris_model::LiveSuperChat {
+                id: data["id"].as_u64(),
+                uid: data["uid"].as_u64(),
+                user: user_info["uname"].as_str().map(str::to_owned),
+                avatar: user_info["face"].as_str().and_then(normalize_image_url),
+                price_cny: data["price"].as_f64(),
+                message,
+                message_jpn: data["message_jpn"].as_str().map(str::to_owned),
+                duration_secs: data["time"].as_u64(),
+                background_color: data["background_color"].as_str().map(str::to_owned),
+                background_bottom_color: data["background_bottom_color"]
+                    .as_str()
+                    .map(str::to_owned),
+                start_time_ms: data["start_time"]
+                    .as_i64()
+                    .and_then(|v| v.checked_mul(1000)),
+            }),
+        });
+    }
+    if !command.starts_with("DANMU_MSG") {
         return None;
     }
     let info = &value["info"];
@@ -79,6 +107,7 @@ fn parse_bilibili_message(body: &[u8]) -> Option<DanmakuMessage> {
             .filter(|color| *color <= 0xff_ffff)
             .map(|color| color as u32),
         received_at_ms: 0,
+        super_chat: None,
     })
 }
 
@@ -115,6 +144,7 @@ pub fn parse_douyu_stt(payload: &str) -> Option<DanmakuMessage> {
         sender,
         color_rgb,
         received_at_ms: 0,
+        super_chat: None,
     })
 }
 
@@ -131,32 +161,31 @@ pub fn spawn_live_danmaku(
     on_batch: BatchHandler,
 ) {
     tokio::spawn(async move {
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return,
-            result = async { match platform {
-                    LivePlatform::Bilibili => bilibili(room_id.parse().map_err(|_| invalid_frame())?, &*http, cookie, &cancel, &on_batch).await,
-                    LivePlatform::Douyu => douyu(room_id.parse().map_err(|_| invalid_frame())?, &on_batch).await,
-                    LivePlatform::Huya => {
-                        tracing::debug!("huya live danmaku skipped");
-                        Ok(())
-                    }
-                }
-            } => result,
+        if platform == LivePlatform::Huya {
+            tracing::info!(?platform, %room_id, "Huya live danmaku protocol is not implemented");
+            return;
+        }
+        let Some(room) = room_id.parse::<u64>().ok().filter(|id| *id > 0) else {
+            tracing::warn!(?platform, %room_id, "invalid live danmaku room ID");
+            return;
         };
-        if let Err(error) = result {
-            tracing::debug!(?platform, kind = ?error.kind(), "live danmaku connection ended");
+        // Drop the entire request, transport and retry timer on room exit.
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => (),
+            _ = session::run(platform, room, &*http, cookie.as_deref(), &cancel, &on_batch) => (),
         }
     });
 }
 
+const DANMU_INFO: &str = "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo";
+
 async fn bilibili(
     room: u64,
     http: &dyn HttpFetcher,
-    cookie: Option<String>,
+    cookie: Option<&str>,
     cancel: &CancellationToken,
-    on_batch: &BatchHandler,
-) -> io::Result<()> {
+) -> io::Result<(Vec<session::Endpoint>, Vec<u8>)> {
     let (query, visitor_cookie) = BilibiliWbiCache::default()
         .sign_query(
             http,
@@ -164,9 +193,14 @@ async fn bilibili(
             cancel,
         )
         .await;
-    let mut req = HttpRequest::get(
-        "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo",
-    );
+    if visitor_cookie.is_none() {
+        tracing::warn!(
+            room_id = room,
+            endpoint = DANMU_INFO,
+            "Bilibili WBI unavailable, trying unsigned danmaku query"
+        );
+    }
+    let mut req = HttpRequest::get(DANMU_INFO);
     req.query = query;
     req.timeout = Some(CONNECT_TIMEOUT);
     req.cancel = cancel.child_token();
@@ -176,7 +210,7 @@ async fn bilibili(
         .insert("Referer".into(), "https://live.bilibili.com/".into());
     req.headers
         .insert("Origin".into(), "https://live.bilibili.com".into());
-    let cookie = match (cookie, visitor_cookie) {
+    let cookie = match (cookie.map(str::to_owned), visitor_cookie) {
         (Some(cookie), Some(visitor)) if bilibili_cookie_field(&cookie, "buvid3=").is_none() => {
             format!("{cookie}; {visitor}")
         }
@@ -193,28 +227,48 @@ async fn bilibili(
     }
     let response = timeout(CONNECT_TIMEOUT, http.send(req))
         .await?
-        .map_err(|_| io::Error::other("Bilibili danmaku info request failed"))?;
+        .map_err(io::Error::other)?;
     if !(200..300).contains(&response.status) || response.body.len() > MAX_FRAME {
-        return Err(invalid_frame());
+        return Err(io::Error::other(format!(
+            "getDanmuInfo HTTP {} ({} bytes)",
+            response.status,
+            response.body.len()
+        )));
     }
-    let value: Value = serde_json::from_slice(&response.body).map_err(|_| invalid_frame())?;
+    let value: Value = serde_json::from_slice(&response.body)?;
+    if let Some(code) = value["code"].as_i64().filter(|&v| v != 0) {
+        return Err(io::Error::other(format!(
+            "getDanmuInfo rejected: code {code}"
+        )));
+    }
     let data = &value["data"];
+    bilibili_auth(data, room, uid, &buvid)
+}
+
+fn bilibili_auth(
+    data: &Value,
+    room: u64,
+    uid: u64,
+    buvid: &str,
+) -> io::Result<(Vec<session::Endpoint>, Vec<u8>)> {
     let token = data["token"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(invalid_frame)?;
-    let host = data["host_list"]
+        .ok_or_else(|| io::Error::other("getDanmuInfo missing token"))?;
+    let primary = data["host_list"]
         .as_array()
         .into_iter()
         .flatten()
         .find_map(|host| {
-            Some((
-                host["host"].as_str()?,
-                u16::try_from(host["port"].as_u64()?).ok()?,
-            ))
+            let port = u16::try_from(host["port"].as_u64()?).ok()?;
+            Some(session::Endpoint::tcp(host["host"].as_str()?, port))
         });
-    let fallback = ("broadcastlv.chat.bilibili.com", 2243);
-    let mut stream = connect_with_fallback(host.unwrap_or(fallback), fallback).await?;
+    let fallback = session::Endpoint::tcp("broadcastlv.chat.bilibili.com", 2243);
+    let mut endpoints: Vec<_> = primary
+        .filter(|host| host != &fallback)
+        .into_iter()
+        .collect();
+    endpoints.push(fallback);
     let auth = json!({
         "uid": uid,
         "roomid": room,
@@ -224,10 +278,10 @@ async fn bilibili(
         "key": token,
         "buvid": buvid,
     });
-    stream
-        .write_all(&bilibili_packet(7, 1, auth.to_string().as_bytes()))
-        .await?;
-    pump(stream, Protocol::Bilibili, on_batch).await
+    Ok((
+        endpoints,
+        bilibili_packet(7, 1, auth.to_string().as_bytes()),
+    ))
 }
 
 fn bilibili_cookie_field<'a>(cookie: &'a str, prefix: &str) -> Option<&'a str> {
@@ -235,35 +289,6 @@ fn bilibili_cookie_field<'a>(cookie: &'a str, prefix: &str) -> Option<&'a str> {
         .split(';')
         .filter_map(|field| field.trim().strip_prefix(prefix))
         .find(|value| !value.is_empty())
-}
-
-async fn douyu(room: u64, on_batch: &BatchHandler) -> io::Result<()> {
-    let mut stream = connect_with_fallback(
-        ("danmuproxy.douyu.com", 8601),
-        ("openbarrage.douyutv.com", 8601),
-    )
-    .await?;
-    for payload in [
-        format!("type@=loginreq/roomid@={room}/"),
-        format!("type@=joingroup/rid@={room}/gid@=-9999/"),
-    ] {
-        stream.write_all(&douyu_packet(&payload)).await?;
-    }
-    pump(stream, Protocol::Douyu, on_batch).await
-}
-
-async fn connect_with_fallback(
-    primary: (&str, u16),
-    fallback: (&str, u16),
-) -> io::Result<TcpStream> {
-    match connect(primary).await {
-        Err(_) if primary != fallback => connect(fallback).await,
-        result => result,
-    }
-}
-
-async fn connect(addr: impl ToSocketAddrs) -> io::Result<TcpStream> {
-    timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await?
 }
 
 fn bilibili_packet(op: u32, version: u16, body: &[u8]) -> Vec<u8> {
@@ -288,83 +313,6 @@ fn douyu_packet(body: &str) -> Vec<u8> {
     packet
 }
 
-#[derive(Clone, Copy)]
-enum Protocol {
-    Bilibili,
-    Douyu,
-}
-
-impl Protocol {
-    fn frame_len(self, prefix: [u8; 4]) -> Option<usize> {
-        let (size, min) = match self {
-            Self::Bilibili => (u32::from_be_bytes(prefix) as usize, BILI_HEADER),
-            Self::Douyu => (
-                (u32::from_le_bytes(prefix) as usize).checked_add(4)?,
-                DOUYU_HEADER + 1,
-            ),
-        };
-        (min..=MAX_FRAME).contains(&size).then_some(size)
-    }
-
-    fn parse(self, packet: &[u8]) -> Vec<DanmakuMessage> {
-        match self {
-            Self::Bilibili => parse_bilibili_packets(packet),
-            Self::Douyu if packet[..4] == packet[4..8] => {
-                std::str::from_utf8(&packet[DOUYU_HEADER..])
-                    .ok()
-                    .and_then(parse_douyu_stt)
-                    .into_iter()
-                    .collect()
-            }
-            Self::Douyu => Vec::new(),
-        }
-    }
-}
-
-async fn pump(
-    mut stream: TcpStream,
-    protocol: Protocol,
-    on_batch: &BatchHandler,
-) -> io::Result<()> {
-    let (mut reader, mut writer) = stream.split();
-    let (seconds, heartbeat) = match protocol {
-        Protocol::Bilibili => (30, bilibili_packet(2, 1, b"[object Object]")),
-        Protocol::Douyu => (45, douyu_packet("type@=mrkl/")),
-    };
-    let period = Duration::from_secs(seconds);
-    let mut timer = interval_at(Instant::now() + period, period);
-    timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    // Each half keeps its own future so a heartbeat never interrupts a partial TCP read.
-    let read = async {
-        let mut frame = Vec::new();
-        loop {
-            let mut prefix = [0; 4];
-            reader.read_exact(&mut prefix).await?;
-            frame.resize(protocol.frame_len(prefix).ok_or_else(invalid_frame)?, 0);
-            frame[..4].copy_from_slice(&prefix);
-            reader.read_exact(&mut frame[4..]).await?;
-            let mut batch = protocol.parse(&frame);
-            if !batch.is_empty() {
-                let timestamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64;
-                for item in &mut batch {
-                    item.received_at_ms = timestamp;
-                }
-                on_batch(batch);
-            }
-        }
-    };
-    let write = async {
-        loop {
-            timer.tick().await;
-            writer.write_all(&heartbeat).await?;
-        }
-    };
-    tokio::select! { result = read => result, result = write => result }
-}
-
 fn invalid_frame() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -377,6 +325,24 @@ mod tests {
     use super::*;
     use flate2::{Compression, write::ZlibEncoder};
     use std::io::Write;
+    #[test]
+    fn parses_superchat_and_regular_danmaku_together() {
+        let sc = json!({"cmd":"SUPER_CHAT_MESSAGE_JPN","data":{"id":77,"uid":9,"user_info":{"uname":"viewer","face":"http://x/a"},"price":30,"message":"hello","message_jpn":"jp","time":60,"background_color":"#f00","background_bottom_color":"#900","start_time":123}});
+        let normal = json!({"cmd":"DANMU_MSG","info":[[0,0,0,255],"ordinary",[1,"name"]]});
+        let sc = parse_bilibili_message(sc.to_string().as_bytes()).unwrap();
+        let normal = parse_bilibili_message(normal.to_string().as_bytes()).unwrap();
+        let detail = sc.super_chat.unwrap();
+        assert_eq!(detail.avatar.as_deref(), Some("https://x/a"));
+        assert_eq!(detail.price_cny, Some(30.0));
+        assert_eq!(detail.user.as_deref(), Some("viewer"));
+        assert_eq!(detail.message, "hello");
+        assert_eq!(detail.duration_secs, Some(60));
+        assert_eq!(detail.background_color.as_deref(), Some("#f00"));
+        assert_eq!(detail.start_time_ms, Some(123000));
+        assert!(normal.super_chat.is_none());
+        assert_eq!(normal.text, "ordinary");
+    }
+
     #[test]
     fn bilibili_zlib_packet_contains_multiple_messages() {
         let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());

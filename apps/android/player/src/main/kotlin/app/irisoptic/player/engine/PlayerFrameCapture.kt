@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import androidx.annotation.RequiresApi
 import app.irisoptic.player.exo.ExoPlayerEngine
@@ -38,9 +39,9 @@ class SurfacePlayerFrameCapture(
         val scale = minOf(1f, maxEdgePx.toFloat() / maxOf(target.width, target.height))
         val width = (target.width * scale).roundToInt().coerceAtLeast(1)
         val height = (target.height * scale).roundToInt().coerceAtLeast(1)
-        val bitmap = when (engine) {
-            is ExoPlayerEngine -> if (Build.VERSION.SDK_INT >= 24) copySurface(target as SurfaceView, width, height) else null
-            is MpvPlayerEngine -> engine.captureView?.getBitmap(width, height)
+        val bitmap = when (target) {
+            is TextureView -> if (target.isAvailable) target.getBitmap(width, height) else null
+            is SurfaceView -> if (Build.VERSION.SDK_INT >= 24) copySurface(target, width, height) else null
             else -> null
         } ?: return@withContext null
         if (controller.outputGeneration != generation || captureTarget(engine) !== target || !matches(requestId, positionMs)) {
@@ -52,12 +53,12 @@ class SurfacePlayerFrameCapture(
 
     private fun captureTarget(engine: IrisPlayerEngine): View? = when (engine) {
         is ExoPlayerEngine -> engine.captureView
-        is MpvPlayerEngine -> engine.captureView?.takeIf { it.isAvailable }
+        is MpvPlayerEngine -> engine.captureView
         else -> null
     }
 
     private fun matches(requestId: Long, positionMs: Long): Boolean = controller.snapshot.value.let {
-        it.hasConfirmedFirstFrame && it.requestId == requestId && it.positionMs == positionMs &&
+        !it.isHardwareProtectedSurface && it.hasConfirmedFirstFrame && it.requestId == requestId && it.positionMs == positionMs &&
             (it.phase == PlaybackPhase.PLAYING || it.phase == PlaybackPhase.PAUSED)
     }
 

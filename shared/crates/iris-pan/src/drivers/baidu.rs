@@ -97,6 +97,7 @@ impl PanDriver for BaiduDriver {
             Ok(res) => res,
             Err(
                 err @ (PanError::AuthExpired { .. }
+                | PanError::SharePasswordRequired { .. }
                 | PanError::QuotaFull { .. }
                 | PanError::Cancelled),
             ) => return Err(err),
@@ -149,7 +150,14 @@ impl PanDriver for BaiduDriver {
 
         let saved_fid = prepare_temp_and_save(ctx, &ops).await?;
         let saved_path = ops.fid_paths.lock().unwrap().get(&saved_fid).cloned();
-        let streams = build_streams(ctx, &base_cookie, &saved_fid, saved_path.as_deref()).await?;
+        let streams = build_streams(
+            ctx,
+            &base_cookie,
+            &saved_fid,
+            saved_path.as_deref(),
+            resolved.name.as_deref(),
+        )
+        .await?;
         Ok(PanPlayResolved {
             pan: PAN_ID.to_string(),
             streams,
@@ -294,10 +302,11 @@ async fn call_json(
 
 fn require_cookie(ctx: &PanContext<'_>) -> Result<String, PanError> {
     cred_str(ctx.creds, &["cookie"])
+        .filter(|cookie| extract_cookie_value(cookie, "BDUSS").is_some())
         .map(str::to_string)
         .ok_or_else(|| PanError::AuthRequired {
             pan: PAN_ID.to_string(),
-            message: "请先配置百度网盘 Cookie".to_string(),
+            message: "请配置含 BDUSS 的百度网盘 Cookie".to_string(),
         })
 }
 
@@ -321,6 +330,7 @@ fn baidu_headers(cookie: &str, ua: &str, form: bool) -> Vec<HeaderEntry> {
 }
 
 fn check_baidu_resp(status: u16, json: &Value, context: &str) -> Result<(), PanError> {
+    super::check_share_password(PAN_ID, json)?;
     if status == 403 {
         return Err(PanError::PermissionDenied {
             pan: "baidu".into(),
@@ -383,7 +393,10 @@ async fn verify_share_pwd(
         Some(encode_form(&[("pwd", pwd)])),
     )
     .await?;
-    check_baidu_resp(status, &json, "提取码验证失败")?;
+    check_baidu_resp(status, &json, "提取码验证失败").map_err(|e| match e {
+        PanError::ShareInvalid { .. } => super::password_required(PAN_ID),
+        other => other,
+    })?;
     let mut randsk = json_str(&json, "randsk").map(str::to_string);
     if randsk.is_none() {
         for h in &resp_headers {

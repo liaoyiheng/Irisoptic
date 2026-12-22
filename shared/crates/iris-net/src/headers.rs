@@ -105,38 +105,7 @@ fn matches_domain(host: &str, suffix: &str) -> bool {
 }
 
 /// Domains allowed to receive upstream headers on HTTPS redirects.
-pub fn redirect_allowed_domains(url: &Url, preserve_on_redirect: bool) -> Vec<String> {
-    let Some(host) = url.host_str() else {
-        return Vec::new();
-    };
-    for domains in [
-        &["quark.cn"][..],
-        &["uc.cn"],
-        &["baidu.com", "baidupcs.com"],
-        &["alipan.com", "aliyundrive.com", "aliyundrive.net"],
-        &["115.com", "115cdn.net", "115cdn.com", "115vod.com"],
-        &["189.cn", "ctyunxs.cn"],
-        &["123pan.com", "123pan.cn", "cjjd19.com"],
-        &["139.com"],
-        &["xunlei.com"],
-        &["guangyapan.com"],
-    ] {
-        if domains.iter().any(|suffix| matches_domain(host, suffix)) {
-            return domains.iter().map(|domain| format!("*.{domain}")).collect();
-        }
-    }
-    if !preserve_on_redirect {
-        return Vec::new();
-    }
-    let mut domains = vec![host.to_owned()];
-    if let Some(url::Host::Domain(domain)) = url.host() {
-        let mut labels = domain.trim_end_matches('.').rsplit('.');
-        if let (Some(tld), Some(name)) = (labels.next(), labels.next()) {
-            domains.push(format!("*.{name}.{tld}"));
-        }
-    }
-    domains
-}
+pub use iris_model::source_redirect_allowed_domains as redirect_allowed_domains;
 
 /// Exact and wildcard hostname exceptions apply to HTTPS destinations.
 /// HTTP downgrades strip credentials and Host overrides never follow redirects.
@@ -168,6 +137,40 @@ pub fn filter_headers_for_redirect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserved_headers_stay_within_the_https_site() {
+        let headers = HttpHeaders::from([
+            ("cOoKiE".into(), "a=b".into()),
+            ("Authorization".into(), "Bearer example".into()),
+        ]);
+        for suffix in ["com.cn", "net.cn", "org.cn", "gov.cn", "co.uk", "co.jp"] {
+            let from = Url::parse(&format!("https://a.example.{suffix}")).unwrap();
+            let allowed = redirect_allowed_domains(&from, true);
+            let follow = |target: String| {
+                filter_headers_for_redirect(
+                    &from,
+                    &Url::parse(&target).unwrap(),
+                    &headers,
+                    &allowed,
+                )
+            };
+            assert_eq!(follow(format!("https://b.example.{suffix}")), headers);
+            assert!(follow(format!("https://other.{suffix}")).is_empty());
+            assert!(follow(format!("http://b.example.{suffix}")).is_empty());
+        }
+        let from = Url::parse("https://webapi.115.com").unwrap();
+        let to = Url::parse("https://media.115cdn.net").unwrap();
+        assert_eq!(
+            filter_headers_for_redirect(
+                &from,
+                &to,
+                &headers,
+                &redirect_allowed_domains(&from, true)
+            ),
+            headers
+        );
+    }
 
     #[test]
     fn redirects_keep_ordinary_headers_and_scope_sensitive_headers() {

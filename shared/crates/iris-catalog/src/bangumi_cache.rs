@@ -1,14 +1,9 @@
 use std::collections::HashMap;
-use std::fs;
 use std::future::Future;
 use std::hash::Hash;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc, Weak,
-    atomic::{AtomicU64, Ordering},
-};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use iris_model::{CatalogKind, IrisError};
@@ -22,27 +17,18 @@ use super::{
 };
 use crate::http;
 
+#[path = "bangumi_disk.rs"]
+mod disk;
+use disk::is_numeric_id;
+pub(super) use disk::remove_disk_cache;
+
 const PAGE_TTL: u64 = 300;
 const DETAIL_TTL: u64 = 600;
 const TABLE_CAPACITY: usize = 64;
 const DISK_PAGE_TTL: u64 = 21_600;
 const DISK_DETAIL_TTL: u64 = 3_600;
-const DISK_DETAIL_CAPACITY: usize = 24;
-static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 type TokenHash = [u8; 32];
 type RefreshKey = (&'static str, TokenHash);
-
-#[derive(Serialize, Deserialize)]
-struct DiskEntry<T> {
-    saved_at_unix_secs: u64,
-    config_hash: [u8; 32],
-    value: T,
-}
-
-#[derive(Deserialize)]
-struct DiskHeader {
-    config_hash: [u8; 32],
-}
 
 #[derive(Default)]
 pub(super) struct BangumiCache {
@@ -65,6 +51,50 @@ impl BangumiCache {
         dir
     }
 
+    fn lookup_page<K: Eq + Hash, V: Clone>(
+        &mut self,
+        key: &K,
+        disk: Option<RefreshKey>,
+        force_refresh: bool,
+        table: fn(&mut BangumiCache) -> &mut CacheTable<K, V, PAGE_TTL>,
+    ) -> (Option<V>, Option<DiskRead<V>>) {
+        let hit = if force_refresh {
+            if let Some(disk) = disk {
+                self.refreshing.remove(&disk);
+            }
+            None
+        } else {
+            table(self).get(key)
+        };
+        let read = match (hit.is_none() && !force_refresh, self.dir.clone(), disk) {
+            (true, Some(dir), Some(key)) => {
+                Some((table(self).page_read(dir.clone(), key), dir, key))
+            }
+            _ => None,
+        };
+        (hit, read)
+    }
+
+    fn publish_refresh<K: Eq + Hash, V: Clone>(
+        &mut self,
+        disk: RefreshKey,
+        running: &Arc<()>,
+        version: &RequestVersion,
+        table: fn(&mut BangumiCache) -> &mut CacheTable<K, V, PAGE_TTL>,
+        key: K,
+        page: &V,
+    ) -> Option<PathBuf> {
+        let current = self
+            .refreshing
+            .get(&disk)
+            .is_some_and(|entry| entry.ptr_eq(&Arc::downgrade(running)));
+        if !current || version.cancel.is_cancelled() {
+            return None;
+        }
+        table(self).insert(key, page);
+        self.dir.clone()
+    }
+
     fn start_refresh(
         &mut self,
         key: RefreshKey,
@@ -81,24 +111,6 @@ impl BangumiCache {
     }
 }
 
-pub(super) fn remove_disk_cache(dir: &Path, keep_config_hash: Option<[u8; 32]>) {
-    for entry in directory_entries(dir) {
-        if !is_cache_file(&entry.file_name().to_string_lossy()) {
-            continue;
-        }
-        let path = entry.path();
-        if let Some(keep) = keep_config_hash
-            && fs::read(&path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<DiskHeader>(&bytes).ok())
-                .is_some_and(|header| header.config_hash == keep)
-        {
-            continue;
-        }
-        let _ = fs::remove_file(path);
-    }
-}
-
 pub(super) fn config_hash_for(config: &super::BangumiConfig, token: Option<&str>) -> [u8; 32] {
     let token_hash: TokenHash = Sha256::digest(token.unwrap_or_default()).into();
     let mut hash = Sha256::new();
@@ -108,93 +120,6 @@ pub(super) fn config_hash_for(config: &super::BangumiConfig, token: Option<&str>
     hash.update(b"\0");
     hash.update(hex::encode(token_hash));
     hash.finalize().into()
-}
-
-fn read_disk<T: DeserializeOwned>(
-    dir: &Path,
-    name: &str,
-    config_hash: [u8; 32],
-    ttl: u64,
-) -> Option<(T, u64)> {
-    let bytes = fs::read(dir.join(name)).ok()?;
-    let entry: DiskEntry<T> = serde_json::from_slice(&bytes).ok()?;
-    let age = unix_seconds()?.checked_sub(entry.saved_at_unix_secs)?;
-    (entry.config_hash == config_hash && age <= ttl).then_some((entry.value, age))
-}
-
-fn write_disk<T: Serialize>(
-    dir: &Path,
-    name: &str,
-    config_hash: [u8; 32],
-    value: &T,
-) -> Option<()> {
-    let entry = DiskEntry {
-        saved_at_unix_secs: unix_seconds()?,
-        config_hash,
-        value,
-    };
-    let bytes = serde_json::to_vec(&entry).ok()?;
-    fs::create_dir_all(dir).ok()?;
-    let seq = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let temp = dir.join(format!("{name}.tmp.{}.{seq}", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .ok()?;
-    let written = file.write_all(&bytes);
-    drop(file);
-    let result = written.and_then(|()| fs::rename(&temp, dir.join(name)));
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result.ok()
-}
-
-fn unix_seconds() -> Option<u64> {
-    Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
-}
-
-fn directory_entries(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-}
-
-fn is_subject_file(name: &str) -> bool {
-    name.strip_prefix("subject_")
-        .and_then(|id| id.strip_suffix(".json"))
-        .is_some_and(is_numeric_id)
-}
-
-fn is_numeric_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn is_cache_file(name: &str) -> bool {
-    matches!(
-        name,
-        "calendar.json" | "browse_default.json" | "browse_rank.json"
-    ) || is_subject_file(name)
-}
-
-fn prune_subjects(dir: &Path) {
-    let mut subjects: Vec<_> = directory_entries(dir)
-        .filter(|entry| is_subject_file(&entry.file_name().to_string_lossy()))
-        .map(|entry| {
-            let modified = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .ok();
-            (modified, entry.path())
-        })
-        .collect();
-    subjects.sort_unstable();
-    let excess = subjects.len().saturating_sub(DISK_DETAIL_CAPACITY);
-    for (_, path) in subjects.into_iter().take(excess) {
-        let _ = fs::remove_file(path);
-    }
 }
 
 fn browse_file(filter: &BrowseFilter, offset: u32, limit: u32) -> Option<&'static str> {
@@ -213,7 +138,11 @@ fn browse_file(filter: &BrowseFilter, offset: u32, limit: u32) -> Option<&'stati
     }
 }
 
+type DiskRead<V> = (Arc<PageRead<V>>, PathBuf, RefreshKey);
+type PageRead<V> = tokio::sync::OnceCell<Option<(V, u64)>>;
+
 pub(super) struct CacheTable<K, V, const TTL: u64> {
+    reads: HashMap<(PathBuf, RefreshKey), Weak<PageRead<V>>>,
     entries: HashMap<K, (Instant, V)>,
 }
 
@@ -221,11 +150,25 @@ impl<K, V, const TTL: u64> Default for CacheTable<K, V, TTL> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            reads: HashMap::new(),
         }
     }
 }
 
 impl<K: Eq + Hash, V: Clone, const TTL: u64> CacheTable<K, V, TTL> {
+    // Concurrent cold readers must see the same snapshot even if the background
+    // refresh publishes a fresh value before the second reader resumes.
+    fn page_read(&mut self, dir: PathBuf, key: RefreshKey) -> Arc<PageRead<V>> {
+        self.reads.retain(|_, cell| cell.strong_count() > 0);
+        let slot = self.reads.entry((dir, key)).or_default();
+        if let Some(cell) = slot.upgrade() {
+            return cell;
+        }
+        let cell = Arc::new(PageRead::new());
+        *slot = Arc::downgrade(&cell);
+        cell
+    }
+
     pub fn get(&self, key: &K) -> Option<V> {
         let (expires, value) = self.entries.get(key)?;
         (*expires > Instant::now()).then(|| value.clone())
@@ -332,37 +275,27 @@ impl BangumiClient {
     ) -> Result<V, IrisError>
     where
         K: Eq + Hash + Clone + Send + 'static,
-        V: Clone + Serialize + DeserializeOwned + Send + 'static,
+        V: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
         Fut: Future<Output = Result<V, IrisError>> + Send + 'static,
     {
         let disk = file.map(|name| (name, version.config_hash(version.token_hash())));
-        let (hit, dir) = self.with_cache(&version, |cache| {
-            let hit = if force_refresh {
-                if let Some(disk) = disk {
-                    cache.refreshing.remove(&disk);
-                }
-                None
-            } else {
-                table(cache).get(&key)
-            };
-            (hit, cache.dir.clone())
+        let (hit, read) = self.with_cache(&version, |cache| {
+            cache.lookup_page(&key, disk, force_refresh, table)
         })?;
         if let Some(page) = hit {
             return Ok(page);
         }
-        let disk_hit = (!force_refresh)
-            .then(|| {
-                let (name, hash) = disk?;
-                let (page, age) = read_disk(dir.as_deref()?, name, hash, DISK_PAGE_TTL)?;
-                Some((page, age, (name, hash)))
-            })
-            .flatten();
-        if let Some((page, age, disk_key)) = disk_hit {
+        if let Some((cell, dir, disk_key)) = read
+            && let Some((page, age)) = cell
+                .get_or_init(|| disk::read(&dir, disk_key.0, disk_key.1, DISK_PAGE_TTL))
+                .await
+                .clone()
+        {
             let hit = self.with_cache(&version, |cache| {
-                if let Some(page) = table(cache).get(&key) {
+                if table(cache).get(&key).is_some() {
                     return Some((page, None));
                 }
-                if cache.dir != dir {
+                if cache.dir.as_ref() != Some(&dir) {
                     return None;
                 }
                 table(cache).insert_for(key.clone(), &page, PAGE_TTL.min(DISK_PAGE_TTL - age));
@@ -376,20 +309,11 @@ impl BangumiClient {
                     let cache = self.cache.clone();
                     runtime.spawn(async move {
                         if let Ok(page) = fetch(version.clone()).await {
-                            let dir = {
-                                let mut cache = cache.lock();
-                                let current = cache
-                                    .refreshing
-                                    .get(&disk)
-                                    .is_some_and(|entry| entry.ptr_eq(&Arc::downgrade(&running)));
-                                if !current || version.cancel.is_cancelled() {
-                                    return;
-                                }
-                                table(&mut cache).insert(key, &page);
-                                cache.dir.clone()
-                            };
+                            let dir = cache
+                                .lock()
+                                .publish_refresh(disk, &running, &version, table, key, &page);
                             if let Some(dir) = dir {
-                                write_disk(&dir, disk.0, disk.1, &page);
+                                disk::write(dir, disk.0.into(), disk.1, page, version.cancel).await;
                             }
                         }
                     });
@@ -406,12 +330,13 @@ impl BangumiClient {
             cache.dir.clone()
         })?;
         if let (Some(dir), Some((name, hash))) = (dir, disk) {
-            write_disk(&dir, name, hash, &page);
+            disk::write(dir, name.into(), hash, page.clone(), version.cancel.clone()).await;
+            http::check_cancel(&version.cancel)?;
         }
         Ok(page)
     }
 
-    pub(super) fn cached_subject(
+    pub(super) async fn cached_subject(
         &self,
         version: &RequestVersion,
         id: &str,
@@ -427,12 +352,14 @@ impl BangumiClient {
         let Some(dir) = dir else {
             return Ok(None);
         };
-        let Some((detail, age)) = read_disk::<BangumiDetail>(
+        let Some((detail, age)) = disk::read::<BangumiDetail>(
             &dir,
             &format!("subject_{id}.json"),
             version.config_hash(token_hash),
             DISK_DETAIL_TTL,
-        ) else {
+        )
+        .await
+        else {
             return Ok(None);
         };
         if !detail.relation_errors.is_empty() || detail.detail.item.key.id != id {
@@ -452,7 +379,7 @@ impl BangumiClient {
         })
     }
 
-    pub(super) fn cache_subject(
+    pub(super) async fn cache_subject(
         &self,
         version: &RequestVersion,
         id: &str,
@@ -468,15 +395,16 @@ impl BangumiClient {
         })?;
         if let Some(dir) = dir
             && is_numeric_id(id)
-            && write_disk(
-                &dir,
-                &format!("subject_{id}.json"),
-                version.config_hash(token_hash),
-                detail,
-            )
-            .is_some()
         {
-            prune_subjects(&dir);
+            disk::write(
+                dir,
+                format!("subject_{id}.json"),
+                version.config_hash(token_hash),
+                detail.clone(),
+                version.cancel.clone(),
+            )
+            .await;
+            http::check_cancel(&version.cancel)?;
         }
         Ok(())
     }

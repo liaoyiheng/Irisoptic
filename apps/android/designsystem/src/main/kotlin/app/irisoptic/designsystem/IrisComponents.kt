@@ -1,5 +1,6 @@
 package app.irisoptic.designsystem
 
+import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -96,13 +97,31 @@ fun IrisLoadingState(modifier: Modifier = Modifier, label: String? = null) {
     }
 }
 
-private val TMDB_SIZE_SEGMENT = Regex(
-    "/(?:w342|w500|w780|w1280)(/[^/?#]+\\.(?:jpe?g|png|webp)(?:\\?[^#]*)?)$",
-    RegexOption.IGNORE_CASE,
-)
-
 fun irisUpgradeTmdbImageUrl(url: String?): String? =
-    url?.takeIf { it.isNotBlank() }?.replace(TMDB_SIZE_SEGMENT, "/original$1") ?: url
+    if (url.isNullOrBlank()) url else upgradeTmdbUrlToOriginal(url)
+
+private fun posterRequest(context: Context, model: Any, highRes: Boolean, aspectRatio: Float): ImageRequest {
+    if (model is ImageRequest) return model.newBuilder(context).transitionFactory(imageTransition).build()
+    if (model !is String) {
+        return ImageRequest.Builder(context).data(model)
+            .allowRgb565(!highRes)
+            .precision(if (highRes) Precision.AUTOMATIC else Precision.INEXACT)
+            .transitionFactory(imageTransition)
+            .build()
+    }
+    val usage = when {
+        highRes -> IrisImageUsage.Lightbox
+        aspectRatio == 1f -> IrisImageUsage.Avatar
+        aspectRatio <= 0f || aspectRatio > 1f -> IrisImageUsage.LandscapeCard
+        else -> IrisImageUsage.PosterCard
+    }
+    val display = context.resources.displayMetrics
+    return buildIrisImageRequest(
+        context, model, usage,
+        targetWidthPx = if (highRes) display.widthPixels else 1080,
+        targetHeightPx = if (highRes) display.heightPixels else 0,
+    )
+}
 
 @Composable
 fun IrisMediaPoster(
@@ -137,12 +156,8 @@ fun IrisMediaPoster(
     ) {
         if (model != null && model.toString().isNotBlank()) {
             val context = LocalContext.current
-            val request = remember(context, model, highRes) {
-                val builder = if (model is ImageRequest) model.newBuilder(context) else ImageRequest.Builder(context).data(model)
-                builder.allowRgb565(!highRes)
-                    .precision(if (highRes) Precision.AUTOMATIC else Precision.INEXACT)
-                    .crossfade(false)
-                    .build()
+            val request = remember(context, model, highRes, aspectRatio) {
+                posterRequest(context, model, highRes, aspectRatio)
             }
             AsyncImage(
                 model = request,
@@ -153,30 +168,34 @@ fun IrisMediaPoster(
                 onError = { showFallback = true },
             )
         }
-        if (showFallback) {
-            Column(
-                Modifier.matchParentSize().padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Image(
-                    painter = painterResource(if (tokens.isDark) R.drawable.iris_brand_mark_dark else R.drawable.iris_brand_mark_light),
-                    contentDescription = null,
-                    modifier = Modifier.size(32.dp),
-                    alpha = 0.72f,
-                )
-                if (!fallbackTitle.isNullOrBlank()) {
-                    Text(
-                        text = fallbackTitle,
-                        color = tokens.textSecondary,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
+        if (showFallback) PosterFallback(Modifier.matchParentSize(), fallbackTitle)
+    }
+}
+
+@Composable
+private fun PosterFallback(modifier: Modifier, fallbackTitle: String?) {
+    val tokens = IrisTheme.tokens
+    Column(
+        modifier.padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(
+            painter = painterResource(if (tokens.isDark) R.drawable.iris_brand_mark_dark else R.drawable.iris_brand_mark_light),
+            contentDescription = null,
+            modifier = Modifier.size(32.dp),
+            alpha = 0.72f,
+        )
+        if (!fallbackTitle.isNullOrBlank()) {
+            Text(
+                text = fallbackTitle,
+                color = tokens.textSecondary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

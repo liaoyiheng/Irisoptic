@@ -49,6 +49,8 @@ pub struct MethodCapability {
 #[derive(Debug, Clone)]
 pub struct PanCapabilities {
     pub pan: PanId,
+    pub source_pan_id: String,
+    pub native_login_methods: Vec<String>,
     pub name: &'static str,
     pub fields: Vec<PanFieldSchema>,
     pub methods: Vec<MethodCapability>,
@@ -75,12 +77,7 @@ impl PanCapabilities {
 }
 
 pub fn parse_pan_id(id: &str) -> Option<PanId> {
-    ALL_PANS.into_iter().find(|pan| {
-        pan.as_str() == id
-            || id.strip_prefix('p').is_some_and(|number| {
-                number == pan.as_str() && number.as_bytes()[0].is_ascii_digit()
-            })
-    })
+    PanId::parse_alias(id)
 }
 
 pub fn credential_scope(pan: PanId) -> String {
@@ -112,8 +109,8 @@ pub fn manual_hint(pan: PanId) -> &'static str {
             "支持扫码登录、填写 Cookie，或填写 TV Session 的 Access Token、Session Key 和 Session Secret。"
         }
         PanId::P123 => "可用手机号或邮箱加密码登录，也可填写 Token。",
-        PanId::P139 => "可填写 Authorization 或在浏览器登录后粘贴 Cookie。",
-        PanId::Xunlei => "可用账号密码登录，也可填写 Refresh Token 或 Cookie。",
+        PanId::P139 => "可粘贴 session JSON 或 Cookie。",
+        PanId::Xunlei => "可用账号密码登录，也可粘贴 thunderCfg JSON。",
         PanId::Guangya => {
             "支持扫码或打开设备验证链接登录，也可手动填写 Access Token 与 Refresh Token。"
         }
@@ -129,8 +126,20 @@ pub fn capabilities(pan: PanId) -> PanCapabilities {
     if cleanup {
         operations.push(PanCapability::CleanTemporaryCopies);
     }
+    let mut native_login_methods = vec!["manual".into()];
+    if qr {
+        native_login_methods.push("qr".into());
+    }
+    if pan == PanId::Guangya {
+        native_login_methods.push("device_code".into());
+    }
+    if matches!(pan, PanId::P123 | PanId::Xunlei) {
+        native_login_methods.push("password".into());
+    }
     PanCapabilities {
         pan,
+        source_pan_id: pan.source_pan_id().into(),
+        native_login_methods,
         name,
         fields,
         methods: methods(qr, pan == PanId::Guangya),
@@ -143,109 +152,55 @@ pub fn capabilities(pan: PanId) -> PanCapabilities {
 
 fn provider(pan: PanId) -> (&'static str, Vec<PanFieldSchema>, bool, bool, bool, bool) {
     use PanId::*;
+    let (name, copies, cleanup, qr, public) = match pan {
+        Quark => ("夸克网盘", true, true, true, false),
+        Uc => ("UC 网盘", true, true, true, false),
+        Aliyun => ("阿里云盘", true, true, true, true),
+        Baidu => ("百度网盘", true, false, true, false),
+        P115 => ("115 网盘", true, true, true, false),
+        P189 => ("天翼云盘", false, false, true, true),
+        P123 => ("123 云盘", false, false, false, true),
+        P139 => ("中国移动云盘", false, false, false, true),
+        Xunlei => ("迅雷云盘", true, true, false, false),
+        Guangya => ("光鸭网盘", false, false, false, false),
+    };
+    (name, fields(pan), copies, cleanup, qr, public)
+}
+
+fn fields(pan: PanId) -> Vec<PanFieldSchema> {
+    use PanId::*;
     match pan {
-        Quark => (
-            "夸克网盘",
-            vec![field("cookie", "Cookie", true)],
-            true,
-            true,
-            true,
-            false,
-        ),
-        Uc => (
-            "UC 网盘",
-            vec![field("cookie", "Cookie", true)],
-            true,
-            true,
-            true,
-            false,
-        ),
-        Aliyun => (
-            "阿里云盘",
-            vec![field("refresh_token", "Refresh Token", true)],
-            true,
-            true,
-            true,
-            true,
-        ),
-        Baidu => (
-            "百度网盘",
-            vec![field("cookie", "Cookie", true)],
-            true,
-            false,
-            true,
-            false,
-        ),
-        P115 => (
-            "115 网盘",
-            vec![field("cookie", "Cookie", true)],
-            true,
-            true,
-            true,
-            false,
-        ),
-        P189 => (
-            "天翼云盘",
-            vec![
-                field("cookie", "Cookie", false),
-                field("access_token", "Access Token", false),
-                field("session_key", "Session Key", false),
-                field("session_secret", "Session Secret", false),
-            ],
-            false,
-            false,
-            true,
-            true,
-        ),
-        P123 => (
-            "123 云盘",
-            vec![
-                field("passport", "手机号 / 邮箱", false),
-                field("password", "密码", false),
-                field("token", "Token", false),
-            ],
-            false,
-            false,
-            false,
-            true,
-        ),
-        P139 => (
-            "中国移动云盘",
-            vec![
-                field("authorization", "Authorization", false),
-                field("cookie", "Cookie", false),
-            ],
-            false,
-            false,
-            false,
-            true,
-        ),
-        Xunlei => (
-            "迅雷云盘",
-            vec![
-                field("username", "账号 / 手机号", false),
-                field("password", "密码", false),
-                field("refresh_token", "Refresh Token", false),
-                field("cookie", "Cookie", false),
-            ],
-            true,
-            true,
-            false,
-            false,
-        ),
-        Guangya => (
-            "光鸭网盘",
-            vec![
-                field("access_token", "Access Token", true),
-                field("refresh_token", "Refresh Token", false),
-                field("token_type", "Token Type", false),
-                field("sub", "账号标识 (sub)", false),
-            ],
-            false,
-            false,
-            false,
-            false,
-        ),
+        Quark | Uc => vec![field("cookie", "Cookie", true)],
+        Aliyun => vec![field("refresh_token", "Refresh Token", true)],
+        Baidu => vec![
+            field("cookie", "Cookie (BDUSS)", true),
+            field("ukWhitelist", "分享者 UK 白名单", false),
+        ],
+        P115 => vec![field("cookie", "Cookie (UID/CID/SEID/KID)", true)],
+        P189 => vec![
+            field("access_token", "Access Token", false),
+            field("session_key", "Session Key", false),
+            field("session_secret", "Session Secret", false),
+            field("family_session_key", "Family Session Key", false),
+            field("family_session_secret", "Family Session Secret", false),
+            field("refresh_token", "Refresh Token", false),
+            field("cookie", "Cookie", false),
+        ],
+        P123 => vec![field("cookie", "Token 或登录 JSON", true)],
+        P139 => vec![
+            field("device", "设备 JSON", false),
+            field("session", "会话 JSON", false),
+            field("cookie", "Cookie", false),
+            field("user", "账号", false),
+        ],
+        Xunlei => vec![field("thunderCfg", "迅雷登录配置 JSON", true)],
+        Guangya => vec![
+            field("access_token", "Access Token", true),
+            field("refresh_token", "Refresh Token", false),
+            field("token_type", "Token Type", false),
+            field("sub", "账号标识 (sub)", false),
+            field("kaiser_folder", "转存目录", false),
+        ],
     }
 }
 
@@ -290,6 +245,6 @@ fn field(key: &str, label: &str, required: bool) -> PanFieldSchema {
         key: key.into(),
         label: label.into(),
         required,
-        secret: !matches!(key, "passport" | "username" | "token_type" | "sub"),
+        secret: !matches!(key, "token_type" | "sub"),
     }
 }

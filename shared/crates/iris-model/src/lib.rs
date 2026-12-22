@@ -10,6 +10,7 @@ pub mod pan;
 pub mod playback;
 pub mod ports;
 pub mod source_pack;
+pub mod torrent;
 
 pub use backup::*;
 pub use catalog::*;
@@ -23,3 +24,4 @@ pub use pan::*;
 pub use playback::*;
 pub use ports::*;
 pub use source_pack::*;
+pub use torrent::*;

@@ -46,7 +46,17 @@ const BROWSER_ALGORITHMS: &[&str] = &[
     "RAmRTKNCjucPWC",
 ];
 
+include!("xunlei_auth_config.rs");
+
 struct AuthInner {
+    config: Value,
+    token_type: String,
+    device_sign: String,
+    peer_id: String,
+    version: String,
+    package: String,
+    expiry: Option<u64>,
+    captcha_changed: bool,
     access_token: Option<String>,
     refresh_token: Option<String>,
     cookie: Option<String>,
@@ -67,61 +77,15 @@ pub(crate) struct XunleiAuth<'a> {
 
 impl<'a> XunleiAuth<'a> {
     pub(crate) async fn init(ctx: &'a PanContext<'a>) -> Result<Self, PanError> {
-        let username = cred_str(ctx.creds, &["username", "account"]).map(str::to_string);
-        let password = cred_str(ctx.creds, &["password"]).map(str::to_string);
-        let refresh_token = cred_str(ctx.creds, &["refresh_token"]).map(str::to_string);
-        let access_token = cred_str(ctx.creds, &["access_token", "token"]).map(str::to_string);
-        let cookie = cred_str(ctx.creds, &["cookie"]).map(str::to_string);
-        let user_id = cred_str(ctx.creds, &["user_id"]).map(str::to_string);
-        let has_pwd_creds = username.is_some() && password.is_some();
-
-        if refresh_token.is_none() && access_token.is_none() && cookie.is_none() && !has_pwd_creds {
-            return Err(PanError::AuthRequired {
-                pan: PAN_ID.into(),
-                message: "请先配置迅雷账号密码、refresh_token 或 Cookie".into(),
-            });
-        }
-
-        let seed = username
-            .as_deref()
-            .or(refresh_token.as_deref())
-            .or(access_token.as_deref())
-            .or(cookie.as_deref())
-            .unwrap_or("iris-xunlei");
-        let device_id = cred_str(ctx.creds, &["device_id"])
-            .map(str::to_string)
-            .unwrap_or_else(|| derive_device_id(seed));
-        let client_id = cred_str(ctx.creds, &["client_id"])
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                if has_pwd_creds && refresh_token.is_none() && access_token.is_none() {
-                    BROWSER_CLIENT_ID.to_string()
-                } else {
-                    WEB_CLIENT_ID.to_string()
-                }
-            });
-
-        let need_refresh = access_token.is_none() && cookie.is_none() && refresh_token.is_some();
-        let need_login =
-            access_token.is_none() && cookie.is_none() && refresh_token.is_none() && has_pwd_creds;
-
+        let inner = AuthInner::from_fields(ctx.creds)?;
+        let has_pwd_creds = inner.username.is_some() && inner.password.is_some();
+        let no_token = inner.access_token.is_none() && inner.cookie.is_none();
+        let need_refresh = inner.refresh_token.is_some() && (no_token || inner.expiring());
+        let need_login = no_token && has_pwd_creds;
         let auth = Self {
             ctx,
-            inner: Mutex::new(AuthInner {
-                access_token,
-                refresh_token,
-                cookie,
-                username,
-                password,
-                user_id,
-                device_id,
-                client_id,
-                captcha_token: cred_str(ctx.creds, &["captcha_token"]).map(str::to_string),
-                nickname: None,
-                refreshed: false,
-            }),
+            inner: Mutex::new(inner),
         };
-
         if need_refresh {
             if let Err(err) = auth.refresh_token_once().await {
                 if has_pwd_creds {
@@ -144,10 +108,10 @@ impl<'a> XunleiAuth<'a> {
             hdr("Accept", "application/json"),
             hdr("x-device-id", &g.device_id),
             hdr("x-client-id", &g.client_id),
-            hdr("x-client-version", BROWSER_CLIENT_VERSION),
+            hdr("x-client-version", &g.version),
         ];
         if let Some(tok) = g.access_token.as_deref() {
-            h.push(hdr("Authorization", &format!("Bearer {tok}")));
+            h.push(hdr("Authorization", &format!("{} {tok}", g.token_type)));
         }
         if let Some(ck) = g.cookie.as_deref() {
             h.push(hdr("Cookie", ck));
@@ -190,11 +154,11 @@ impl<'a> XunleiAuth<'a> {
                 PAN_ID,
             )
             .await?;
-            check_xunlei_resp(s2, &j2, context)?;
+            check_drive_response(s2, &j2, context)?;
             return Ok(j2);
         }
 
-        match check_xunlei_resp(status, &json, context) {
+        match check_drive_response(status, &json, context) {
             Ok(()) => Ok(json),
             Err(err @ PanError::AuthExpired { .. }) => {
                 let (can_refresh, has_pwd) = {
@@ -226,7 +190,7 @@ impl<'a> XunleiAuth<'a> {
                     PAN_ID,
                 )
                 .await?;
-                check_xunlei_resp(s2, &j2, context)?;
+                check_drive_response(s2, &j2, context)?;
                 Ok(j2)
             }
             Err(err) => Err(err),
@@ -272,15 +236,13 @@ impl<'a> XunleiAuth<'a> {
         self.apply_token_resp(&resp, &cid).await
     }
 
-    async fn login_with_password(&self) -> Result<(), PanError> {
-        let (username, password, device_id) = {
-            let g = self.inner.lock().await;
-            (
-                g.username.clone().unwrap_or_default(),
-                g.password.clone().unwrap_or_default(),
-                g.device_id.clone(),
-            )
-        };
+    async fn core_login(
+        &self,
+        username: &str,
+        password: &str,
+        device_id: &str,
+    ) -> Result<Value, PanError> {
+        let g = self.inner.lock().await;
         let core_body = json!({
             "protocolVersion": "301",
             "sequenceNo": "1000010",
@@ -288,10 +250,10 @@ impl<'a> XunleiAuth<'a> {
             "isCompressed": "0",
             "appid": BROWSER_APP_ID,
             "clientVersion": BROWSER_CLIENT_VERSION,
-            "peerID": "00000000000000000000000000000000",
+            "peerID": g.peer_id,
             "appName": format!("ANDROID-{BROWSER_PACKAGE_NAME}"),
             "sdkVersion": "509300",
-            "devicesign": generate_device_sign(&device_id, BROWSER_PACKAGE_NAME),
+            "devicesign": g.device_sign,
             "netWorkType": "WIFI",
             "providerName": "NONE",
             "deviceModel": "M2004J7AC",
@@ -305,11 +267,12 @@ impl<'a> XunleiAuth<'a> {
             "verifyCode": "",
             "isMd5Pwd": "0",
         });
+        drop(g);
         let headers = vec![
             hdr("User-Agent", CORE_LOGIN_UA),
             hdr("Content-Type", "application/json"),
             hdr("Accept", "application/json;charset=UTF-8"),
-            hdr("x-device-id", &device_id),
+            hdr("x-device-id", device_id),
             hdr("x-client-id", BROWSER_CLIENT_ID),
             hdr("x-client-version", BROWSER_CLIENT_VERSION),
         ];
@@ -330,23 +293,36 @@ impl<'a> XunleiAuth<'a> {
         if err_msg == "review_panel" || core_resp.get("reviewurl").is_some() {
             return Err(PanError::AuthExpired {
                 pan: PAN_ID.into(),
-                message: "迅雷触发安全验证（需短信/滑块校验），请改用 Refresh Token 或 Cookie 登录"
-                    .into(),
+                message: CHALLENGE.into(),
             });
         }
-        let session_id = val_str(core_resp.get("sessionID")).ok_or_else(|| {
-            let reason = if err_msg.is_empty() {
-                format!("HTTP {status}")
-            } else {
-                err_msg.into()
-            };
-            PanError::AuthExpired {
+
+        if !(200..300).contains(&status) {
+            return Err(PanError::AuthExpired {
                 pan: PAN_ID.into(),
-                message: format!("迅雷账号密码登录失败：{reason}"),
-            }
-        })?;
+                message: "迅雷账号密码登录失败".into(),
+            });
+        }
+        Ok(core_resp)
+    }
+
+    async fn login_with_password(&self) -> Result<(), PanError> {
+        let (username, password, device_id) = {
+            let g = self.inner.lock().await;
+            (
+                g.username.clone().unwrap_or_default(),
+                g.password.clone().unwrap_or_default(),
+                g.device_id.clone(),
+            )
+        };
+        let core_resp = self.core_login(&username, &password, &device_id).await?;
+        let session_id =
+            val_str(core_resp.get("sessionID")).ok_or_else(|| PanError::AuthExpired {
+                pan: PAN_ID.into(),
+                message: "迅雷账号密码登录失败".into(),
+            })?;
         let core_nick = val_str(core_resp.get("nickName")).map(str::to_string);
-        let core_uid = val_str(core_resp.get("userID")).map(str::to_string);
+        let core_uid = user_id(&core_resp, "userID");
 
         let captcha_tok = self.init_login_captcha(&username, &device_id).await?;
         let signin_body = json!({
@@ -375,6 +351,14 @@ impl<'a> XunleiAuth<'a> {
             PAN_ID,
         )
         .await?;
+        if val_str(token_resp.get("url")).is_some()
+            || val_str(token_resp.get("reviewurl")).is_some()
+        {
+            return Err(PanError::AuthExpired {
+                pan: PAN_ID.into(),
+                message: CHALLENGE.into(),
+            });
+        }
         check_xunlei_resp(s2, &token_resp, "迅雷换取令牌失败")?;
         self.apply_token_resp(&token_resp, BROWSER_CLIENT_ID)
             .await?;
@@ -399,15 +383,20 @@ impl<'a> XunleiAuth<'a> {
             })?
             .to_string();
         let new_rt = val_str(resp.get("refresh_token")).map(str::to_string);
-        let new_uid = val_str(resp.get("sub"))
-            .or_else(|| val_str(resp.get("user_id")))
-            .map(str::to_string);
+        let new_uid = user_id(resp, "sub").or_else(|| user_id(resp, "user_id"));
         let nick = val_str(resp.get("user_name"))
             .or_else(|| val_str(resp.get("nickname")))
             .or_else(|| val_str(resp.get("name")))
             .map(str::to_string);
 
         let mut g = self.inner.lock().await;
+        if let Some(token_type) = val_str(resp.get("token_type")) {
+            g.token_type = token_type.into();
+        }
+        g.expiry = resp
+            .get("expires_in")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+            .and_then(|seconds| seconds.checked_mul(1000)?.checked_add(now_millis() as u64));
         g.access_token = Some(new_at);
         if let Some(rt_next) = new_rt {
             g.refresh_token = Some(rt_next);
@@ -429,21 +418,25 @@ impl<'a> XunleiAuth<'a> {
 
     pub(crate) async fn updated_creds(&self) -> Option<BTreeMap<String, String>> {
         let g = self.inner.lock().await;
-        if !g.refreshed {
+        if !g.refreshed && !g.captcha_changed {
             return None;
         }
         let mut next = self.ctx.creds.clone();
-        if let Some(at) = &g.access_token {
-            next.insert("access_token".into(), at.clone());
+        for key in [
+            "username",
+            "account",
+            "password",
+            "accessToken",
+            "access_token",
+            "token",
+            "refreshToken",
+            "refresh_token",
+            "token_type",
+            "tokenType",
+        ] {
+            next.remove(key);
         }
-        if let Some(rt) = &g.refresh_token {
-            next.insert("refresh_token".into(), rt.clone());
-        }
-        if let Some(uid) = &g.user_id {
-            next.insert("user_id".into(), uid.clone());
-        }
-        next.insert("device_id".into(), g.device_id.clone());
-        next.insert("client_id".into(), g.client_id.clone());
+        next.insert("thunderCfg".into(), g.serialized());
         Some(next)
     }
 }

@@ -8,6 +8,6 @@
         android:name=".IrisApplication"
         android:allowBackup="false"
         android:label="Irisoptic"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true" />
 </manifest>

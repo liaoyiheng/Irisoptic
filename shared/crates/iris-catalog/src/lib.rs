@@ -12,4 +12,7 @@ mod tmdb_parse;
 pub use bangumi::{BangumiClient, BangumiConfig};
 pub use fixtures::CatalogPreviewFixtures;
 pub use title_index::{SearchMode, TitleIndex};
-pub use tmdb::{TmdbClient, TmdbConfig};
+pub use tmdb::{
+    ArtMediaType, ArtStatus, BangumiArtSubject, BangumiTmdbArtMatch, TmdbClient, TmdbConfig,
+    TmdbShelf, TmdbShelfKind,
+};

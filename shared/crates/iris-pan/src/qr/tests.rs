@@ -279,11 +279,11 @@ async fn p115_waits_scans_confirms_and_handles_provider_cancellation() {
             poll(2),
             step(
                 "/app/1.0/web/1.0/login/qrcode",
-                r#"{"data":{"cookie":{"UID":"fixture","CID":"fixture"}}}"#,
+                r#"{"data":{"cookie":{"UID":"fixture","CID":"fixture","SEID":"fixture","KID":"fixture"}}}"#,
             ),
         ],
         &[State::Pending, State::Scanned, State::Confirmed],
-        &[("cookie", "UID=fixture; CID=fixture")],
+        &[("cookie", "UID=fixture; CID=fixture; SEID=fixture; KID=fixture")],
     )
     .await;
     flow(
@@ -315,14 +315,14 @@ async fn p189_confirms_with_tv_session_credentials() {
             ),
             poll(r#"{"res_code":"QrCodeRollLoginFail"}"#),
             poll("<res_message>已扫码</res_message>"),
-            poll(r#"{"accessToken":"fixture-access"}"#),
+            poll(r#"{"accessToken":"fixture-access","refreshToken":"refresh"}"#),
             step(
                 "/family/manage/loginFamilyMerge.action",
-                r#"{"sessionKey":"fixture-key","sessionSecret":"fixture-secret"}"#,
+                r#"{"sessionKey":"fixture-key","sessionSecret":"fixture-secret","familySessionKey":"family","familySessionSecret":"family-secret"}"#,
             ),
         ],
         &[State::Pending, State::Scanned, State::Confirmed],
-        TV_FIELDS,
+        &[TV_FIELDS,&[("family_session_key","family"),("family_session_secret","family-secret"),("refresh_token","refresh")]].concat(),
     )
     .await;
 }
@@ -418,7 +418,7 @@ async fn guangya_device_code_polls_pending_slow_down_then_confirms_all_fields() 
             guangya_token(403, "{}"),
             guangya_token(
                 200,
-                r#"{"access_token":"access","refresh_token":"refresh","sub":"user"}"#,
+                r#"{"access_token":"access","refresh_token":"refresh","sub":"user","kaiser_folder":"folder"}"#,
             ),
         ]
         .into(),
@@ -449,6 +449,7 @@ async fn guangya_device_code_polls_pending_slow_down_then_confirms_all_fields() 
             ("refresh_token".into(), "refresh".into()),
             ("token_type".into(), "Bearer".into()),
             ("sub".into(), "user".into()),
+            ("kaiser_folder".into(), "folder".into()),
         ])
     );
     assert!(matches!(poll().await.unwrap(), ProviderProgress::Expired));

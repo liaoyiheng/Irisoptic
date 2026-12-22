@@ -1,5 +1,8 @@
 package app.irisoptic.player
 
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.exoplayer.ExoTimeoutException
 import app.irisoptic.player.danmaku.DanmakuComment
 import app.irisoptic.player.danmaku.DanmakuMode
 import app.irisoptic.player.danmaku.DanmakuState
@@ -14,9 +17,16 @@ import app.irisoptic.player.engine.PlayerSnapshot
 import app.irisoptic.player.engine.PlayerStats
 import app.irisoptic.player.engine.SeekWindow
 import app.irisoptic.player.engine.UnifiedIrisPlayerController
+import app.irisoptic.player.engine.SubtitleSpec
 import app.irisoptic.player.engine.VideoAspectMode
+import app.irisoptic.player.engine.VideoSurfaceMode
+import app.irisoptic.player.engine.surfaceReason
 import app.irisoptic.player.exo.ExoMediaTransferTracker
+import app.irisoptic.player.exo.exoPlaybackFailure
+import app.irisoptic.player.exo.httpPlaybackFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -207,6 +217,244 @@ class PlayerCoreUnitTest {
         assertTrue(state.visible(10, 12_000, 0.5f).any())
     }
 
+    @Test
+    fun speedIsSessionOnlyAndLineSwitchMustOptIn() {
+        player.load(spec(70))
+        for (speed in listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)) {
+            player.setSpeed(speed)
+            assertEquals(speed, exo.speedApplied)
+        }
+        player.setSpeed(4f)
+        assertEquals(3f, exo.speedApplied)
+        player.setSpeed(0.1f)
+        assertEquals(0.5f, exo.speedApplied)
+        player.setSpeed(1.5f)
+        player.load(spec(71), resetSpeed = false)
+        assertEquals(1.5f, exo.speedApplied)
+        player.switchEngine(PlayerEngineKind.MPV)
+        assertEquals(1.5f, mpv.speedApplied)
+        player.load(spec(72))
+        assertEquals(1f, player.snapshot.value.playbackSpeed)
+        assertEquals(1f, mpv.speedApplied)
+        player.setSpeed(3f)
+        player.stop()
+        player.load(spec(72), resetSpeed = false)
+        assertEquals(1f, mpv.speedApplied)
+    }
+
+    @Test
+    fun hdrAndDrmFeedbackKeepOutputTypeAndBindingStableDuringPlayback() {
+        assertEquals(VideoSurfaceMode.SURFACE_VIEW, PlayerSnapshot().surfaceMode)
+        assertFalse(PlayerSnapshot().isHardwareProtectedSurface)
+        player.load(spec(80))
+        val binding = player.outputGeneration
+        for (reason in listOf("HDR10", "HLG", "DOLBY_VISION", null)) {
+            exo.send(PlayerEngineEvent.SurfaceChanged(80, reason))
+            val snapshot = player.snapshot.value
+            assertNull(snapshot.surfaceProtectionReason)
+            assertFalse(snapshot.isHardwareProtectedSurface)
+            assertFalse(player.requiresSecureSurface)
+            assertEquals(VideoSurfaceMode.SURFACE_VIEW, snapshot.surfaceMode)
+            assertEquals(binding, player.outputGeneration)
+        }
+        exo.send(PlayerEngineEvent.SurfaceChanged(80, surfaceReason(drm = true)))
+        assertEquals("DRM", player.snapshot.value.surfaceProtectionReason)
+        assertTrue(player.snapshot.value.isHardwareProtectedSurface)
+        assertFalse(player.requiresSecureSurface)
+        assertEquals(VideoSurfaceMode.SURFACE_VIEW, player.snapshot.value.surfaceMode)
+        assertEquals(binding, player.outputGeneration)
+
+        player.load(spec(81).copy(requireProtectedSurface = true))
+        assertTrue(player.requiresSecureSurface)
+        exo.send(PlayerEngineEvent.SurfaceChanged(81, null))
+        assertTrue(player.snapshot.value.isHardwareProtectedSurface)
+        player.load(spec(82))
+        assertFalse(player.requiresSecureSurface)
+        assertFalse(player.snapshot.value.isHardwareProtectedSurface)
+    }
+
+    @Test
+    fun decodeFailureFallsBackOncePreservingResumeAndSpeedAndManualExoRetry() {
+        val request = spec(94).copy(startPositionMs = 23_000, headers = mapOf("X-Test" to "value"))
+        val seen = mutableListOf<PlayerEngineEvent>()
+        scope.launch { player.events.collect { seen += it } }
+        player.load(request)
+        player.setSpeed(1.5f)
+        exo.send(progress(94, 0))
+        exo.send(PlayerEngineEvent.Failed(94, "PLAYBACK_UNSUPPORTED", "设备硬解超限"))
+
+        assertEquals(request, mpv.lastSpec)
+        assertEquals(1.5f, mpv.speedApplied)
+        assertFalse(exo.outputActive)
+        assertTrue(mpv.outputActive)
+        assertEquals(PlayerEngineKind.MPV, player.snapshot.value.engineKind)
+        assertTrue(player.snapshot.value.autoFallbackToMpv)
+        assertEquals("设备硬解超限", player.snapshot.value.diagnosticDetail)
+        assertTrue(seen.none { it is PlayerEngineEvent.Failed })
+        mpv.send(PlayerEngineEvent.Failed(94, "DECODE_FAILED", "MPV 解码失败"))
+        assertEquals(PlaybackPhase.FAILED, player.snapshot.value.phase)
+        assertEquals("MPV 解码失败", player.snapshot.value.diagnosticDetail)
+        assertEquals("MPV 解码失败", (seen.last() as PlayerEngineEvent.Failed).message)
+
+        player.switchEngine(PlayerEngineKind.EXO)
+        assertEquals(PlayerEngineKind.EXO, player.snapshot.value.engineKind)
+        assertFalse(player.snapshot.value.autoFallbackToMpv)
+        assertNull(player.snapshot.value.diagnosticDetail)
+        exo.send(progress(94, window = SeekWindow(0, 60_000)))
+        assertEquals(listOf(23_000L), exo.seeks)
+        exo.send(PlayerEngineEvent.Failed(94, "DECODE_FAILED", "EXO 重试失败"))
+        assertEquals(PlaybackPhase.FAILED, player.snapshot.value.phase)
+        assertEquals(1, calls.count { it == "mpv:load:94" })
+        player.load(request)
+        exo.send(PlayerEngineEvent.Failed(94, "DECODE_FAILED", "EXO 新请求失败"))
+        assertEquals(2, calls.count { it == "mpv:load:94" })
+    }
+
+    @Test
+    fun timeoutBeforeFirstFrameFallsBackButTimeoutAfterSeekIsReported() {
+        player.load(spec(95).copy(startPositionMs = 4_000))
+        player.setSpeed(2f)
+        player.pause()
+        exo.send(PlayerEngineEvent.Failed(95, "TIMEOUT", "等待播放器操作超时"))
+        assertEquals(4_000L, mpv.lastSpec?.startPositionMs)
+        assertEquals(2f, mpv.speedApplied)
+        assertTrue(player.snapshot.value.autoFallbackToMpv)
+        assertFalse(mpv.outputActive)
+
+        player.switchEngine(PlayerEngineKind.EXO)
+        player.load(spec(96))
+        exo.send(progress(96, window = SeekWindow(0, 60_000)))
+        exo.send(PlayerEngineEvent.FirstFrameRendered(96))
+        player.seekTo(500)
+        exo.send(PlayerEngineEvent.Failed(96, "TIMEOUT", "定位超时"))
+        assertEquals(PlayerEngineKind.EXO, player.snapshot.value.engineKind)
+        assertEquals("TIMEOUT", player.snapshot.value.errorCode)
+        assertFalse(player.snapshot.value.autoFallbackToMpv)
+    }
+
+    @Test
+    fun exoClassifiesPlayerTimeoutDecodeLimitAndNestedCodecCause() {
+        val detach = ExoTimeoutException(ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)
+        val nestedCodec = IllegalStateException(RuntimeException("MediaCodec NoSupport dvhe https://secret"))
+        assertEquals("TIMEOUT", exoPlaybackFailure(PlaybackException.ERROR_CODE_TIMEOUT, null, DeliveryMode.DIRECT).code)
+        assertTrue(exoPlaybackFailure(1000, detach, DeliveryMode.DIRECT).detail.contains("表面"))
+        val capability = exoPlaybackFailure(PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES, null, DeliveryMode.DIRECT)
+        assertEquals("PLAYBACK_UNSUPPORTED", capability.code)
+        val diagnostic = exoPlaybackFailure(1000, nestedCodec, DeliveryMode.DIRECT)
+        assertEquals("PLAYBACK_UNSUPPORTED", diagnostic.code)
+        assertFalse(diagnostic.detail.contains("secret"))
+    }
+
+    @Test
+    fun exoClassifiesHttpFailuresAndOnlyShowsKnownProxyDiagnostics() {
+        val header = "x-iris-proxy-diagnostic"
+        val gateway = httpPlaybackFailure(502, mapOf(header to listOf("upstream_timeout")), DeliveryMode.LOOPBACK_PROXY)
+        val forbidden = httpPlaybackFailure(403, mapOf(header to listOf("Cookie: private; https://user:pass@example.invalid/token")), DeliveryMode.LOOPBACK_PROXY)
+        assertEquals("SITE_UNAVAILABLE", gateway.code)
+        assertTrue(gateway.detail.contains("502") && gateway.detail.contains("代理读取上游超时"))
+        assertEquals("AUTH_REQUIRED", forbidden.code)
+        assertTrue(forbidden.detail.contains("403"))
+        assertFalse(listOf("Cookie", "private", "https://", "user:pass", "token").any { it in forbidden.detail })
+        assertEquals("INVALID_INPUT", httpPlaybackFailure(404, emptyMap(), DeliveryMode.DIRECT).code)
+        assertTrue(httpPlaybackFailure(416, emptyMap(), DeliveryMode.DIRECT).detail.contains("字节范围"))
+    }
+
+    @Test
+    fun containerParsingFailureBeforeFirstFrameFallsBackOnceAndRespectsPostFrameGuard() {
+        assertEquals("PARSING_CONTAINER_MALFORMED", exoPlaybackFailure(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED, null, DeliveryMode.LOOPBACK_PROXY).code)
+        assertEquals("PARSING_CONTAINER_UNSUPPORTED", exoPlaybackFailure(PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED, null, DeliveryMode.LOOPBACK_PROXY).code)
+        assertEquals("INVALID_INPUT", exoPlaybackFailure(PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED, null, DeliveryMode.LOOPBACK_PROXY).code)
+        val request = spec(97).copy(startPositionMs = 12_000, delivery = DeliveryMode.LOOPBACK_PROXY)
+        val seen = mutableListOf<PlayerEngineEvent>()
+        scope.launch { player.events.collect { seen += it } }
+        player.load(request); player.setSpeed(1.25f)
+        exo.send(PlayerEngineEvent.Failed(97, "PARSING_CONTAINER_MALFORMED", "EXO 无法解析当前媒体封装格式"))
+        assertEquals(PlayerEngineKind.MPV, player.snapshot.value.engineKind); assertEquals(request, mpv.lastSpec); assertEquals(1.25f, mpv.speedApplied)
+        assertTrue(player.snapshot.value.autoFallbackToMpv && seen.none { it is PlayerEngineEvent.Failed })
+        player.switchEngine(PlayerEngineKind.EXO)
+        exo.send(PlayerEngineEvent.Failed(97, "PARSING_CONTAINER_MALFORMED", "EXO 二次解析失败"))
+        assertEquals(PlayerEngineKind.EXO, player.snapshot.value.engineKind); assertEquals(PlaybackPhase.FAILED, player.snapshot.value.phase); assertEquals(1, calls.count { it == "mpv:load:97" })
+        player.load(spec(98).copy(delivery = DeliveryMode.LOOPBACK_PROXY))
+        exo.send(PlayerEngineEvent.Failed(98, "PARSING_CONTAINER_UNSUPPORTED", "EXO 不支持当前媒体封装格式"))
+        assertEquals(PlayerEngineKind.MPV, player.snapshot.value.engineKind); assertTrue(player.snapshot.value.autoFallbackToMpv)
+        player.switchEngine(PlayerEngineKind.EXO); player.load(spec(99).copy(delivery = DeliveryMode.LOOPBACK_PROXY))
+        exo.send(PlayerEngineEvent.FirstFrameRendered(99))
+        exo.send(PlayerEngineEvent.Failed(99, "PARSING_CONTAINER_MALFORMED", "首帧后封装错误"))
+        assertEquals(PlayerEngineKind.EXO, player.snapshot.value.engineKind); assertEquals("PARSING_CONTAINER_MALFORMED", player.snapshot.value.errorCode); assertFalse(player.snapshot.value.autoFallbackToMpv)
+    }
+
+    @Test
+    fun localVideoBypassesProxyAndSwitchesExternalWebVttInPlace() {
+        val video = "content://media/external/video/1"
+        player.load(spec(90).copy(uri = video, delivery = DeliveryMode.LOOPBACK_PROXY, headers = mapOf("X-Test" to "value")))
+        assertEquals(DeliveryMode.LOCAL_FILE, exo.lastSpec?.delivery)
+        assertEquals(video, exo.lastSpec?.uri)
+        assertTrue(exo.lastSpec!!.headers.isEmpty())
+        exo.send(progress(90, 15_000, SeekWindow(0, 60_000)))
+        exo.send(PlayerEngineEvent.FirstFrameRendered(90))
+        val subtitle = SubtitleSpec("s1", "WebVTT", "content://documents/document/42")
+        assertTrue(player.attachExternalSubtitle(subtitle))
+        val attached = player.snapshot.value.externalSubtitle!!
+        assertEquals(MimeTypes.TEXT_VTT, attached.mimeType)
+        assertTrue(player.snapshot.value.externalSubtitleVisible)
+        player.setExternalSubtitleVisible(false)
+        assertFalse(player.snapshot.value.externalSubtitleVisible)
+        player.setExternalSubtitleVisible(true)
+        assertFalse(player.attachExternalSubtitle(subtitle.copy(uri = "https://example.invalid/demo.vtt")))
+        assertTrue(player.attachExternalSubtitle(subtitle.copy(uri = "file:///video/demo.vtt")))
+        player.subtitleReadFailed(attached)
+        assertEquals("file:///video/demo.vtt", player.snapshot.value.externalSubtitle?.uri)
+        player.clearExternalSubtitles()
+        assertNull(player.snapshot.value.externalSubtitle)
+        assertFalse(player.snapshot.value.externalSubtitleVisible)
+        assertEquals(15_000L, player.snapshot.value.positionMs)
+        assertTrue(player.snapshot.value.hasConfirmedFirstFrame)
+        assertEquals(1, calls.count { it.contains(":load:") })
+        player.seekBy(-10_000)
+        player.seekBy(10_000)
+        assertEquals(listOf(5_000L, 15_000L), exo.seeks)
+        player.load(spec(91).copy(uri = "file:///video/demo.mp4"))
+        assertEquals(DeliveryMode.LOCAL_FILE, exo.lastSpec?.delivery)
+    }
+
+    @Test
+    fun mutePreservesLevelAndAspectWhileSwitchingOutput() {
+        player.load(spec(92))
+        player.setVolume(1.2f)
+        assertEquals(1f, player.snapshot.value.volume)
+        player.setMuted(true)
+        player.setVolume(0.4f)
+        assertEquals(0f, exo.volumeApplied)
+        assertTrue(player.snapshot.value.muted)
+        player.setAspectRatioMode(VideoAspectMode.RATIO_2_39_1)
+        player.switchEngine(PlayerEngineKind.MPV)
+        assertEquals(0f, mpv.volumeApplied)
+        assertEquals(VideoAspectMode.RATIO_239, player.snapshot.value.aspectRatioMode)
+        player.setMuted(false)
+        assertEquals(0.4f, mpv.volumeApplied)
+        assertFalse(player.snapshot.value.muted)
+    }
+
+    @Test
+    fun bufferedFeedbackCannotEscapeSameIdReloadOrEngineHandoff() {
+        val gate = CompletableDeferred<Unit>()
+        val seen = mutableListOf<PlayerEngineEvent>()
+        scope.launch { player.events.collect { seen += it; gate.await() } }
+        val request = spec(93)
+        player.load(request)
+        exo.send(progress(93, 100))
+        exo.send(PlayerEngineEvent.Failed(93, "OLD", "retired"))
+        player.load(request)
+        exo.send(PlayerEngineEvent.SurfaceChanged(93, "HDR10"))
+        player.switchEngine(PlayerEngineKind.MPV)
+        mpv.send(progress(93, 300))
+        gate.complete(Unit)
+        assertEquals(listOf(progress(93, 100), progress(93, 300)), seen)
+        assertEquals(300L, player.snapshot.value.positionMs)
+        assertNull(player.snapshot.value.errorCode)
+        assertFalse(player.snapshot.value.isHardwareProtectedSurface)
+    }
+
     private fun spec(id: Long) = PlaybackMediaSpec(id, "https://example.invalid/video", DeliveryMode.DIRECT)
 
     private fun progress(id: Long, positionMs: Long = 0, window: SeekWindow? = null) =
@@ -229,8 +477,10 @@ class PlayerCoreUnitTest {
         override fun play() { outputActive = true }
         override fun pause() { outputActive = false }
         override fun seekTo(positionMs: Long) { seeks.add(positionMs) }
-        override fun setSpeed(speed: Float) = Unit
-        override fun setVolume(volume: Float) = Unit
+        var speedApplied = 1f
+        var volumeApplied = 1f
+        override fun setSpeed(speed: Float) { speedApplied = speed }
+        override fun setVolume(volume: Float) { volumeApplied = volume }
         override fun setAspectMode(mode: VideoAspectMode) { calls.add("$name:aspect:$mode") }
         override fun selectVideoTrack(id: String?) = Unit
         override fun selectAudioTrack(id: String?) = Unit

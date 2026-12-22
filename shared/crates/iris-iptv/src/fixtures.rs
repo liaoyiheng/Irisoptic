@@ -36,6 +36,7 @@ pub fn preview_sources() -> Vec<PreviewSource> {
                     name: name.into(),
                     playlist_url: format!("https://example.invalid/{path}"),
                     epg_url: None,
+                    epg_offset_hours: 0,
                     enabled: true,
                     updated_at_ms: 1,
                 },

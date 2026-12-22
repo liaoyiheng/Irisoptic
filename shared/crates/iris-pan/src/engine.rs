@@ -13,6 +13,8 @@ use crate::{
     drivers::all_drivers,
 };
 
+mod native_login;
+pub use native_login::PanSmsSendResult;
 mod selection;
 pub use selection::PanSelection;
 
@@ -214,8 +216,17 @@ pub(crate) fn pan_error(error: PanError) -> IrisError {
     let code = error.error_code();
     let message = match code {
         ErrorCode::PanAuthRequired => "需要授权网盘账户",
+        ErrorCode::PanAuthExpired if error.message() == crate::drivers::xunlei_auth::CHALLENGE => {
+            crate::drivers::xunlei_auth::CHALLENGE
+        }
         ErrorCode::PanAuthExpired => "网盘登录凭据已失效",
         ErrorCode::PanPermissionDenied => "网盘拒绝当前操作",
+        ErrorCode::SharePasswordRequired => "请输入正确的分享提取码",
+        ErrorCode::PanQuotaFull
+            if error.pan() == Some("115") && error.message() == crate::drivers::VIP_QUOTA =>
+        {
+            crate::drivers::VIP_QUOTA
+        }
         ErrorCode::PanQuotaFull => "网盘空间不足",
         ErrorCode::ShareInvalid => "网盘分享或指定文件不可用",
         ErrorCode::Cancelled => "网盘请求已取消",

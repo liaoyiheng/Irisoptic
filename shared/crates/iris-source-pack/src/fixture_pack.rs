@@ -20,7 +20,7 @@ impl Default for FixturePack {
     fn default() -> Self {
         let bundle = BUNDLE.as_bytes().to_vec();
         let sites = serde_json::to_vec(&json!({"sites":[
-            {"key":"sample","name":"样本站","searchable":true},
+            {"key":"sample","name":"样本站","tier":1,"capabilities":{"search":true,"detail":true,"play":true}},
             {"key":"a","name":"A","searchable":true},
             {"key":"b","name":"B","searchable":true},
             {"key":"c","name":"C","searchable":true},
@@ -37,15 +37,21 @@ impl Default for FixturePack {
             name: "联调样本".into(),
             version: "2026.12.1".into(),
             requires: Vec::new(),
+            host_api_version: None,
+            published_at: None,
+            release_notes: None,
             bundle: BundleArtifact {
                 url: "./2026.12.1/bundle.js".into(),
                 sha256: hex::encode(Sha256::digest(&bundle)),
                 size: bundle.len() as u64,
+                md5: None,
             },
             sites_config: SitesConfigArtifact {
                 url: "./2026.12.1/sites.json".into(),
                 sha256: hex::encode(Sha256::digest(&sites)),
                 version: "7".into(),
+                md5: None,
+                size: Some(sites.len() as u64),
             },
         };
         Self {

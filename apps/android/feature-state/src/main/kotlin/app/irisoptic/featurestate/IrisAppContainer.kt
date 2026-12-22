@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import app.irisoptic.corebridge.*
 import app.irisoptic.player.engine.UnifiedIrisPlayerController
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
@@ -46,7 +52,7 @@ class IrisAppContainer(
     val catalog = CatalogPresenter(runtime)
     val settings = SettingsPresenter(runtime, playback)
     val sourceSearch = SourceSearchPresenter(runtime, playback) { settings.refresh() }
-    val library = LibraryPresenter(runtime, playback)
+    val library = LibraryPresenter(runtime, playback) { key, detail -> sourceSearch.cacheDetail(key, detail) }
     val live = LivePresenter(runtime, playback)
     val iptv = IptvPresenter(runtime, playback)
     val cast = CastPresenter(runtime, playback, canSend, canReceive, onTakeover = {
@@ -55,40 +61,118 @@ class IrisAppContainer(
         live.stopRoom()
     })
     private val incoming = Channel<String>(Channel.UNLIMITED)
+    private var eventJob: Job? = null
+    private var prewarmJob: Job? = null
     private var subscription: Long? = null
     private var initialized = false
     private var closed = false
 
-    init { playback.onThumbnailBound = library::refreshHistory }
+    init {
+        playback.onThumbnailBound = library::refreshHistory
+        settings.onPacksChanged = ::packsChanged
+        sourceSearch.onPacksChanged = ::syncAfterPackChange
+        settings.onCatalogChanged = catalog::invalidateForConfigChange
+        settings.onPanChanged = sourceSearch::onPanCredentialsChanged
+        settings.onClearCaches = {
+            catalog.invalidateForConfigChange()
+            sourceSearch.clearDetailCache()
+        }
+        settings.onRestore = {
+            library.refresh()
+            catalog.invalidateForConfigChange()
+            packsChanged()
+            live.syncFollowedAnchors(force = true)
+            iptv.load(restore = false, forceRefresh = true)
+            iptv.syncFavoriteChannels(force = true)
+        }
+    }
+
+    private fun packsChanged() {
+        sourceSearch.invalidatePackAndResults()
+        syncAfterPackChange()
+    }
+
+    private fun syncAfterPackChange() {
+        library.cancelResume()
+        settings.refreshSourcePacks()
+    }
 
     fun initialize() {
-        if (initialized) return
+        if (initialized || closed) return
         initialized = true
-        runtime.launch {
-            if (!settings.refreshCore()) return@launch
+        eventJob = scope.launch {
+            if (!settings.refreshCore() || closed) return@launch
             subscription = core.subscribeEvents { incoming.trySend(it) }
-            playback.loadPreferences()
-            catalog.loadDrama()
-            catalog.loadAnime(silent = true)
-            library.refreshHistory()
-            library.refreshFavorites()
-            sourceSearch.loadPack(autoCheckUpdate = true)
-            live.refreshAccounts()
-            for (raw in incoming) {
-                val event = try {
-                    runtime.offMain { Json.parseToJsonElement(raw).asObject() }
-                } catch (_: IllegalArgumentException) {
-                    continue
-                }
-                routeEvent(event)
+            launch(start = CoroutineStart.UNDISPATCHED) { consumeEvents() }
+
+            // The preview gateway exposes the legacy catalog home and missing-key state.
+            if (settings.state.value.preview) catalog.loadDrama() else catalog.loadMovieShelves()
+            launch { playback.loadPreferences() }
+            prewarmJob = scope.launch {
+                delay(250L)
+                supervisorScope { prewarmTabs() }
             }
         }
     }
 
+    private suspend fun consumeEvents() {
+        for (raw in incoming) {
+            val event = try {
+                runtime.offMain { Json.parseToJsonElement(raw).asObject() }
+            } catch (_: IllegalArgumentException) {
+                continue
+            }
+            routeEvent(event)
+        }
+    }
+
+    private fun CoroutineScope.prewarmTabs() {
+        // Stage 1: skip tabs the user has already opened during startup.
+        launch {
+            if (!settings.state.value.preview && catalog.state.value.tvShelves.isEmpty()) catalog.loadTvShelves()
+        }
+        launch {
+            val state = catalog.state.value
+            if (!state.loadingAnime && state.anime.isEmpty() && state.calendar.isEmpty()) catalog.loadAnime(silent = true)
+        }
+        launch {
+            val state = live.state.value
+            if (!state.loadingRooms && state.platform == null && state.rooms.isEmpty() && state.platforms.isEmpty()) {
+                live.loadHome(autoplay = false)
+            }
+        }
+        launch { live.refreshAccounts() }
+        launch { live.syncFollowedAnchors() }
+        launch {
+            val state = iptv.state.value
+            if (!state.loading && state.sources.isEmpty() && state.snapshots.isEmpty()) iptv.load(restore = false)
+        }
+        launch { iptv.syncFavoriteChannels() }
+        launch { library.refreshHistory() }
+        launch { library.refreshFavorites() }
+        launch { sourceSearch.loadPack(autoCheckUpdate = true) }
+    }
+
     private fun routeEvent(event: JsonObject) {
         when (event.text("kind")) {
-            "library_changed" -> if (event.text("collection") == "watch_history") library.refreshHistory() else library.refreshFavorites()
+            "pan_auth_changed" -> {
+                sourceSearch.onPanCredentialsChanged()
+                runtime.launch { settings.refreshPanAccounts() }
+            }
+            "library_changed" -> when (event.text("collection")) {
+                "watch_history" -> library.refreshHistory()
+                "followed_anchors" -> {
+                    library.refreshFollowedAnchors()
+                    live.syncFollowedAnchors(force = true)
+                }
+                "favorite_channels" -> {
+                    library.refreshFavoriteChannels()
+                    iptv.syncFavoriteChannels(force = true)
+                }
+                else -> library.refreshFavorites()
+            }
             "live_danmaku" -> live.acceptDanmaku(event)
+            "torrent_stats" -> playback.acceptTorrentStats(event)
             "lan_cast_command" -> cast.handleIncomingCastCommand(event)
             "search_input_accepted" -> cast.handleSearchInputAccepted(event)
         }
@@ -130,16 +214,36 @@ class IrisAppContainer(
     override fun close() {
         if (closed) return
         closed = true
+        prewarmJob?.cancel()
         clearError()
         dismissToast()
         sourceSearch.cancelSearch()
         library.cancelResume()
         iptv.cancelPendingSelection()
-        subscription?.let(core::unsubscribeEvents)
+        eventJob?.cancel()
         incoming.cancel()
-        scope.cancel()
+
+        // stopRoom launches its native teardown in the presenter scope and returns Unit.
+        val scopeJob = scope.coroutineContext[Job]
+        val beforeStop = scopeJob?.children?.toSet().orEmpty()
+        live.stopRoom()
+        val liveStops = scopeJob?.children?.filterNot { it in beforeStop }?.toList().orEmpty()
+        val stops = liveStops + listOfNotNull(eventJob, cast.stopReceiver(), cast.stopSearchInput())
+        CoroutineScope(scope.coroutineContext.minusKey(Job)).launch {
+            try {
+                withTimeoutOrNull(5_000L) { stops.joinAll() }
+            } finally {
+                scope.cancel()
+                withContext(Dispatchers.IO) {
+                    try {
+                        subscription?.let(core::unsubscribeEvents)
+                    } finally {
+                        core.close()
+                    }
+                }
+            }
+        }
         controller?.release()
-        core.close()
     }
 }
 

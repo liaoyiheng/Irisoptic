@@ -128,3 +128,8 @@ pub(crate) fn val_str(val: Option<&Value>) -> Option<&str> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
+
+fn check_drive_response(status: u16, json: &Value, context: &str) -> Result<(), PanError> {
+    super::check_share_password(PAN_ID, json)?;
+    check_xunlei_resp(status, json, context)
+}

@@ -13,6 +13,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -26,6 +29,7 @@ import java.io.Reader
 
 private const val SCROLL_DURATION_MS = 8_000L
 private const val FIXED_DURATION_MS = 4_000L
+private const val TEXT_CACHE_SIZE = 128
 
 enum class DanmakuMode { SCROLL, BOTTOM, TOP }
 
@@ -60,14 +64,30 @@ class DanmakuState private constructor(
 
     fun setEnabled(enabled: Boolean): DanmakuState = DanmakuState(requestId, enabled, entries)
 
-    internal fun visible(requestId: Long, positionMs: Long, speedFactor: Float): Sequence<Entry> {
-        if (!enabled || this.requestId != requestId) return emptySequence()
+    internal fun visible(requestId: Long, positionMs: Long, speedFactor: Float): Sequence<Entry> = sequence {
+        forEachVisible(requestId, positionMs, speedFactor) { yield(it) }
+    }
+
+    internal inline fun forEachVisible(
+        requestId: Long,
+        positionMs: Long,
+        speedFactor: Float,
+        draw: (Entry) -> Unit,
+    ) {
+        if (!enabled || this.requestId != requestId) return
         val start = positionMs - (SCROLL_DURATION_MS.toDouble() / speedFactor).toLong()
-        val index = entries.binarySearchBy(start) { it.comment.positionMs }
-        var first = if (index < 0) -index - 1 else index
-        while (first > 0 && entries[first - 1].comment.positionMs == start) first--
-        return entries.subList(first, entries.size).asSequence().takeWhile { it.comment.positionMs <= positionMs }
-            .filter { (positionMs - it.comment.positionMs) * speedFactor < it.durationMs }
+        var first = 0
+        var end = entries.size
+        while (first < end) {
+            val middle = first + (end - first) / 2
+            if (entries[middle].comment.positionMs < start) first = middle + 1 else end = middle
+        }
+        while (first < entries.size) {
+            val entry = entries[first++]
+            val timestamp = entry.comment.positionMs
+            if (timestamp > positionMs) break
+            if ((positionMs - timestamp) * speedFactor < entry.durationMs) draw(entry)
+        }
     }
 
     companion object {
@@ -109,24 +129,31 @@ fun IrisDanmakuOverlay(
     styleConfig: DanmakuStyleConfig = DanmakuStyleConfig(),
 ) {
     if (!state.enabled || state.isEmpty || state.requestId != playback.requestId || !playback.hasConfirmedFirstFrame) return
-    val measurer = rememberTextMeasurer()
+    val measurer = rememberTextMeasurer(cacheSize = 128)
     val elapsedMs = danmakuElapsed(playback)
     val font = styleConfig.fontSizeSp.takeIf { it.isFinite() && it > 0f } ?: 17f
     val opacity = styleConfig.opacity.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0.9f
     val area = styleConfig.areaRatio.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0.75f
     val speed = styleConfig.speedFactor.takeIf { it.isFinite() && it > 0f } ?: 1f
     val style = remember(font) { TextStyle(fontSize = font.sp, shadow = Shadow(Color.Black, Offset(1f, 1f), 3f)) }
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val layouts = remember(measurer, style, density, layoutDirection) { DanmakuTextLayouts() }
+    val occupied = remember { DanmakuLaneOccupancy() }
     Canvas(modifier.clipToBounds()) {
         val positionMs = playback.positionMs + elapsedMs.longValue
         val laneHeight = font.sp.toPx() + 9.dp.toPx()
         val visibleHeight = minOf(size.height * area, size.height - subtitleInset.toPx()).coerceAtLeast(0f)
         val lanes = (visibleHeight / laneHeight).toInt()
         if (lanes == 0 || opacity == 0f) return@Canvas
-        val occupied = mutableMapOf<Int, MutableList<ClosedFloatingPointRange<Float>>>()
-        for (entry in state.visible(playback.requestId, positionMs, speed)) {
+        occupied.reset(lanes)
+        state.forEachVisible(playback.requestId, positionMs, speed) { entry ->
             val comment = entry.comment
-            val lane = laneFor(comment.mode, entry.index, lanes) ?: continue
-            val layout = measurer.measure(comment.text, style, softWrap = false, maxLines = 1)
+            val lane = laneFor(comment.mode, entry.index, lanes)
+            if (lane < 0) return@forEachVisible
+            val layout = layouts.getOrPut(comment.text) {
+                measurer.measure(comment.text, style, softWrap = false, maxLines = 1)
+            }
             val width = layout.size.width.toFloat()
             val x = if (comment.mode == DanmakuMode.SCROLL) {
                 val elapsed = (positionMs - comment.positionMs) * speed / entry.durationMs
@@ -134,15 +161,53 @@ fun IrisDanmakuOverlay(
             } else {
                 (size.width - width) / 2
             }
-            val spans = occupied.getOrPut(lane) { mutableListOf() }
-            if (spans.any { x < it.endInclusive && x + width > it.start }) continue
-            spans.add(x..(x + width))
+            if (!occupied.tryOccupy(lane, x, x + width)) return@forEachVisible
             drawText(layout, color = Color(0xFF000000.toInt() or comment.rgb).copy(alpha = opacity), topLeft = Offset(x, lane * laneHeight))
         }
     }
 }
 
-private fun laneFor(mode: DanmakuMode, index: Int, lanes: Int): Int? {
+// Keep full results so repeated strings can bypass TextMeasurer input creation and result copies.
+private class DanmakuTextLayouts : LinkedHashMap<String, TextLayoutResult>(TEXT_CACHE_SIZE, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextLayoutResult>): Boolean =
+        size > TEXT_CACHE_SIZE
+}
+
+internal class DanmakuLaneOccupancy {
+    private var laneHeads = IntArray(0)
+    private var next = IntArray(64)
+    private var leftEdges = FloatArray(64)
+    private var rightEdges = FloatArray(64)
+    private var spanCount = 0
+
+    fun reset(lanes: Int) {
+        if (lanes > laneHeads.size) laneHeads = IntArray(lanes)
+        laneHeads.fill(-1, toIndex = lanes)
+        spanCount = 0
+    }
+
+    fun tryOccupy(lane: Int, left: Float, right: Float): Boolean {
+        var span = laneHeads[lane]
+        while (span >= 0) {
+            if (left < rightEdges[span] && right > leftEdges[span]) return false
+            span = next[span]
+        }
+        if (spanCount == next.size) {
+            val capacity = next.size * 2
+            next = next.copyOf(capacity)
+            leftEdges = leftEdges.copyOf(capacity)
+            rightEdges = rightEdges.copyOf(capacity)
+        }
+        val slot = spanCount++
+        leftEdges[slot] = left
+        rightEdges[slot] = right
+        next[slot] = laneHeads[lane]
+        laneHeads[lane] = slot
+        return true
+    }
+}
+
+private fun laneFor(mode: DanmakuMode, index: Int, lanes: Int): Int {
     val fixedLanes = if (lanes >= 5) (lanes / 5).coerceAtLeast(1) else 0
     return when (mode) {
         DanmakuMode.TOP -> if (fixedLanes == 0) 0 else index % fixedLanes
@@ -150,7 +215,7 @@ private fun laneFor(mode: DanmakuMode, index: Int, lanes: Int): Int? {
         DanmakuMode.SCROLL -> {
             val first = if (fixedLanes == 0 && lanes >= 3) 1 else fixedLanes
             val count = lanes - 2 * first
-            if (count > 0) first + index % count else null
+            if (count > 0) first + index % count else -1
         }
     }
 }

@@ -1,12 +1,12 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
 use iris_model::{
     CancellationToken, ErrorCode, IrisError, MediaKey, PageResult, RankedSearchHit, SearchCard,
-    SiteSearchEvent, SiteSearchStatus, SourceSite, VodPackIdentity,
+    SiteSearchEvent, SiteSearchItem, SiteSearchStatus, SourceSite, VodPackIdentity,
 };
 use parking_lot::Mutex;
 use tokio::{
@@ -18,6 +18,8 @@ use crate::{manager::ActivePack, runtime::script_error};
 
 mod adapter;
 mod ranking;
+#[cfg(test)]
+mod tests;
 
 pub use adapter::SearchAdapter;
 pub use ranking::title_tier;
@@ -32,7 +34,7 @@ pub struct SearchCoordinator {
 #[derive(Default)]
 struct Current {
     generation: u64,
-    cancel: Option<CancellationToken>,
+    job: Weak<SearchJob>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +85,15 @@ impl SearchCoordinator {
         }
     }
 
+    /// Schedule on the live event stream while its receiver is owned by a collector.
+    /// After SearchFinished, use the completed SearchHandle instead.
+    pub fn retry_site(&self, request_id: u64, site_key: &str) -> bool {
+        let job = self.current.lock().job.upgrade();
+        job.is_some_and(|job| {
+            job.request_id == request_id && job.retry_failed(Some(site_key), true)
+        })
+    }
+
     pub fn submit(&self, pack: Arc<ActivePack>, query: String, quick: bool) -> SearchHandle {
         self.submit_with_adapter(
             pack.identity.clone(),
@@ -106,8 +117,7 @@ impl SearchCoordinator {
             .iter()
             .filter(|site| {
                 site.iris_meta.enabled
-                    && site.searchable
-                    && site.capabilities.search != Some(false)
+                    && site.capabilities.search.unwrap_or(site.searchable)
                     && site.capabilities.play != Some(false)
                     && seen.insert(site.key.as_str())
             })
@@ -133,18 +143,15 @@ impl SearchCoordinator {
                 .collect(),
         };
         let cancel = CancellationToken::new();
-        let request_id = {
-            let mut current = self.current.lock();
-            current.generation += 1;
-            if let Some(previous) = current.cancel.replace(cancel.clone()) {
-                previous.cancel();
-            }
-            current.generation
-        };
+        let mut current = self.current.lock();
+        current.generation += 1;
+        if let Some(previous) = current.job.upgrade() {
+            previous.cancel.cancel();
+        }
         let (send, events) = mpsc::unbounded_channel();
         let job = Arc::new(SearchJob {
             current: self.current.clone(),
-            request_id,
+            request_id: current.generation,
             identity,
             query,
             quick,
@@ -156,6 +163,8 @@ impl SearchCoordinator {
             state: Mutex::new(state),
             events: send,
         });
+        current.job = Arc::downgrade(&job);
+        drop(current);
         tokio::spawn(
             job.clone()
                 .run((0..job.sites.len()).map(|index| (index, 1)).collect()),
@@ -213,24 +222,16 @@ impl SearchHandle {
         hits
     }
 
+    pub fn retry_site(&self, site_key: &str) -> bool {
+        self.retry_failed(Some(site_key))
+    }
+
     pub fn retry_failed(&self, site_key: Option<&str>) -> bool {
-        self.schedule(|site| {
-            if site_key.is_some_and(|key| key != site.view.site_key) {
-                return None;
-            }
-            if matches!(
-                site.view.status,
-                Some(SiteSearchStatus::Failed { .. } | SiteSearchStatus::TimedOut)
-            ) {
-                Some(site.requested_page)
-            } else {
-                None
-            }
-        })
+        self.job.retry_failed(site_key, false)
     }
 
     pub fn next_page(&self, site_key: &str) -> bool {
-        self.schedule(|site| {
+        self.job.schedule(false, |site| {
             (site.view.site_key == site_key
                 && matches!(
                     site.view.status,
@@ -243,12 +244,33 @@ impl SearchHandle {
             .then(|| site.view.page + 1)
         })
     }
+}
 
-    fn schedule(&self, mut page: impl FnMut(&SiteState) -> Option<u32>) -> bool {
-        if !self.job.is_current() || self.job.cancel.is_cancelled() {
+impl SearchJob {
+    fn retry_failed(self: &Arc<Self>, site_key: Option<&str>, live_only: bool) -> bool {
+        self.schedule(live_only, |site| {
+            (site_key.is_none_or(|key| key == site.view.site_key)
+                && matches!(
+                    site.view.status,
+                    Some(SiteSearchStatus::Failed { .. } | SiteSearchStatus::TimedOut)
+                ))
+            .then_some(site.requested_page)
+        })
+    }
+
+    fn schedule(
+        self: &Arc<Self>,
+        live_only: bool,
+        mut page: impl FnMut(&SiteState) -> Option<u32>,
+    ) -> bool {
+        let current = self.current.lock();
+        if current.generation != self.request_id || self.cancel.is_cancelled() {
             return false;
         }
-        let mut state = self.job.state.lock();
+        let mut state = self.state.lock();
+        if live_only && !state.sites.iter().any(|site| site.pending) {
+            return false;
+        }
         let tasks: Vec<_> = state
             .sites
             .iter_mut()
@@ -266,7 +288,7 @@ impl SearchHandle {
         if tasks.is_empty() {
             return false;
         }
-        tokio::spawn(self.job.clone().run(tasks));
+        tokio::spawn(self.clone().run(tasks));
         true
     }
 }
@@ -370,15 +392,18 @@ impl SearchJob {
                     && card.media_key.site_key == site.view.site_key
                     && site.seen.insert(card.media_key.clone())
                 {
+                    let title_tier = title_tier(&self.query, &card.title);
                     site.view.items.push(RankedSearchHit {
-                        title_tier: title_tier(&self.query, &card.title),
+                        title_tier,
                         card: card.clone(),
                         arrival_seq,
                         item_index,
                     });
-                    items.push(card);
+                    items.push(SiteSearchItem { card, title_tier });
                 }
             }
+            items.sort_by_key(|item| item.title_tier);
+            site.view.items.sort_by_key(|hit| hit.title_tier);
             result.status = if site.view.items.is_empty() {
                 SiteSearchStatus::Empty
             } else {
@@ -391,7 +416,14 @@ impl SearchJob {
         }
         let _ = self.events.send(SiteSearchEvent::SiteFinished {
             request_id: self.request_id,
+            tier: self.sites[index].tier,
             site_key: site.view.site_key.clone(),
+            site_group: self.sites[index]
+                .iris_meta
+                .group
+                .clone()
+                .unwrap_or_default(),
+            best_tier: site.view.items.first().map_or(4, |hit| hit.title_tier),
             arrival_seq,
             status: result.status,
             elapsed_ms: result.elapsed_ms,

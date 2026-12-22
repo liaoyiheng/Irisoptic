@@ -1,34 +1,80 @@
 use std::collections::HashSet;
 
 use iris_model::CatalogTrailer;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{TmdbConfig, image};
 
-#[derive(Deserialize)]
-pub(super) struct RawImageSet {
-    #[serde(default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TmdbImage {
+    pub url: String,
+    pub file_path: String,
+    pub iso_639_1: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub aspect_ratio: Option<f64>,
+    pub vote_average: Option<f64>,
+    pub vote_count: Option<u32>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TmdbImages {
+    pub backdrops: Vec<TmdbImage>,
+    pub posters: Vec<TmdbImage>,
+    pub logos: Vec<TmdbImage>,
+    pub profiles: Vec<TmdbImage>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RawImageSet {
     backdrops: Vec<RawImage>,
-    #[serde(default)]
+    posters: Vec<RawImage>,
+    logos: Vec<RawImage>,
     profiles: Vec<RawImage>,
 }
 
 #[derive(Deserialize)]
 struct RawImage {
     file_path: Option<String>,
+    iso_639_1: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    aspect_ratio: Option<f64>,
+    vote_average: Option<f64>,
+    vote_count: Option<u32>,
 }
 
 impl RawImageSet {
-    pub(super) fn urls(self, config: &TmdbConfig) -> Vec<String> {
-        let mut seen = HashSet::new();
-        self.backdrops
-            .into_iter()
-            .map(|raw| ("w1280", raw))
-            .chain(self.profiles.into_iter().map(|raw| ("h632", raw)))
-            .filter_map(|(size, raw)| image(config, size, raw.file_path.as_deref()?))
-            .filter(|url| seen.insert(url.clone()))
-            .take(24)
-            .collect()
+    pub(crate) fn parse(self, config: &TmdbConfig) -> TmdbImages {
+        let group = |images: Vec<RawImage>, size: &str| {
+            let mut seen = HashSet::new();
+            images
+                .into_iter()
+                .filter_map(|raw| {
+                    let file_path = raw.file_path?;
+                    let url = image(config, size, &file_path)?;
+                    seen.insert(url.clone()).then_some(TmdbImage {
+                        url,
+                        file_path,
+                        iso_639_1: raw.iso_639_1,
+                        width: raw.width,
+                        height: raw.height,
+                        aspect_ratio: raw.aspect_ratio,
+                        vote_average: raw.vote_average,
+                        vote_count: raw.vote_count,
+                    })
+                })
+                .collect()
+        };
+        TmdbImages {
+            backdrops: group(self.backdrops, "w1280"),
+            posters: group(self.posters, "w780"),
+            logos: group(self.logos, "original"),
+            profiles: group(self.profiles, "h632"),
+        }
     }
 }
 

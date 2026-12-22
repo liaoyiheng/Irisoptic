@@ -295,7 +295,7 @@ async fn fetch_stoken(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| share_err(session.profile.pan, "分享 stoken 缺失或提取码无效"))
+        .ok_or_else(|| super::password_required(session.profile.pan))
 }
 
 async fn fetch_share_detail(

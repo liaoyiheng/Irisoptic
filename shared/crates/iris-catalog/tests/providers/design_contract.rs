@@ -88,17 +88,22 @@ async fn tmdb_media_uses_safe_ordered_capped_urls_and_date_fallbacks() {
     assert_eq!(series.air_date.as_deref(), Some("2026-10-02"));
     let actor = tmdb.detail(&key(CatalogKind::Person, "3")).await.unwrap();
     assert_eq!(actor.person.unwrap().biography.as_deref(), Some("Bio"));
-    assert_eq!(
-        actor.detail.stills,
-        ["https://image.tmdb.org/t/p/h632/profile.jpg"]
-    );
+    assert!(actor.detail.stills.is_empty());
+    assert!(actor.images.profiles[0].url.ends_with("/h632/profile.jpg"));
     let requests = http.requests();
-    let appends = [
-        "credits,recommendations,similar,images,videos",
-        "aggregate_credits,recommendations,similar,images,videos",
-        "combined_credits,images",
+    let detail_requests = [
+        (
+            "/3/movie/1",
+            "credits,recommendations,similar,images,videos,reviews",
+        ),
+        (
+            "/3/tv/2",
+            "aggregate_credits,recommendations,similar,images,videos,reviews",
+        ),
+        ("/3/person/3", "combined_credits,images"),
     ];
-    for (request, append) in requests.iter().zip(appends) {
+    for (path, append) in detail_requests {
+        let request = requests.iter().find(|request| request.path == path).unwrap();
         let query = params(&request.url);
         assert_eq!(query["include_image_language"], "zh,en,null");
         assert_eq!(query["append_to_response"], append);

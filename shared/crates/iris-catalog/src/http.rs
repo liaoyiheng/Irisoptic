@@ -91,19 +91,73 @@ fn retry_after(value: &str) -> Option<Duration> {
     Some(Duration::from_secs(seconds.div_ceil(1_000)))
 }
 
-pub(crate) fn image_url(base: &str, path: &str) -> Option<String> {
-    let segments = path.trim_start_matches('/').split('/');
-    if segments
-        .clone()
-        .any(|part| part.is_empty() || matches!(part, "." | ".."))
+pub(crate) fn image_base(input: &str) -> Result<String, IrisError> {
+    let url = absolute_image(input.trim(), true)
+        .ok_or_else(|| IrisError::invalid_input("Invalid image base URL"))?;
+    base_url(url.as_str())
+}
+
+fn absolute_image(input: &str, allow_local_http: bool) -> Option<Url> {
+    let mut url = if input.starts_with("//") {
+        Url::parse(&format!("https:{input}")).ok()?
+    } else {
+        Url::parse(input).ok()?
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
     {
         return None;
     }
-    let mut url = Url::parse(base).ok()?;
-    url.path_segments_mut()
-        .ok()?
-        .pop_if_empty()
-        .extend(segments);
+    let local = matches!(url.host_str()?, "127.0.0.1" | "localhost" | "10.0.2.2");
+    if url.scheme() == "http" && !(allow_local_http && local) {
+        url.set_scheme("https").ok()?;
+    }
+    Some(url)
+}
+
+pub(crate) fn image_url(base: Option<&str>, size: Option<&str>, path: &str) -> Option<String> {
+    let path = path.trim();
+    if path.is_empty() || path.contains('\\') {
+        return None;
+    }
+    let absolute = path.starts_with("//") || path.split('/').next()?.contains(':');
+    let source = if absolute {
+        let source = absolute_image(path, base.is_some())?;
+        // TMDB absolute URLs already include a size. Bangumi proxies replace the origin.
+        if size.is_some() || base.is_none() {
+            return Some(source.into());
+        }
+        Some(source)
+    } else {
+        None
+    };
+    let mut url = Url::parse(base.unwrap_or("https://lain.bgm.tv")).ok()?;
+    let (path, query) = match &source {
+        Some(source) => (source.path(), source.query()),
+        None => path
+            .split_once('?')
+            .map_or((path, None), |(p, q)| (p, Some(q))),
+    };
+    let mut target = url.path().trim_end_matches('/').to_owned();
+    for part in size
+        .into_iter()
+        .chain(path.split('/').filter(|s| !s.is_empty()))
+    {
+        if matches!(
+            part.to_ascii_lowercase().replace("%2e", ".").as_str(),
+            "." | ".."
+        ) {
+            return None;
+        }
+        target.push('/');
+        target.push_str(part);
+    }
+    if path.trim_matches('/').is_empty() {
+        return None;
+    }
+    url.set_path(&target);
+    url.set_query(query);
     Some(url.into())
 }
 

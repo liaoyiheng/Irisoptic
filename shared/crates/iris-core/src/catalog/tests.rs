@@ -1,21 +1,82 @@
 use std::{sync::Arc, time::Duration};
-
 use iris_model::{
     HttpFetcher, HttpMethod, HttpRequest, HttpResponse, MemorySecureStore, SecureStore,
 };
 use iris_net::{MockHttpFetcher, MockRoute};
 use tokio::sync::Barrier;
-
 use super::*;
 
-async fn call(core: &IrisCore, method: &str, params: Value) -> Value {
+#[path = "wave2_tests.rs"]
+mod wave2_tests;
+
+#[tokio::test]
+async fn tmdb_core_omits_appended_sections() {
+    let http = Arc::new(MockHttpFetcher::new());
+    let core = mock_core(http.clone(), true);
+    add(&http, HttpMethod::Get, "/3/movie/16", json!({"id":16,"title":"Film"}));
+    let key = json!({"provider":"tmdb","kind":"movie","id":"16"});
+    for params in [json!({"key":key}), key] {
+        let data = call(&core, "catalog.tmdb_detail_core", params).await;
+        assert_eq!(data["item"]["title"], "Film");
+    }
+    assert!(http.requests().iter().all(|r| r.path == "/3/movie/16" && !r.url.contains("append_to_response")));
+}
+
+#[tokio::test]
+async fn tmdb_discover_applies_catalog_preferences_without_reopening() {
+    let http = Arc::new(MockHttpFetcher::new());
+    let core = mock_core(http.clone(), true);
+    add(&http, HttpMethod::Get, "/3/discover/movie", json!({"page":1,"total_pages":1,"results":[]}));
+    let params = json!({"kind":"movie","filter":{"originalLanguage":"ja","extra":{"with_keywords":"42"}}});
+    call(&core, "catalog.tmdb_discover", params.clone()).await;
+    let prefs = json!({"language":"fr-FR","region":"US","certification":"PG-13","includeAdult":true});
+    call(&core, "settings.set", json!({"key":"catalogPreferences","value":prefs.to_string()})).await;
+    call(&core, "catalog.tmdb_discover", params).await;
+    let url = url::Url::parse(&http.requests()[1].url).unwrap();
+    let query: std::collections::BTreeMap<_, _> = url.query_pairs().collect();
+    for (key, value) in [("language", "fr-FR"), ("region", "US"), ("watch_region", "US"),
+        ("certification.lte", "PG-13"), ("certification_country", "US"), ("include_adult", "true"),
+        ("with_original_language", "ja"), ("with_keywords", "42")] {
+        assert_eq!(query.get(key).map(|actual| actual.as_ref()), Some(value), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn bangumi_core_only_reads_art_and_section_populates_it() {
+    let http = Arc::new(MockHttpFetcher::new());
+    let core = mock_core(http.clone(), true);
+    let params = json!({"id":"42","section":"tmdbArt"});
+    add(&http, HttpMethod::Get, "/v0/subjects/42", json!({"id":42,"type":2,"name":"星の旅","date":"2026-10-03","platform":"TV","eps":12}));
+    let first = call(&core, "catalog.bangumi_detail_core", params.clone()).await;
+    assert_eq!(first.get("tmdbArt"), Some(&Value::Null));
+    assert_eq!(http.requests().len(), 1);
+    let section = "catalog.bangumi_detail_section";
+    assert_eq!(call(&core, section, params.clone()).await, json!({"tmdbArt":null}));
+    add(&http, HttpMethod::Get, "/3/search/tv", json!({"page":1,"total_pages":1,"results":[{"id":73,"original_name":"星の旅","genre_ids":[16]}]}));
+    add(&http, HttpMethod::Get, "/3/tv/73", json!({"id":73,"original_name":"星の旅","first_air_date":"2026-10-03","seasons":[{"season_number":1,"episode_count":12,"air_date":"2026-10-03"}]}));
+    add(&http, HttpMethod::Get, "/3/tv/73/images", json!({"backdrops":[{"file_path":"/sky.jpg"}]}));
+    let art = call(&core, section, params.clone()).await;
+    assert_eq!(art["tmdbArt"]["status"], "matched", "{art}");
+    assert_eq!(call(&core, "catalog.bangumi_detail_core", params.clone()).await["tmdbArt"], art["tmdbArt"]);
+    let mut cached: Value = serde_json::from_str(&core.store.get_setting("bangumi.art.42").unwrap().unwrap()).unwrap();
+    for status in ["rejected", "noImages"] {
+        cached["result"]["status"] = json!(status);
+        core.store.set_setting("bangumi.art.42", &cached.to_string()).unwrap();
+        let detail = call(&core, "catalog.bangumi_detail_core", params.clone()).await;
+        assert_eq!(detail.get("tmdbArt"), Some(&Value::Null));
+        assert_eq!(detail["tmdbArtChecked"], true);
+    }
+    http.assert_requested(HttpMethod::Get, "/3/tv/73/images", 1);
+}
+
+pub(super) async fn call(core: &IrisCore, method: &str, params: Value) -> Value {
     let reply: Value =
         serde_json::from_str(&core.call_json(method, &params.to_string()).await).unwrap();
     assert_eq!(reply["ok"], true, "{method}: {reply}");
     reply["data"].clone()
 }
 
-fn add(http: &MockHttpFetcher, method: HttpMethod, path: &str, body: Value) {
+pub(super) fn add(http: &MockHttpFetcher, method: HttpMethod, path: &str, body: Value) {
     http.add_route(MockRoute::new(
         method,
         path,
@@ -23,7 +84,7 @@ fn add(http: &MockHttpFetcher, method: HttpMethod, path: &str, body: Value) {
     ));
 }
 
-fn mock_core(http: Arc<dyn HttpFetcher>, configured: bool) -> IrisCore {
+pub(super) fn mock_core(http: Arc<dyn HttpFetcher>, configured: bool) -> IrisCore {
     let secrets = Arc::new(MemorySecureStore::default());
     if configured {
         secrets
@@ -97,7 +158,7 @@ async fn tmdb_detail_serializes_provider_sections_at_the_top_level() {
         &http,
         HttpMethod::Get,
         "/3/tv/11",
-        json!({"id":11,"name":"TV","first_air_date":"2026-01-12","backdrop_path":"/scene.jpg","recommendations":{"results":[{"id":12,"name":"Next"}]},"similar":{"results":[{"id":13,"name":"Similar"}]},"seasons":[{"id":14,"season_number":1,"name":"Season One"}]}),
+        json!({"id":11,"name":"TV","first_air_date":"2026-01-12","backdrop_path":"/scene.jpg","reviews":{"results":[{"id":"review-1","author":"Critic","content":"Detailed review"}]},"episodes":[{"id":1101,"season_number":1,"episode_number":1,"name":"Pilot"}],"images":{"backdrops":[{"file_path":"/backdrop.jpg"}]},"recommendations":{"results":[{"id":12,"name":"Next"}]},"similar":{"results":[{"id":13,"name":"Similar"}]},"seasons":[{"id":14,"season_number":1,"name":"Season One"}]}),
     );
     add(
         &http,
@@ -113,10 +174,13 @@ async fn tmdb_detail_serializes_provider_sections_at_the_top_level() {
     );
     let series = call(&core, "catalog.tmdb_detail", json!({"id":"11","kind":"tv"})).await;
     assert_eq!(series["item"]["airDate"], "2026-01-12");
-    assert_eq!(series["stills"][0], series["backdropUrl"]);
+    assert_eq!(series["stills"][0], "https://image.tmdb.org/t/p/w1280/backdrop.jpg");
     assert_eq!(series["recommendations"][0]["title"], "Next");
     assert_eq!(series["similar"][0]["title"], "Similar");
     assert_eq!(series["seasons"][0]["number"], 1);
+    assert_eq!(series["reviews"][0]["id"], "review-1");
+    assert_eq!(series["episodes"][0]["episodeNumber"], 1);
+    assert!(series["images"]["backdrops"].is_array());
     assert_eq!(series["related"].as_array().unwrap().len(), 2);
     let actor = call(
         &core,
@@ -174,7 +238,8 @@ async fn bangumi_detail_serializes_subject_episodes_ratings_relations_and_partia
     );
     let detail = call(&core, "catalog.bangumi_detail", json!({"id":"20"})).await;
     assert_eq!(detail["airDate"], "2026-07-09");
-    assert_eq!(detail["backdropUrl"], "https://images.invalid/a.jpg");
+    assert_eq!(detail["item"]["posterUrl"], "https://images.invalid/a.jpg");
+    assert_eq!(detail.get("backdropUrl"), Some(&Value::Null));
     assert_eq!(detail["rank"], 10);
     assert_eq!(detail["item"]["rank"], 10);
     assert_eq!(detail["ratingCounts"], json!({"1":3,"10":21}));
@@ -226,32 +291,6 @@ fn assert_episode_request(http: &MockHttpFetcher, path: &str) {
     assert!(
         url.query_pairs()
             .any(|(key, value)| key == "limit" && value == "100")
-    );
-}
-
-#[tokio::test]
-async fn bangumi_browse_rpc_accepts_season_and_preserves_provider_cursor() {
-    let http = Arc::new(MockHttpFetcher::new());
-    let core = mock_core(http.clone(), false);
-    add(
-        &http,
-        HttpMethod::Get,
-        "/v0/subjects",
-        json!({"total":10,"offset":2,"limit":2,"data":[
-            {"id":1,"name":"Winter","date":"2026-03-31"},{"id":2,"name":"Spring","date":"2026-04-01"}
-        ]}),
-    );
-    let page = call(
-        &core,
-        "catalog.bangumi_browse",
-        json!({"season":"spring","offset":2,"limit":2}),
-    )
-    .await;
-    assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    assert_eq!(page["items"][0]["title"], "Spring");
-    assert_eq!(
-        (page["offset"].as_u64(), page["total"].as_u64()),
-        (Some(2), Some(10))
     );
 }
 

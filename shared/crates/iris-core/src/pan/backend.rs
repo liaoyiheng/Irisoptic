@@ -147,6 +147,8 @@ pub(super) fn account_value(pan: PanId, account_ref: Option<String>) -> Value {
         state,
         verified_at_ms: None,
     });
+    value["panId"] = json!(pan.as_str());
+    value["sourcePanId"] = json!(pan.source_pan_id());
     value["webLoginUrl"] = json!(web_login_url(pan));
     value["supportsQr"] = json!(caps.supports_qr() || caps.supports_device_code());
     value["manualHint"] = json!(manual_hint(pan));

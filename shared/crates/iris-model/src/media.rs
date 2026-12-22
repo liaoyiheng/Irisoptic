@@ -50,7 +50,14 @@ pub struct CatalogFavoriteRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WatchHistoryRecord {
+    pub file_id: Option<String>,
+    pub file_name: Option<String>,
+    pub season_number: Option<u32>,
+    pub episode_number: Option<u32>,
+    pub catalog_key: Option<crate::CatalogKey>,
+    #[serde(serialize_with = "crate::serialize_media_key")]
     pub media_key: MediaKey,
     pub title: String,
     pub poster_url: Option<String>,
@@ -108,6 +115,12 @@ pub struct PlayLine {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaDetail {
+    #[serde(default)]
+    pub pan: Option<String>,
+    #[serde(default)]
+    pub truncated: Option<bool>,
+    #[serde(default)]
+    pub notes: Option<String>,
     pub card: SearchCard,
     pub overview: Option<String>,
     pub lines: Vec<PlayLine>,
@@ -115,6 +128,10 @@ pub struct MediaDetail {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchCard {
+    #[serde(default, rename = "vodPicLandscape", alias = "vod_pic_landscape")]
+    pub vod_pic_landscape: Option<String>,
+    #[serde(default, rename = "vodPicHd", alias = "vod_pic_hd")]
+    pub vod_pic_hd: Option<String>,
     pub media_key: MediaKey,
     pub title: String,
     pub poster_url: Option<String>,

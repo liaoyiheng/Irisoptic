@@ -151,6 +151,9 @@ fn tmdb_details(movie: CatalogItem) -> Vec<TmdbDetail> {
         appearances: Vec::new(),
         collections: Vec::new(),
         seasons: Vec::new(),
+        episodes: Vec::new(),
+        reviews: Vec::new(),
+        images: Default::default(),
     };
     let mut item = fixture_item(
         CatalogProvider::Tmdb,
@@ -222,6 +225,8 @@ fn bangumi_details(anime: CatalogItem) -> (BangumiDetail, Vec<BangumiEntityDetai
     (
         BangumiDetail {
             detail,
+            platform: Some("TV".into()),
+            main_episode_count: Some(1),
             subject_type: Some(2),
             characters: vec![character],
             persons: vec![actor],

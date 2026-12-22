@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use super::{
     ALL_ROOMS, BilibiliAdapter, CATEGORY_ROOMS, RoomDetail, RoomStatus, http_status, id,
-    parse_room, parse_room_category, protocol, status, text,
+    normalize_image_url, parse_room, parse_room_category, protocol, status, text,
 };
 
 pub(super) const ROOM_LIST: &str = "/room/v3/area/getRoomList";
@@ -57,14 +57,20 @@ impl BilibiliAdapter {
         cancel: &CancellationToken,
     ) -> Result<RoomDetail, IrisError> {
         let row = self.data("/room/v1/Room/get_info", query, None, cancel).await?;
-        let mut detail = parse_room_detail(&row, None)?;
+        let mut detail = parse_room_detail(&row, &Value::Null)?;
         if let Some(uid) = id(&row["uid"])
             && let Ok(master) = self
                 .data("/live_user/v1/Master/info", &[("uid", &uid)], None, cancel)
                 .await
-            && let Some(anchor) = text(&master["info"]["uname"])
         {
-            detail.detail.room.anchor_name = anchor.to_owned();
+            let info = &master["info"];
+            let room = &mut detail.detail.room;
+            if let Some(anchor) = text(&info["uname"]) {
+                room.anchor_name = anchor.to_owned();
+            }
+            if let Some(avatar) = text(&info["face"]).and_then(normalize_image_url) {
+                room.anchor_avatar_url = Some(avatar);
+            }
         }
         Ok(detail)
     }
@@ -79,9 +85,9 @@ pub(super) fn use_room_detail_fallback(error: &IrisError) -> bool {
             == Some(-352)
 }
 
-pub(super) fn parse_room_detail(row: &Value, anchor: Option<&str>) -> Result<RoomDetail, IrisError> {
+pub(super) fn parse_room_detail(row: &Value, anchor: &Value) -> Result<RoomDetail, IrisError> {
     let status = status(row, RoomStatus::Unknown);
-    let room = parse_room(row, anchor, status)
+    let room = parse_room(row, text(&anchor["uname"]), text(&anchor["face"]), status)
         .ok_or_else(|| protocol("Missing Bilibili room identity"))?;
     Ok(RoomDetail {
         status,

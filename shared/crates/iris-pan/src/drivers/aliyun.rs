@@ -380,6 +380,7 @@ async fn post_authed_api(
 }
 
 fn check_aliyun_error(status: u16, json: &Value) -> Result<(), PanError> {
+    super::check_share_password("aliyun", json)?;
     let code = json.get("code").and_then(Value::as_str).unwrap_or("");
     let msg = json.get("message").and_then(Value::as_str).unwrap_or("");
     if (200..300).contains(&status) && code.is_empty() {
@@ -416,11 +417,7 @@ fn check_aliyun_error(status: u16, json: &Value) -> Result<(), PanError> {
     if status == 401 {
         return Err(auth_err("登录凭证已失效"));
     }
-    if status == 404
-        || code.contains("ShareLink")
-        || code.contains("NotFound.Share")
-        || code.contains("WrongPassword")
-    {
+    if status == 404 || code.contains("ShareLink") || code.contains("NotFound.Share") {
         return Err(share_err(if msg.is_empty() {
             "分享链接无效或密码错误"
         } else {

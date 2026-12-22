@@ -4,6 +4,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{LivePlatform, LiveRoomKey, MediaFormatHint};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PopularityKind {
+    OnlineViewers,
+    Heat,
+    Popularity,
+    #[default]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveCategory {
@@ -18,9 +28,17 @@ pub struct LiveRoomSummary {
     pub key: LiveRoomKey,
     pub title: String,
     pub anchor_name: String,
+    #[serde(default)]
+    pub anchor_avatar_url: Option<String>,
     pub cover_url: Option<String>,
     pub is_live: bool,
     pub viewer_count: Option<u64>,
+    #[serde(default)]
+    pub popularity_kind: PopularityKind,
+    #[serde(default)]
+    pub popularity_label: Option<String>,
+    #[serde(default)]
+    pub is_replay: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,13 +68,31 @@ pub struct LiveStreamCandidate {
     pub expires_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveDanmakuItem {
     pub text: String,
     pub sender: Option<String>,
     pub color_rgb: Option<u32>,
     pub received_at_ms: i64,
+    #[serde(default)]
+    pub super_chat: Option<LiveSuperChat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSuperChat {
+    pub id: Option<u64>,
+    pub uid: Option<u64>,
+    pub user: Option<String>,
+    pub avatar: Option<String>,
+    pub price_cny: Option<f64>,
+    pub message: String,
+    pub message_jpn: Option<String>,
+    pub duration_secs: Option<u64>,
+    pub background_color: Option<String>,
+    pub background_bottom_color: Option<String>,
+    pub start_time_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -23,7 +23,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CatalogLiveGenerationTest {
-    @Test fun supersedingDiscoverAndDramaKeepsLoadingTrueUntilLatestCompletes() = runTest {
+    @Test fun discoverSupersedesStaleRequestWhileDramaSharesInFlightRequest() = runTest {
         val latestDiscover = listOf(obj("id" to "latest-discover"))
         val latestDrama = listOf(obj("id" to "latest-drama"))
         val staleItems = obj("items" to listOf(obj("id" to "stale")))
@@ -31,9 +31,10 @@ class CatalogLiveGenerationTest {
         val runtime = runtime { method, params ->
             when (method) {
                 "catalog.get_tmdb_config" -> CoreCallResult.Success(obj("configured" to true))
-                "catalog.tmdb_home" -> if (++dramaRequests == 1) {
-                    responseAfter(100, staleItems)
-                } else responseAfter(200, obj("items" to latestDrama))
+                "catalog.tmdb_home" -> {
+                    dramaRequests++
+                    responseAfter(100, obj("items" to latestDrama))
+                }
                 "catalog.tmdb_discover" -> if (params.text("kind") == "movie") {
                     responseAfter(100, staleItems)
                 } else responseAfter(200, obj("items" to latestDiscover))
@@ -48,13 +49,15 @@ class CatalogLiveGenerationTest {
         catalog.loadDrama()
         runCurrent()
 
+        assertEquals(1, dramaRequests)
+        assertTrue(catalog.state.value.loadingDrama)
         advanceTimeBy(100)
         runCurrent()
         with(catalog.state.value) {
             assertTrue(loadingDiscover)
-            assertTrue(loadingDrama)
+            assertFalse(loadingDrama)
             assertTrue(discover.isEmpty())
-            assertTrue(drama.isEmpty())
+            assertEquals(latestDrama, drama)
         }
 
         advanceTimeBy(100)
@@ -65,6 +68,7 @@ class CatalogLiveGenerationTest {
             assertEquals(latestDiscover, discover)
             assertEquals(latestDrama, drama)
         }
+        assertEquals(1, dramaRequests)
     }
 
     @Test fun supersedingLiveBrowseKeepsLoadingRoomsTrueUntilLatestCompletes() = runTest {

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::credentials::CredentialFields;
 use crate::driver::HeaderEntry;
 use serde_json::Value;
 use url::Url;
@@ -24,7 +25,7 @@ pub(crate) struct TvSession {
     pub(crate) session_key: String,
     pub(crate) session_secret: String,
     pub(crate) access_token: Option<String>,
-    pub(crate) updated: bool,
+    updated: CredentialFields,
 }
 
 impl TvSession {
@@ -37,13 +38,13 @@ impl TvSession {
                 session_key,
                 session_secret,
                 access_token,
-                updated: false,
+                updated: CredentialFields::new(),
             }),
             (_, _, Some(access_token)) => Some(Self {
                 session_key: String::new(),
                 session_secret: String::new(),
                 access_token: Some(access_token),
-                updated: false,
+                updated: CredentialFields::new(),
             }),
             _ => None,
         }
@@ -53,15 +54,11 @@ impl TvSession {
         &self,
         base: &BTreeMap<String, String>,
     ) -> Option<BTreeMap<String, String>> {
-        if !self.updated {
+        if self.updated.is_empty() {
             return None;
         }
         let mut next = base.clone();
-        next.insert("session_key".into(), self.session_key.clone());
-        next.insert("session_secret".into(), self.session_secret.clone());
-        if let Some(at) = &self.access_token {
-            next.insert("access_token".into(), at.clone());
-        }
+        next.extend(self.updated.clone());
         Some(next)
     }
 }
@@ -189,13 +186,19 @@ async fn refresh_tv_session(ctx: &PanContext<'_>, tv: &mut TvSession) -> Result<
             message: format!("天翼云盘会话续期失败 (HTTP {status})，请重新扫码登录"),
         });
     }
-    let (sk, ss) = parse_merge_session(&text).ok_or_else(|| PanError::AuthExpired {
-        pan: "p189".into(),
-        message: "天翼云盘会话续期未返回 sessionKey，请重新扫码登录".into(),
-    })?;
-    tv.session_key = sk;
-    tv.session_secret = ss;
-    tv.updated = true;
+    let fields = Fields::new(text.as_bytes()).credentials();
+    let (Some(sk), Some(ss)) = (fields.get("session_key"), fields.get("session_secret")) else {
+        return Err(PanError::AuthExpired {
+            pan: "p189".into(),
+            message: "天翼云盘续期未返回完整会话".into(),
+        });
+    };
+    tv.session_key = sk.clone();
+    tv.session_secret = ss.clone();
+    if let Some(token) = fields.get("access_token") {
+        tv.access_token = Some(token.clone());
+    }
+    tv.updated.extend(fields);
     Ok(())
 }
 
@@ -243,26 +246,49 @@ fn tv_app_signature_headers(method: &str, request_uri: &str, unix_secs: i64) -> 
     ]
 }
 
-fn parse_merge_session(body: &str) -> Option<(String, String)> {
-    if let Ok(json) = serde_json::from_str::<Value>(body) {
-        let sk = val_str(json.get("sessionKey")).map(str::to_string);
-        let ss = val_str(json.get("sessionSecret")).map(str::to_string);
-        if let (Some(k), Some(s)) = (sk, ss) {
-            return Some((k, s));
-        }
-    }
-    let sk = xml_tag(body, "sessionKey")?;
-    let ss = xml_tag(body, "sessionSecret")?;
-    Some((sk, ss))
+pub(crate) struct Fields<'a> {
+    json: Option<Value>,
+    body: &'a [u8],
 }
 
-fn xml_tag(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = xml.find(&open)? + open.len();
-    let end = xml[start..].find(&close)?;
-    let val = xml[start..start + end].trim();
-    (!val.is_empty()).then(|| val.to_string())
+impl<'a> Fields<'a> {
+    pub(crate) fn new(body: &'a [u8]) -> Self {
+        Self {
+            json: serde_json::from_slice(body).ok(),
+            body,
+        }
+    }
+
+    pub(crate) fn credentials(&self) -> CredentialFields {
+        [
+            ("access_token", "accessToken"),
+            ("session_key", "sessionKey"),
+            ("session_secret", "sessionSecret"),
+            ("family_session_key", "familySessionKey"),
+            ("family_session_secret", "familySessionSecret"),
+            ("refresh_token", "refreshToken"),
+            ("cookie", "cookie"),
+        ]
+        .into_iter()
+        .filter_map(|(key, wire)| self.get(&[wire, key]).map(|value| (key.into(), value)))
+        .collect()
+    }
+
+    pub(crate) fn get(&self, keys: &[&str]) -> Option<String> {
+        if let Some(json) = &self.json {
+            return keys.iter().find_map(|key| match &json[*key] {
+                Value::Number(n) => Some(n.to_string()),
+                v => val_str(Some(v)).map(str::to_owned),
+            });
+        }
+        let body = std::str::from_utf8(self.body).ok()?;
+        keys.iter().find_map(|key| {
+            let (_, tail) = body.split_once(&format!("<{key}>"))?;
+            let (value, _) = tail.split_once(&format!("</{key}>"))?;
+            let value = value.trim();
+            (!value.is_empty()).then(|| value.to_owned())
+        })
+    }
 }
 
 fn is_invalid_tv_session(json: &Value) -> bool {

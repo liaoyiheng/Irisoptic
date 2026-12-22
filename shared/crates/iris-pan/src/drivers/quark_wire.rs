@@ -20,7 +20,7 @@ async fn collect_streams(
             label: "原画".into(),
             url,
             headers: headers.clone(),
-            format: infer_format(file_name),
+            format: super::infer_format(file_name),
             adaptive: false,
             needs_proxy: true,
             ttl_seconds: STREAM_TTL_SECS,
@@ -97,6 +97,7 @@ fn map_quark_quality(raw: &str) -> (u8, &'static str, &'static str) {
 }
 
 fn check_api_error(pan: &str, http_status: u16, json: &Value) -> Result<(), PanError> {
+    super::check_share_password(pan, json)?;
     let json_status = json.get("status").and_then(Value::as_i64);
     let code = json.get("code").and_then(Value::as_i64);
     let msg = json
@@ -222,10 +223,6 @@ fn parse_u64(val: Option<&Value>) -> Option<u64> {
         v.as_u64()
             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
     })
-}
-fn infer_format(name: &str) -> Option<String> {
-    let e = name.rsplit_once('.')?.1.trim().to_ascii_lowercase();
-    (!e.is_empty()).then_some(e)
 }
 fn enc(raw: &str) -> String {
     byte_serialize(raw.as_bytes()).collect()

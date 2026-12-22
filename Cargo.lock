@@ -1282,6 +1282,7 @@ dependencies = [
  "iris-playback",
  "iris-source-pack",
  "iris-store",
+ "iris-torrent",
  "parking_lot",
  "regex",
  "serde",
@@ -1392,6 +1393,7 @@ dependencies = [
  "quick-xml",
  "rand 0.9.5",
  "regex",
+ "reqwest",
  "rquickjs",
  "serde_json",
  "tokio",
@@ -1403,6 +1405,7 @@ dependencies = [
 name = "iris-media-proxy"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "bytes",
  "futures-util",
@@ -1516,6 +1519,20 @@ dependencies = [
  "tempfile",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "iris-torrent"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "cc",
+ "iris-model",
+ "parking_lot",
+ "reqwest",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-const DEFAULT_GROUP: &str = "默认分组";
+const DEFAULT_GROUP: &str = "默认频道";
+const DEFAULT_M3U_GROUP: &str = "默认分组";
 static ATTRIBUTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"([\w-]+)\s*=\s*(?:"([^"]*)"|([^\s"]+))"#).unwrap());
 
@@ -25,6 +26,41 @@ pub struct Catchup {
     pub mode: Option<String>,
     pub template: Option<String>,
     pub window_hours: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaylistSourceKind { ChannelPlaylist, SingleHlsStream }
+
+pub fn classify_playlist_source(content: &str) -> PlaylistSourceKind {
+    let content = content.trim_start_matches('\u{feff}').trim_start();
+    let lines: Vec<&str> = content.lines().map(str::trim).collect();
+    if lines.iter().any(|line| line.starts_with("#EXT-X-TARGETDURATION") || line.starts_with("#EXT-X-MEDIA-SEQUENCE") || line.starts_with("#EXT-X-STREAM-INF")) {
+        return PlaylistSourceKind::SingleHlsStream;
+    }
+    if lines.iter().any(|line| {
+        tag(line, "#EXTINF:").is_some()
+            || line.split_once(',').is_some_and(|(name, value)| {
+                !name.trim().is_empty()
+                    && !name.starts_with('#')
+                    && (value.trim().eq_ignore_ascii_case("#genre#")
+                        || txt_urls(value.trim(), None).next().is_some())
+            })
+    }) {
+        PlaylistSourceKind::ChannelPlaylist
+    } else {
+        PlaylistSourceKind::SingleHlsStream
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinguishes_channel_lists_from_single_hls_streams() {
+        assert_eq!(classify_playlist_source("#EXTM3U\n#EXTINF:-1,News\nhttps://x/live"), PlaylistSourceKind::ChannelPlaylist);
+        assert_eq!(classify_playlist_source("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\na.ts"), PlaylistSourceKind::SingleHlsStream);
+        assert_eq!(classify_playlist_source("新闻,#genre#\nCCTV,https://x/live"), PlaylistSourceKind::ChannelPlaylist);
+    }
 }
 
 pub struct ParsedPlaylist {
@@ -64,6 +100,7 @@ impl PlaylistBuilder {
             name.as_str(),
             tvg_id.as_deref().unwrap_or_default(),
         ]);
+        let number = metadata.number.as_deref().and_then(|raw| raw.parse().ok());
         let index = *self
             .indices
             .entry((group.clone(), channel_id.clone()))
@@ -79,11 +116,14 @@ impl PlaylistBuilder {
                     name,
                     logo_url: logo,
                     epg_channel_id: tvg_id,
+                    number,
                     lines: Vec::new(),
                 });
                 index
             });
-        let lines = &mut self.channels[index].lines;
+        let channel = &mut self.channels[index];
+        channel.number = channel.number.or(number);
+        let lines = &mut channel.lines;
         if !lines
             .iter()
             .any(|line| line.url == url && line.headers == headers)
@@ -216,6 +256,7 @@ fn parse_extinf(line: &str, parent: &Catchup, base: Option<&Url>) -> Option<Entr
             tvg_name,
             number: attrs
                 .get("tvg-chno")
+                .filter(|value| value.parse::<u32>().is_ok() || !attrs.contains_key("channel-number"))
                 .or_else(|| attrs.get("channel-number"))
                 .cloned(),
             catchup: catchup(&attrs, parent),
@@ -266,7 +307,7 @@ fn parse_m3u_at(
             } else if !line.starts_with('#') {
                 let mut entry = pending.take().unwrap();
                 if entry.group.is_empty() {
-                    entry.group = DEFAULT_GROUP.into();
+                    entry.group = DEFAULT_M3U_GROUP.into();
                 }
                 if let Some(url) = uri(line, base, false) {
                     builder.add(entry, source, url);
@@ -325,47 +366,51 @@ fn parse_txt_at(
     source: &str,
     base: Option<&Url>,
 ) -> Result<ParsedPlaylist, IrisError> {
-    if content.starts_with(['<', '{', '[', '#']) {
+    if content.starts_with(['<', '{', '[']) {
         return Err(IrisError::invalid_input("Unrecognized IPTV directory"));
     }
     let mut group = DEFAULT_GROUP.to_owned();
-    let mut has_group = false;
     let mut builder = PlaylistBuilder::default();
     for (name, value) in content.lines().filter_map(|line| line.split_once(',')) {
         let (name, value) = (name.trim(), value.trim());
-        if name.is_empty() {
+        if name.is_empty() || name.starts_with('#') {
             continue;
         }
         if value.eq_ignore_ascii_case("#genre#") {
             group = name.into();
-            has_group = true;
             continue;
         }
-        if !has_group || group.contains("更新时间") || name.starts_with('#') {
+        if group.contains("更新时间") {
             continue;
         }
-        let mut start = 0;
-        let separators = value.match_indices('#').filter_map(|(index, _)| {
-            let after = &value[index + 1..];
-            Url::parse(after.split('#').next()?).ok().map(|_| index)
-        });
-        for end in separators.chain(std::iter::once(value.len())) {
-            if let Some(url) = uri(value[start..end].trim(), base, false) {
-                builder.add(
-                    Entry {
-                        group: group.clone(),
-                        name: name.into(),
-                        tvg_id: None,
-                        logo: None,
-                        metadata: ChannelMetadata::default(),
-                        headers: BTreeMap::new(),
-                    },
-                    source,
-                    url,
-                );
-            }
-            start = end + 1;
+        for url in txt_urls(value, base) {
+            builder.add(
+                Entry {
+                    group: group.clone(),
+                    name: name.into(),
+                    tvg_id: None,
+                    logo: None,
+                    metadata: ChannelMetadata::default(),
+                    headers: BTreeMap::new(),
+                },
+                source,
+                url,
+            );
         }
     }
     builder.finish(Vec::new())
+}
+
+fn txt_urls<'a>(value: &'a str, base: Option<&'a Url>) -> impl Iterator<Item = String> + 'a {
+    let separators = value.match_indices('#').filter_map(|(index, _)| {
+        let after = &value[index + 1..];
+        Url::parse(after.split('#').next()?).ok().map(|_| index)
+    });
+    separators.chain(std::iter::once(value.len()))
+        .scan(0, move |start, end| {
+            let candidate = &value[*start..end];
+            *start = end + 1;
+            Some(candidate)
+        })
+        .filter_map(move |candidate| uri(candidate.trim(), base, false))
 }

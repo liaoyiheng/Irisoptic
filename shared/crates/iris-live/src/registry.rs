@@ -219,6 +219,30 @@ impl LiveService {
         pages: &BTreeMap<LivePlatform, u32>,
         cancel: &CancellationToken,
     ) -> BTreeMap<LivePlatform, Result<RoomPage, IrisError>> {
+        self.recommendation_pages(
+            platform,
+            |site| pages.get(&site).copied().unwrap_or(1),
+            cancel,
+        )
+        .await
+    }
+
+    /// Fetches the same page of recommendations from each selected platform.
+    pub async fn recommended_page(
+        &self,
+        platform: Option<LivePlatform>,
+        page: u32,
+        cancel: &CancellationToken,
+    ) -> BTreeMap<LivePlatform, Result<RoomPage, IrisError>> {
+        self.recommendation_pages(platform, |_| page, cancel).await
+    }
+
+    async fn recommendation_pages(
+        &self,
+        platform: Option<LivePlatform>,
+        page_for: impl Fn(LivePlatform) -> u32,
+        cancel: &CancellationToken,
+    ) -> BTreeMap<LivePlatform, Result<RoomPage, IrisError>> {
         join_all(
             self.sites
                 .iter()
@@ -227,17 +251,10 @@ impl LiveService {
                     platform.is_none_or(|target| target == candidate)
                         && self.capabilities(candidate).can_discover
                 })
-                .map(|site| async move {
+                .map(|site| {
                     let platform = site.platform();
-                    (
-                        platform,
-                        site.rooms(
-                            None,
-                            pages.get(&platform).copied().unwrap_or(1).max(1),
-                            cancel,
-                        )
-                        .await,
-                    )
+                    let page = page_for(platform).max(1);
+                    async move { (platform, site.rooms(None, page, cancel).await) }
                 }),
         )
         .await
@@ -358,6 +375,9 @@ pub(crate) fn room_page(rooms: impl Iterator<Item = RoomCard>, page: u32, more: 
         next_page: more.then(|| page.checked_add(1)).flatten(),
     }
 }
+
+#[cfg(test)]
+mod recommendation_tests;
 
 #[cfg(test)]
 mod tests {

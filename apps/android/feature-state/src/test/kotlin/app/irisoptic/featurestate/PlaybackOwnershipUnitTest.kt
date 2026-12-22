@@ -1,9 +1,11 @@
 package app.irisoptic.featurestate
 
 import app.irisoptic.corebridge.CoreCallResult
+import app.irisoptic.corebridge.CoreError
 import app.irisoptic.corebridge.IrisCoreGateway
 import app.irisoptic.corebridge.PreviewIrisCoreGateway
 import app.irisoptic.corebridge.asObject
+import app.irisoptic.corebridge.child
 import app.irisoptic.corebridge.obj
 import app.irisoptic.corebridge.text
 import app.irisoptic.player.engine.IrisPlayerEngine
@@ -29,6 +31,85 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackOwnershipUnitTest {
+    @Test fun replacementHistoryIgnoresLateFailureFromResolvedAcknowledgement() = runTest {
+        val oldAck = CompletableDeferred<CoreCallResult>()
+        val core = gateway { method, params ->
+            when (method) {
+                "playback.resume_history" -> {
+                    val id = if (params.child("mediaKey").text("itemId") == "Old") 1L else 2L
+                    historyReply(params, historyMedia(id))
+                }
+                "playback.engine_event" -> if (params.text("requestId") == "1") {
+                    withContext(NonCancellable) { oldAck.await() }
+                } else CoreCallResult.Success(obj())
+                else -> null
+            }
+        }
+        val app = IrisAppContainer(core, backgroundScope, simulatePreview = false)
+        app.library.resume(historyRecord("Old"))
+        runCurrent()
+        app.library.resume(historyRecord("New"))
+        runCurrent()
+        assertEquals("New", app.playback.state.value.target.text("title"))
+        assertTrue(app.playback.state.value.engine.requestId > 0)
+        oldAck.complete(CoreCallResult.Failure(CoreError("TIMEOUT", "旧请求失败")))
+        runCurrent()
+        assertNull(app.playback.state.value.error)
+    }
+
+    @Test fun staleHistoryFileChoiceCannotStartAnotherSelectionAfterReplacement() = runTest {
+        val titles = mutableListOf<String>()
+        val core = gateway { method, params ->
+            when (method) {
+                "playback.resume_history" -> {
+                    val title = params.child("mediaKey").text("itemId")
+                    titles += title
+                    val result = if (title == "Old") obj("outcome" to "fileChoices",
+                        "files" to listOf(obj("fileId" to "fixture-file"))) else historyMedia(2L)
+                    historyReply(params, result)
+                }
+                "playback.engine_event" -> CoreCallResult.Success(obj())
+                else -> null
+            }
+        }
+        val app = IrisAppContainer(core, backgroundScope, simulatePreview = false)
+        assertTrue(app.library.resumeAndAwait(historyRecord("Old")) is LibraryResumeOutcome.FileChoices)
+        val oldFile = app.sourceSearch.state.value.files.single()
+        assertTrue(app.library.resumeAndAwait(historyRecord("New")) is LibraryResumeOutcome.Started)
+        app.sourceSearch.chooseFile(oldFile)
+        runCurrent()
+        assertEquals(listOf("Old", "New"), titles)
+        assertEquals("New", app.playback.state.value.target.text("title"))
+    }
+
+    @Test fun currentHistoryFileChoiceCanRetryAfterResolutionFails() = runTest {
+        var fileSelections = 0
+        val choice = obj("fileId" to "fixture-file")
+        val core = gateway { method, params ->
+            when (method) {
+                "playback.resume_history" -> historyReply(params, obj("outcome" to "fileChoices", "files" to listOf(choice)))
+                "playback.select" -> {
+                    val result = if (++fileSelections == 1) {
+                        obj("outcome" to "failed", "error" to obj("code" to "TIMEOUT", "message" to "请重试"))
+                    } else historyMedia(2L)
+                    CoreCallResult.Success(result)
+                }
+                "playback.engine_event" -> CoreCallResult.Success(obj())
+                else -> null
+            }
+        }
+        val app = IrisAppContainer(core, backgroundScope, simulatePreview = false)
+        assertTrue(app.library.resumeAndAwait(historyRecord("Current")) is LibraryResumeOutcome.FileChoices)
+        app.sourceSearch.chooseFile(choice)
+        runCurrent()
+        assertEquals("TIMEOUT", app.playback.state.value.error?.code)
+        app.sourceSearch.chooseFile(choice)
+        runCurrent()
+        assertEquals(2, fileSelections)
+        assertNull(app.playback.state.value.error)
+        assertTrue(app.playback.state.value.engine.requestId > 0)
+    }
+
     @Test fun receiverRestartAcceptsGenerationOneAndTakesOverBeforeLoading() = runTest {
         val runtime = FeatureRuntime(PreviewIrisCoreGateway(backgroundScope), backgroundScope, onError = {
             error("Unexpected core error: $it")
@@ -57,14 +138,14 @@ class PlaybackOwnershipUnitTest {
         assertEquals("After restart", playback.state.value.target.text("title"))
     }
 
-    @Test fun cancelResumeIgnoresLateSiteDetail() = runTest {
+    @Test fun cancelResumeIgnoresLateHistoryReply() = runTest {
         val lateDetail = CompletableDeferred<CoreCallResult>()
         var detailRequested = false
         var detailReturned = false
         val selections = mutableListOf<JsonObject>()
         val core = gateway { method, params ->
             when (method) {
-                "source_pack.site_detail" -> {
+                "playback.resume_history" -> {
                     detailRequested = true
                     withContext(NonCancellable) { lateDetail.await() }.also { detailReturned = true }
                 }
@@ -202,6 +283,22 @@ class PlaybackOwnershipUnitTest {
 
     private fun castUri(generation: Long, title: String) = obj(
         "command" to "set_uri", "commandGeneration" to generation, "uri" to "preview:receiver", "title" to title,
+    )
+
+    private fun historyRecord(title: String) = obj(
+        "mediaKey" to obj("configId" to "pack", "siteKey" to "site", "itemId" to title),
+        "lineKey" to "line", "episodeKey" to "episode", "title" to title,
+    )
+
+    private fun historyReply(params: JsonObject, selection: JsonObject) = CoreCallResult.Success(obj(
+        "outcome" to selection.text("outcome"), "playback" to selection,
+        "matchedTarget" to obj("mediaKey" to params.child("mediaKey"), "lineKey" to "line",
+            "episodeKey" to "episode", "episodeToken" to "fixture"),
+    ))
+
+    private fun historyMedia(id: Long) = obj(
+        "outcome" to "media", "state" to obj("requestId" to id),
+        "playRequest" to obj("requestId" to id, "uri" to "preview:fixture"),
     )
 
     private fun channelResponse(requestId: Long) = CoreCallResult.Success(obj(

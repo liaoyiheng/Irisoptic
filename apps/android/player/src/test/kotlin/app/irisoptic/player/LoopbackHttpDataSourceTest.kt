@@ -1,5 +1,6 @@
 package app.irisoptic.player
 
+import app.irisoptic.player.exo.LoopbackHttpDataSource
 import app.irisoptic.player.exo.LoopbackHttpTransport
 import java.io.IOException
 import java.net.InetAddress
@@ -16,6 +17,12 @@ import org.junit.Test
 
 class LoopbackHttpDataSourceTest {
     @Test
+    fun defaultsAllowTheUpstreamReadToFinishBeforeTimingOut() {
+        val factory = LoopbackHttpDataSource.Factory()
+        assertEquals(15_000, factory.connectTimeoutMs)
+        assertEquals(90_000, factory.readTimeoutMs)
+    }
+    @Test
     fun readsShortPartialResponseAndEndsAtTheReturnedRange() {
         withLoopback({ socket, request ->
             assertTrue(request.none { it.startsWith("Range:", ignoreCase = true) })
@@ -24,6 +31,23 @@ class LoopbackHttpDataSourceTest {
             transport(address, position = 0L).use { source ->
                 assertEquals(4L, source.open(TIMEOUT_MS, TIMEOUT_MS) {})
                 assertBody(source, "abcd")
+            }
+        }
+    }
+
+    @Test
+    fun readsFormatEvidenceFromActualProxyHeadersBeforeBody() {
+        val factory = LoopbackHttpDataSource.Factory()
+        for ((header, expected) in listOf("X-Iris-Detected-Format: hls" to true,
+            "Content-Type: application/vnd.apple.mpegurl" to true, "Content-Type: video/mp4" to false)) {
+            withLoopback({ socket, _ ->
+                socket.respond("HTTP/1.1 200 OK\r\n$header\r\nContent-Length: 4\r\n\r\nabcd")
+            }) { address ->
+                transport(address, 0L).use { source ->
+                    source.open(TIMEOUT_MS, TIMEOUT_MS) { factory.recordResponse(source.headers) }
+                    assertEquals(expected, factory.detectedHls)
+                    assertBody(source, "abcd")
+                }
             }
         }
     }

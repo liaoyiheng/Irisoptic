@@ -26,6 +26,7 @@ impl IptvService {
         key: &IptvChannelKey,
         line_id: Option<&str>,
     ) -> Result<PlaybackAttempt, IrisError> {
+        self.ensure_snapshot_loaded(&key.source_id)?;
         let mut state = self.state.lock();
         let saved = state
             .sources
@@ -93,10 +94,13 @@ impl IptvService {
     }
 
     pub fn restore_channel(&self) -> RestoreChannel {
-        let state = self.state.lock();
-        let Some(last) = &state.last else {
+        let Some(last) = self.state.lock().last.clone() else {
             return RestoreChannel::NoRecord;
         };
+        if self.ensure_snapshot_loaded(&last.record.key.source_id).is_err() {
+            return RestoreChannel::NeedsSelection;
+        }
+        let state = self.state.lock();
         let Some(source) = state.sources.get(&last.record.key.source_id) else {
             return RestoreChannel::NeedsSelection;
         };
@@ -124,6 +128,7 @@ impl IptvService {
     }
 
     pub fn adjacent_channel(&self, key: &IptvChannelKey, forward: bool) -> Option<IptvChannelKey> {
+        self.ensure_snapshot_loaded(&key.source_id).ok()?;
         let state = self.state.lock();
         let channels = &state.sources.get(&key.source_id)?.snapshot.channels;
         let index = channels.iter().position(|channel| &channel.key == key)?;
@@ -139,26 +144,34 @@ impl IptvService {
         {
             return Vec::new();
         }
+        if self.ensure_snapshot_loaded(source_id).is_err() {
+            return Vec::new();
+        }
         let state = self.state.lock();
         let Some(saved) = state.sources.get(source_id) else {
             return Vec::new();
         };
+        let numeric = number.parse::<u32>().ok();
         saved
             .snapshot
             .channels
             .iter()
             .filter(|channel| {
-                saved
+                let legacy = saved
                     .metadata
                     .get(&channel.key.channel_id)
-                    .and_then(|metadata| metadata.number.as_deref())
-                    == Some(number)
+                    .and_then(|metadata| metadata.number.as_deref());
+                legacy == Some(number)
+                    || numeric.is_some_and(|requested| {
+                        channel.number.or_else(|| legacy?.parse().ok()) == Some(requested)
+                    })
             })
             .map(|channel| channel.key.clone())
             .collect()
     }
 
     pub fn next_line(&self, key: &IptvChannelKey, line_id: &str) -> Option<IptvChannelLine> {
+        self.ensure_snapshot_loaded(&key.source_id).ok()?;
         let state = self.state.lock();
         let channel = state
             .sources

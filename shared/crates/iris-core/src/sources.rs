@@ -1,6 +1,9 @@
 mod rollback;
+mod management;
 #[cfg(test)]
 mod rollback_tests;
+#[cfg(test)]
+mod fast_status_tests;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -17,18 +20,21 @@ use iris_store::SiteOverride;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard, watch};
 
 use crate::{
     IrisCore, field,
-    subscriptions::{SearchOutcomes, publish_search_outcome, site_event},
+    subscriptions::{SearchDelivery, SearchOutcomes, record_completed, site_event},
     unknown_method,
 };
+
+type Warmup = watch::Receiver<Result<(), IrisError>>;
 
 pub(crate) struct SourcePacks {
     root: PathBuf,
     fingerprint_key: Vec<u8>,
-    manager: AsyncMutex<SourcePackManager>,
+    manager: Arc<AsyncMutex<SourcePackManager>>,
+    warmup: Arc<Mutex<Option<Warmup>>>,
     host: RuntimeHost,
     http: Arc<dyn HttpFetcher>,
     preview: bool,
@@ -89,7 +95,8 @@ impl SourcePacks {
         Self {
             root,
             fingerprint_key,
-            manager: AsyncMutex::new(manager),
+            manager: Arc::new(AsyncMutex::new(manager)),
+            warmup: Arc::default(),
             host,
             http,
             preview,
@@ -110,7 +117,7 @@ impl SourcePacks {
     }
 
     pub(crate) async fn active(&self) -> Result<Option<Arc<ActivePack>>, IrisError> {
-        let manager = self.manager.lock().await;
+        let manager = self.runtime_manager().await?;
         self.active_with(&manager).await
     }
 
@@ -138,8 +145,56 @@ impl SourcePacks {
             .map(|result| Some(installed(result).0))
     }
 
-    pub(crate) async fn status(&self) -> Result<bool, IrisError> {
-        Ok(self.active().await?.is_some())
+    fn new_manager(&self) -> SourcePackManager {
+        SourcePackManager::new(
+            &self.root, self.fingerprint_key.clone(), self.http.clone(), self.host.clone(),
+        )
+    }
+
+    pub fn has_registered_pack_fast(&self) -> Result<bool, IrisError> {
+        let registered = match self.manager.try_lock() {
+            Ok(manager) => manager.has_registered_pack_fast()?,
+            Err(_) => self.new_manager().has_registered_pack_fast()?,
+        };
+        Ok(registered || (self.preview && !self.root.join("preview-disabled").exists()))
+    }
+
+    pub(super) fn prewarm(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Ok(manager) = self.manager.clone().try_lock_owned() else {
+            return;
+        };
+        if self.warmup.lock().is_some() || manager.active().is_some()
+            || !matches!(manager.has_registered_pack_fast(), Ok(true))
+        {
+            return;
+        }
+        // Reserve the manager before scheduling so even the first RPC joins this recovery.
+        let (done, waiting) = watch::channel(Ok(()));
+        let warmup = self.warmup.clone();
+        *warmup.lock() = Some(waiting);
+        tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            let result = tokio::task::spawn_blocking(move || {
+                handle.block_on(manager.recover(CancellationToken::new())).map(|_| ())
+            })
+            .await
+            .unwrap_or_else(|_| Err(crate::internal_error()));
+            warmup.lock().take();
+            let _ = done.send(result);
+        });
+    }
+
+    async fn runtime_manager(&self) -> Result<MutexGuard<'_, SourcePackManager>, IrisError> {
+        let warmup = self.warmup.lock().clone();
+        if let Some(mut result) = warmup
+            && result.changed().await.is_ok()
+        {
+            result.borrow().clone()?;
+        }
+        Ok(self.manager.lock().await)
     }
 
     async fn uninstall(&self) -> Result<(), IrisError> {
@@ -152,17 +207,11 @@ impl SourcePacks {
                 .await
                 .map_err(pack_storage)?;
         }
-        match tokio::fs::remove_file(self.root.join("active.json")).await {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(pack_storage(error)),
+        // A missing pointer would restore the previous active entry from packs.json.
+        if tokio::fs::try_exists(&self.root).await.map_err(pack_storage)? {
+            tokio::fs::write(self.root.join("active.json"), b"null").await.map_err(pack_storage)?;
         }
-        *manager = SourcePackManager::new(
-            &self.root,
-            self.fingerprint_key.clone(),
-            self.http.clone(),
-            self.host.clone(),
-        );
+        *manager = self.new_manager();
         if let Some((_, cancel)) = self.active_search.lock().take() {
             cancel.cancel();
         }
@@ -172,11 +221,29 @@ impl SourcePacks {
 }
 
 impl IrisCore {
+    async fn pack_manager_for_install(&self) -> tokio::sync::MutexGuard<'_, SourcePackManager> {
+        let mut manager = self.packs.manager.lock().await;
+        let store = self.store.clone();
+        manager.set_config_id_resolver(Arc::new(move |pack_id| store.find_vod_pack_config_id(pack_id)));
+        manager
+    }
+
     pub(crate) async fn source_pack_call(
         &self,
         method: &str,
         params: &Value,
     ) -> Result<Value, IrisError> {
+        if method == "sources.search" {
+            return self.sources_search(params).await;
+        }
+        if matches!(method, "source_pack.retry_site_search" | "sources.retry_site") {
+            let request_id = field::<u64>(params, "requestId")?;
+            let site_key = field::<String>(params, "siteKey")?;
+            return self.retry_site(request_id, &site_key).await;
+        }
+        if method.starts_with("sources.") {
+            return self.sources_management_call(method, params).await;
+        }
         match method {
             "source_pack.status" => match self.packs.active().await? {
                 Some(pack) => self.pack_status(&pack),
@@ -219,43 +286,14 @@ impl IrisCore {
                     .unwrap_or_default();
                 Ok(json!({"sites":sites}))
             }
-            "source_pack.set_site_enabled" => {
-                let config_id = field(params, "configId")?;
-                let site_key = field(params, "siteKey")?;
-                let pack = self.packs.active().await?.ok_or_else(pack_required)?;
-                if pack.identity.config_id != config_id
-                    || !pack.sites.iter().any(|site| site.key == site_key)
-                {
-                    return Err(IrisError::invalid_input("Unknown source site"));
-                }
-                self.store.set_site_override(&SiteOverride {
-                    config_id,
-                    site_key,
-                    enabled: field(params, "enabled")?,
-                    searchable: None,
-                    quick_search: None,
-                })?;
-                Ok(json!({"saved":true}))
-            }
-            "source_pack.search_sync" => {
-                let params = parse_search(params.clone())?;
-                let (handle, cancel) = self.submit_search(&params).await?;
-                let request_id = handle.request_id();
-                let (events, hits, outcome) = self.collect_search(handle, cancel, true).await;
-                Ok(
-                    json!({"requestId":request_id,"rawQuery":params.query,"siteResults":events,"rankedHits":hits,"outcome":outcome}),
-                )
-            }
-            "source_pack.retry_site_search" => {
-                let request_id = field::<u64>(params, "requestId")?;
-                let site_key = field::<String>(params, "siteKey")?;
-                self.retry_site(request_id, &site_key).await
-            }
-            "source_pack.site_detail" => self.source_detail_call(&field(params, "mediaKey")?).await,
+            "source_pack.set_site_enabled" => self.set_site_enabled(params).await,
+            "source_pack.search_sync" => self.sources_search(params).await,
+            "source_pack.site_detail" => self.source_detail_call(&field(params, "mediaKey")?, field::<Option<String>>(params,"sharePassword")?.as_deref()).await,
             "source_pack.resolve_episode" => {
-                self.resolve_episode(
+                self.resolve_with_password(
                     serde_json::from_value(params.clone())
                         .map_err(|_| IrisError::invalid_input("Invalid VOD target"))?,
+                    None, field::<Option<String>>(params,"sharePassword")?.as_deref(),
                 )
                 .await
             }
@@ -263,39 +301,23 @@ impl IrisCore {
         }
     }
 
-    async fn install_pack(&self, url: &str, fixture: bool) -> Result<Value, IrisError> {
-        let manager = self.packs.manager.lock().await;
-        let previous = self.packs.read_active_pointer()?;
-        let (pack, unchanged) = installed(manager.install(url, CancellationToken::new()).await?);
-        if !unchanged && let Some(previous) = previous {
-            self.packs.save_previous_pointer(&previous)?;
+    async fn set_site_enabled(&self, params: &Value) -> Result<Value, IrisError> {
+        let config_id = field(params, "configId")?;
+        let site_key = field(params, "siteKey")?;
+        let pack = self.packs.active().await?.ok_or_else(pack_required)?;
+        if pack.identity.config_id != config_id
+            || !pack.sites.iter().any(|site| site.key == site_key)
+        {
+            return Err(IrisError::invalid_input("Unknown source site"));
         }
-        let pending = self.packs.pending.lock().take();
-        let mut result = json!({"status":self.pack_status(&pack)?});
-        if !fixture {
-            result["unchanged304"] = json!(unchanged);
-            result["updated"] = json!(!unchanged);
-        }
-        if let Some(PendingContinuation::SearchAfterPackInstall(params)) = pending {
-            let (handle, cancel) = self.submit_with_pack(&params, pack)?;
-            let request_id = self.spawn_search(handle, cancel);
-            result["pendingContinuation"] =
-                json!({"kind":"SearchAfterPackInstall","requestId":request_id});
-        } else if !fixture {
-            result["pendingContinuation"] = json!({"kind":"ReturnToCatalog"});
-        }
-        Ok(result)
-    }
-
-    fn pack_status(&self, pack: &ActivePack) -> Result<Value, IrisError> {
-        let sites = self.pack_sites(pack)?;
-        let saved = pack
-            .subscription_url
-            .as_deref()
-            .filter(|u| !u.is_empty() && *u != SUBSCRIPTION);
-        Ok(
-            json!({"installed":true,"packId":pack.manifest.pack_id,"name":pack.manifest.name,"version":pack.manifest.version,"configId":pack.identity.config_id,"siteCount":sites.len(),"sites":sites,"subscriptionUrl":saved,"canCheckUpdate":saved.is_some()}),
-        )
+        self.store.set_site_override(&SiteOverride {
+            config_id,
+            site_key,
+            enabled: field(params, "enabled")?,
+            searchable: None,
+            quick_search: None,
+        })?;
+        Ok(json!({"saved":true}))
     }
 
     pub(crate) fn pack_sites(&self, pack: &ActivePack) -> Result<Vec<SourceSite>, IrisError> {
@@ -339,7 +361,7 @@ impl IrisCore {
         &self,
         params: &SearchParams,
     ) -> Result<(SearchHandle, CancellationToken), IrisError> {
-        let manager = self.packs.manager.lock().await;
+        let manager = self.packs.runtime_manager().await?;
         let Some(pack) = self.packs.active_with(&manager).await? else {
             *self.packs.pending.lock() =
                 Some(PendingContinuation::SearchAfterPackInstall(params.clone()));
@@ -374,41 +396,18 @@ impl IrisCore {
 
     fn collect_search(
         &self,
-        mut handle: SearchHandle,
+        handle: SearchHandle,
         cancel: CancellationToken,
         include_hits: bool,
     ) -> impl Future<Output = (Vec<Value>, Vec<RankedSearchHit>, SearchOutcome)> + Send + 'static + use<>
     {
-        let events = self.events.clone();
-        let completed = self.packs.completed_search.clone();
-        let active = self.packs.active_search.clone();
-        let outcomes = self.packs.finished_outcomes.clone();
-        async move {
-            let id = handle.request_id();
-            let mut results = Vec::new();
-            let outcome = loop {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => { handle.cancel(); break SearchOutcome::Cancelled; }
-                    event = handle.recv() => match event {
-                        Some(SiteSearchEvent::SearchFinished { outcome, .. }) => break outcome,
-                        Some(event) => if let Ok(event) = site_event(event) {
-                            let _ = events.send(json!({"kind":"search_site_finished","requestId":id,"event":event}).to_string());
-                            results.push(event);
-                        },
-                        None => break SearchOutcome::Cancelled,
-                    },
-                }
-            };
-            let hits = if include_hits {
-                handle.hits()
-            } else {
-                Vec::new()
-            };
-            record_completed(&completed, &active, handle, false).await;
-            publish_search_outcome(&events, &outcomes, id, &outcome);
-            (results, hits, outcome)
+        SearchDelivery {
+            events: self.events.clone(),
+            completed: self.packs.completed_search.clone(),
+            active: self.packs.active_search.clone(),
+            outcomes: self.packs.finished_outcomes.clone(),
         }
+        .collect(handle, cancel, include_hits)
     }
 
     async fn retry_site(&self, request_id: u64, site_key: &str) -> Result<Value, IrisError> {
@@ -418,8 +417,14 @@ impl IrisCore {
             let _manager = self.packs.manager.lock().await;
             let mut completed = self.packs.completed_search.lock().await;
             let mut active = self.packs.active_search.lock();
+            if active.as_ref().is_some_and(|(id, token)| {
+                *id == request_id && !token.is_cancelled()
+            }) && self.packs.search.retry_site(request_id, site_key)
+            {
+                return Ok(json!({"requestId":request_id,"siteKey":site_key,"scheduled":true}));
+            }
             if !completed.as_ref().is_some_and(|handle| {
-                handle.request_id() == request_id && handle.retry_failed(Some(site_key))
+                handle.request_id() == request_id && handle.retry_site(site_key)
             }) {
                 return Err(IrisError::invalid_input(
                     "Source search is no longer retryable",
@@ -451,22 +456,13 @@ impl IrisCore {
     }
 }
 
-async fn record_completed(
-    completed: &AsyncMutex<Option<SearchHandle>>,
-    active: &Mutex<Option<(u64, CancellationToken)>>,
-    handle: SearchHandle,
-    retry: bool,
-) {
-    let mut completed = completed.lock().await;
-    let mut active = active.lock();
-    if active
-        .as_ref()
-        .is_some_and(|(id, _)| *id == handle.request_id())
-    {
-        active.take();
-        if !retry || (completed.is_none() && handle.is_current()) {
-            *completed = Some(handle);
-        }
+fn update_status_value(status: iris_source_pack::UpdateStatus) -> Value {
+    match status {
+        iris_source_pack::UpdateStatus::UpToDate => json!({"state":"upToDate"}),
+        iris_source_pack::UpdateStatus::UpdateAvailable { version } => json!({"state":"updateAvailable","version":version}),
+        iris_source_pack::UpdateStatus::Updated { previous_version, new_version } => json!({"state":"updated","previousVersion":previous_version,"newVersion":new_version}),
+        iris_source_pack::UpdateStatus::SkippedLocal => json!({"state":"skippedLocal"}),
+        iris_source_pack::UpdateStatus::Failed { .. } => json!({"state":"failed","message":"源包更新检查或试启失败"}),
     }
 }
 

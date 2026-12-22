@@ -9,7 +9,8 @@ use uuid::Uuid;
 use crate::{IrisStore, StoreResult, decode_column, decode_json, encode_json, storage_error};
 
 pub(crate) const HISTORY_COLUMNS: &str = "config_id, site_key, item_id, title, poster_url, site_name, pack_name, line_key,
-    line_name, episode_key, episode_name, position_ms, duration_ms, history_scope, thumb_ref, thumb_position_ms, checkpoint_id, updated_at_ms";
+    line_name, episode_key, episode_name, position_ms, duration_ms, history_scope, thumb_ref, thumb_position_ms, checkpoint_id, updated_at_ms,
+    file_id, file_name, season_number, episode_number, catalog_provider, catalog_kind, catalog_id";
 
 impl IrisStore {
     pub fn begin_vod_attempt(&self, target: &VodAttemptTarget) -> StoreResult<String> {
@@ -208,6 +209,11 @@ fn history_record(
     let duration_ms = event.duration_ms;
     Ok(WatchHistoryRecord {
         media_key: target.media_key,
+        file_id: target.file_id,
+        file_name: target.file_name,
+        season_number: target.season_number,
+        episode_number: target.episode_number,
+        catalog_key: target.catalog_key,
         title: target.title,
         poster_url: target.poster_url,
         site_name: target.site_name,
@@ -248,6 +254,18 @@ pub(crate) fn history_from_row(row: &Row<'_>) -> rusqlite::Result<WatchHistoryRe
         thumb_position_ms: row.get(15)?,
         checkpoint_id: row.get(16)?,
         updated_at_ms: row.get(17)?,
+        file_id: row.get(18)?,
+        file_name: row.get(19)?,
+        season_number: row.get(20)?,
+        episode_number: row.get(21)?,
+        catalog_key: match (row.get::<_, Option<String>>(22)?, row.get::<_, Option<String>>(23)?, row.get(24)?) {
+            (Some(_), Some(_), Some(id)) => Some(iris_model::CatalogKey {
+                provider: decode_column(row, 22)?,
+                kind: decode_column(row, 23)?,
+                id,
+            }),
+            _ => None,
+        },
     })
 }
 
@@ -257,25 +275,34 @@ pub(crate) fn write_watch_history(
     newest_only: bool,
 ) -> rusqlite::Result<usize> {
     let sql = format!("INSERT INTO watch_history({HISTORY_COLUMNS}) VALUES
-        (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+        (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
         ON CONFLICT(config_id, site_key, item_id) DO UPDATE SET title = excluded.title, poster_url = excluded.poster_url,
         site_name = excluded.site_name, pack_name = excluded.pack_name, line_key = excluded.line_key, line_name = excluded.line_name,
         episode_key = excluded.episode_key, episode_name = excluded.episode_name, position_ms = excluded.position_ms,
         duration_ms = excluded.duration_ms, history_scope = excluded.history_scope,
+        file_id = excluded.file_id,
+        file_name = excluded.file_name,
+        season_number = excluded.season_number,
+        episode_number = excluded.episode_number,
+        catalog_provider = excluded.catalog_provider,
+        catalog_kind = excluded.catalog_kind,
+        catalog_id = excluded.catalog_id,
         thumb_ref = CASE
             WHEN excluded.thumb_ref IS NOT NULL THEN excluded.thumb_ref
             WHEN watch_history.line_key = excluded.line_key AND watch_history.episode_key = excluded.episode_key
+                AND watch_history.file_id IS excluded.file_id
                 THEN watch_history.thumb_ref
             ELSE NULL
         END,
         thumb_position_ms = CASE
             WHEN excluded.thumb_ref IS NOT NULL THEN excluded.thumb_position_ms
             WHEN watch_history.line_key = excluded.line_key AND watch_history.episode_key = excluded.episode_key
+                AND watch_history.file_id IS excluded.file_id
                 THEN watch_history.thumb_position_ms
             ELSE NULL
         END,
         checkpoint_id = excluded.checkpoint_id, updated_at_ms = excluded.updated_at_ms
-        WHERE NOT ?19 OR excluded.updated_at_ms > watch_history.updated_at_ms");
+        WHERE NOT ?26 OR excluded.updated_at_ms > watch_history.updated_at_ms");
     let key = &row.media_key;
     conn.execute(
         &sql,
@@ -298,6 +325,13 @@ pub(crate) fn write_watch_history(
             row.thumb_position_ms,
             row.checkpoint_id,
             row.updated_at_ms,
+            row.file_id,
+            row.file_name,
+            row.season_number,
+            row.episode_number,
+            row.catalog_key.as_ref().map(|key| key.provider.as_str()),
+            row.catalog_key.as_ref().map(|key| key.kind.as_str()),
+            row.catalog_key.as_ref().map(|key| &key.id),
             newest_only
         ],
     )

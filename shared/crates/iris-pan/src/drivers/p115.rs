@@ -4,6 +4,7 @@ use crate::driver::HeaderEntry;
 use serde_json::Value;
 use url::form_urlencoded::Serializer;
 
+use super::share_pages::{self, MAX_PAGES, SharePages};
 use crate::cache;
 use crate::cleanup::{TempDirOps, prepare_temp_and_save};
 use crate::detect::is_video_filename;
@@ -56,7 +57,11 @@ impl PanDriver for P115Driver {
         let data = match check_p115_resp(status, &json, "校验账号失败") {
             Ok(()) if json.get("data").is_some() => json["data"].clone(),
             Ok(()) => fetch_index_get(ctx, &cookie).await?,
-            Err(err @ (PanError::AuthExpired { .. } | PanError::Cancelled)) => return Err(err),
+            Err(
+                err @ (PanError::AuthExpired { .. }
+                | PanError::QuotaFull { .. }
+                | PanError::Cancelled),
+            ) => return Err(err),
             Err(_) => fetch_index_get(ctx, &cookie).await?,
         };
         Ok(PanVerifyOutcome {
@@ -74,27 +79,42 @@ impl PanDriver for P115Driver {
         let cookie = require_cookie(ctx)?;
         let cid = dir_fid.filter(|s| !s.is_empty()).unwrap_or("0");
         let pwd = share.pwd.as_deref().unwrap_or("");
-        let url = format!(
-            "{WEBAPI}/share/snap?share_code={}&receive_code={}&cid={}&offset=0&limit=200",
+        const LIMIT: usize = 200;
+        let base = format!(
+            "{WEBAPI}/share/snap?share_code={}&receive_code={}&cid={}&limit={LIMIT}",
             encode_param(&share.share_id),
             encode_param(pwd),
             encode_param(cid)
         );
-        let (status, _, json) = call_json(ctx, "GET", &url, &cookie, None).await?;
-        check_p115_resp(status, &json, "获取分享列表失败")?;
-        let items = json
-            .pointer("/data/list")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        Ok(PanShareListOutcome {
-            next_cursor: None,
-            files: items
-                .iter()
-                .filter_map(|item| map_share_item(item, dir_fid))
-                .collect(),
-            updated_creds: None,
-        })
+        let mut pages = SharePages::default();
+        let mut offset = 0;
+        for _ in 0..MAX_PAGES {
+            let url = format!("{base}&offset={offset}");
+            let (status, _, json) = call_json(ctx, "GET", &url, &cookie, None).await?;
+            check_p115_resp(status, &json, "获取分享列表失败")?;
+            let data = &json["data"];
+            let items = share_pages::array(&data["list"]);
+            offset += items.len();
+            let has_more = !items.is_empty()
+                && share_pages::count(&data["count"])
+                    .map_or(items.len() >= LIMIT, |total| offset < total);
+            pages.append(
+                PAN_ID,
+                items
+                    .iter()
+                    .filter_map(|item| map_share_item(item, dir_fid))
+                    .collect(),
+                has_more,
+            )?;
+            if !has_more {
+                return Ok(PanShareListOutcome {
+                    next_cursor: None,
+                    files: pages.files,
+                    updated_creds: None,
+                });
+            }
+        }
+        Err(share_pages::limit_error(PAN_ID))
     }
 
     async fn resolve_file(
@@ -129,7 +149,10 @@ impl PanDriver for P115Driver {
         let saved_pc = val_id(meta.pointer("/data/0/pick_code"))
             .or_else(|| val_id(meta.pointer("/data/0/pc")))
             .ok_or_else(|| share_err("新副本未返回 pickcode"))?;
-        let streams = build_streams(ctx, &cookie, &saved_pc).await?;
+        let file_name = val_str(meta.pointer("/data/0/file_name"))
+            .or_else(|| val_str(meta.pointer("/data/0/n")))
+            .or(resolved.name.as_deref());
+        let streams = build_streams(ctx, &cookie, &saved_pc, file_name).await?;
         Ok(PanPlayResolved {
             pan: PAN_ID.to_string(),
             streams,

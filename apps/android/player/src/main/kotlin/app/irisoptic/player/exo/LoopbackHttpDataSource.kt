@@ -41,6 +41,7 @@ class LoopbackHttpDataSource private constructor(private val factory: Factory) :
             transport = connection
             factory.register(connection.socket)
             return connection.open(factory.connectTimeoutMs, factory.readTimeoutMs) {
+                factory.recordResponse(connection.headers)
                 open = true
                 transferStarted(dataSpec)
             }
@@ -89,9 +90,23 @@ class LoopbackHttpDataSource private constructor(private val factory: Factory) :
 
     class Factory(
         internal val headers: Map<String, String> = emptyMap(),
-        internal val connectTimeoutMs: Int = 8_000,
-        internal val readTimeoutMs: Int = 15_000,
+        internal val connectTimeoutMs: Int = 15_000,
+        internal val readTimeoutMs: Int = 90_000,
     ) : DataSource.Factory {
+        @Volatile
+        internal var detectedHls = false
+            private set
+
+        internal fun recordResponse(headers: Map<String, List<String>>) {
+            detectedHls = headers.any { (name, values) ->
+                when {
+                    name.equals("X-Iris-Detected-Format", true) -> values.any { it.trim().equals("hls", true) }
+                    name.equals("Content-Type", true) -> values.any { it.contains("mpegurl", true) }
+                    else -> false
+                }
+            }
+        }
+
         private val active = mutableSetOf<Socket>()
         private var retired = false
 

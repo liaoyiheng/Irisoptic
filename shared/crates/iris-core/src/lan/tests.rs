@@ -15,7 +15,7 @@ const MEDIA: &str = "https://media.example.invalid/video.mp4";
 async fn cast_takes_over_and_returns_at_the_confirmed_position() {
     let cache = tempfile::tempdir().unwrap();
     let core = IrisCore::open_preview(cache.path().into()).unwrap();
-    let server = start_cast(&core, false).await;
+    let server = start_cast(&core, StopResponse::Stopped).await;
     let response = core
         .call_json("cast.control", r#"{"action":"transfer_back"}"#)
         .await;
@@ -29,7 +29,7 @@ async fn cast_takes_over_and_returns_at_the_confirmed_position() {
 async fn cast_transfer_back_retries_unconfirmed_stop() {
     let cache = tempfile::tempdir().unwrap();
     let core = IrisCore::open_preview(cache.path().into()).unwrap();
-    let server = start_cast(&core, true).await;
+    let server = start_cast(&core, StopResponse::IgnoreOnce).await;
     let action = r#"{"action":"transfer_back"}"#;
 
     let result: Value =
@@ -46,14 +46,54 @@ async fn cast_transfer_back_retries_unconfirmed_stop() {
     server.abort();
 }
 
-async fn start_cast(core: &IrisCore, ignore_first_stop: bool) -> tokio::task::JoinHandle<()> {
+#[tokio::test]
+async fn cast_stop_accepts_transition_and_releases_streams() {
+    use iris_model::{MediaFormatHint, ProxyStreamKind, ProxyStreamSpec};
+
+    let cache = tempfile::tempdir().unwrap();
+    let core = IrisCore::open_preview(cache.path().into()).unwrap();
+    let register = || core.proxy.register_stream(ProxyStreamSpec {
+        upstream_url: MEDIA.into(), headers: Default::default(), allowed_domains: Vec::new(),
+        kind: ProxyStreamKind::Direct, format_hint: MediaFormatHint::Auto, ttl_ms: 0, request_id: 1,
+    });
+    let stale = register().await.unwrap().task_id;
+    core.lan.cast.lock().await.owned_loopback = Some(stale.clone());
+    let server = start_cast(&core, StopResponse::Transitioning).await;
+    assert!(core.proxy.get_stream_stats(&stale).await.is_err());
+
+    let relay = register().await.unwrap().task_id;
+    let loopback = register().await.unwrap().task_id;
+    {
+        let mut cast = core.lan.cast.lock().await;
+        cast.relay = Some(relay.clone());
+        cast.owned_loopback = Some(loopback.clone());
+    }
+    let status = core.lan_call("cast.status", &json!({})).await.unwrap();
+    assert_eq!(status["reportsProgress"], true);
+    let stopped = core.lan_call("cast.control", &json!({"action":"stop"})).await.unwrap();
+    assert_eq!(stopped["castState"], "idle");
+    assert_eq!(stopped["reportsProgress"], false);
+    assert!(core.proxy.get_stream_stats(&relay).await.is_err());
+    assert!(core.proxy.get_stream_stats(&loopback).await.is_err());
+    server.abort();
+}
+
+#[derive(Clone, Copy)]
+enum StopResponse {
+    Stopped,
+    IgnoreOnce,
+    Transitioning,
+}
+
+async fn start_cast(core: &IrisCore, stop_response: StopResponse) -> tokio::task::JoinHandle<()> {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
     let router = Router::new()
         .route("/control", post(render))
         .with_state(Arc::new(RendererState {
             playing: AtomicBool::new(false),
-            ignore_next_stop: AtomicBool::new(ignore_first_stop),
+            ignore_next_stop: AtomicBool::new(matches!(stop_response, StopResponse::IgnoreOnce)),
+            transitions_on_stop: matches!(stop_response, StopResponse::Transitioning),
         }));
     let server = tokio::spawn(async move {
         axum::serve(socket, router).await.unwrap();
@@ -71,6 +111,7 @@ async fn start_cast(core: &IrisCore, ignore_first_stop: bool) -> tokio::task::Jo
     let response = core.call_json("cast.start",&json!({"deviceId":"loopback","scene":"vod","mediaUri":MEDIA,"title":"Test","startPositionMs":300000}).to_string()).await;
     let result: Value = serde_json::from_str(&response).unwrap();
     assert_eq!(result["data"]["castState"], "playing", "{result}");
+    assert_eq!(result["data"]["reportsProgress"], true);
     server
 }
 
@@ -202,6 +243,7 @@ async fn search_input_preserves_string_route_ids_and_accepts_numeric_ids() {
 struct RendererState {
     playing: AtomicBool,
     ignore_next_stop: AtomicBool,
+    transitions_on_stop: bool,
 }
 
 async fn render(State(state): State<Arc<RendererState>>, headers: HeaderMap) -> String {
@@ -222,6 +264,8 @@ async fn render(State(state): State<Arc<RendererState>>, headers: HeaderMap) -> 
             "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
             if state.playing.load(Ordering::Relaxed) {
                 "PLAYING"
+            } else if state.transitions_on_stop {
+                "TRANSITIONING"
             } else {
                 "STOPPED"
             }

@@ -4,6 +4,9 @@ import app.irisoptic.corebridge.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -12,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 data class LiveState(
     val platforms: List<JsonObject> = emptyList(),
@@ -27,65 +32,144 @@ data class LiveState(
     val accounts: List<JsonObject> = emptyList(),
     val qr: JsonObject? = null,
     val loadingPlatforms: Set<String> = emptySet(),
-)
+    val superChats: List<JsonObject> = emptyList(),
+    val currentLineIndex: Int = 0,
+    val isReplay: Boolean = false,
+    val popularityKind: String = "unknown",
+    val popularityLabel: String? = null,
+    val followedAnchors: List<JsonObject> = emptyList(),
+    val loadingMore: Boolean = false,
+) {
+    val isCurrentAnchorFollowed: Boolean get() = room?.let { active ->
+        followedAnchors.any { it.text("platform") == active.text("platform") && it.text("roomId") == active.text("roomId") }
+    } ?: false
+}
 
 class LivePresenter internal constructor(private val runtime: FeatureRuntime, private val playback: PlaybackPresenter) {
     private val mutable = MutableStateFlow(LiveState())
     val state = mutable.asStateFlow()
     private val orderedPlatforms = listOf("bilibili", "huya", "douyu")
     private val supported = orderedPlatforms.toSet()
+    private var platformsJob: Job? = null
+    private var accountsJob: Job? = null
+    private var accountFailures = mutableSetOf<(CoreError) -> Unit>()
+    private var browseKey: RoomBrowse? = null
+    private var batchJob: Job? = null
+    private val messages = ArrayDeque<JsonObject>()
+    private val highlights = ArrayDeque<JsonObject>()
     private var browseJob: Job? = null
     private var roomJob: Job? = null
     private var qrJob: Job? = null
     private var browseGen = 0L
     private var qrGen = 0L
     private var roomGeneration = 0L
-    private var danmakuGeneration: Long? = null
+    private var activeDanmakuGeneration: Long? = null
+    private var nativeRoomGeneration: Long? = null
+    private var currentQualityId: String? = null
+    private val roomTransition = Mutex()
+    private val following = LibraryCollection(runtime, IrisCoreGateway::followedAnchors) { anchors ->
+        mutable.update { it.copy(followedAnchors = anchors) }
+    }
     private val fallbackStreams = ArrayDeque<JsonObject>()
     private var activeRoomDetail: JsonObject? = null
 
     init { playback.onLivePlaybackFailed = ::tryNextLiveStream }
 
-    fun loadHome(autoplay: Boolean = true) {
+    fun loadPlatforms(): Job {
+        platformsJob?.takeIf { it.isActive }?.let { return it }
+        return runtime.launch {
+            val platforms = runtime.request("live.platforms")?.items("platforms") ?: return@launch
+            mutable.update { it.copy(platforms = platforms.filter { item -> item.text("id") in supported }) }
+        }.also { platformsJob = it }
+    }
+
+    fun loadHome(autoplay: Boolean = true, page: Int = 1, append: Boolean = false) {
+        browse(RoomBrowse(null, page, append, home = true, autoplay = autoplay))
+    }
+
+    fun browsePlatform(platform: String) {
+        browse(RoomBrowse(platform, 1, append = false, loadCategories = true))
+    }
+
+    fun browseCategory(categoryId: String, page: Int = 1, append: Boolean = false) {
+        val platform = state.value.platform ?: return
+        browse(RoomBrowse(platform, page, append, categoryId))
+    }
+
+    fun loadRecommended(platform: String? = null, page: Int = 1, append: Boolean = false) {
+        browse(RoomBrowse(platform, page, append))
+    }
+
+    private fun browse(key: RoomBrowse) {
+        val platform = key.platform
+        if (key.page < 1 || (platform != null && platform !in supported)) return
+        if (browseKey == key && browseJob?.isActive == true) return
+        browseKey = key
         val gen = ++browseGen
         browseJob?.cancel()
+        val samePlatform = state.value.platform == platform
+        val previous = if (samePlatform && key.append) state.value.rooms else emptyList()
         mutable.update {
-            it.copy(platform = null, categories = emptyList(), rooms = if (it.platform == null) it.rooms else emptyList(),
-                loadingRooms = true, loadingPlatforms = supported)
+            it.copy(platform = platform, loadingRooms = true, loadingMore = key.append,
+                rooms = if (samePlatform && !key.loadCategories) it.rooms else emptyList(),
+                categories = if (samePlatform && !key.loadCategories && platform != null) it.categories else emptyList(),
+                loadingPlatforms = if (platform == null) supported else setOf(platform))
         }
         browseJob = runtime.launch {
             try {
-                loadHomePlatforms(gen, autoplay)
+                if (key.home) loadHomePlatforms(gen, key, previous)
+                else loadRoomPage(gen, key, previous)
             } finally {
                 finishLoadingRooms(gen)
             }
         }
     }
 
-    private suspend fun loadHomePlatforms(gen: Long, autoplay: Boolean) = coroutineScope {
+    private suspend fun loadRoomPage(gen: Long, key: RoomBrowse, previous: List<JsonObject>) = coroutineScope {
+        val platform = key.platform
+        if (key.loadCategories) launch {
+            val response = runtime.request("live.categories", obj("platform" to platform), browseFailure(gen))
+            if (gen == browseGen && response != null) mutable.update { it.copy(categories = response.items("categories")) }
+        }
+        val response = if (key.categoryId != null) {
+            val params = obj("platform" to platform, "categoryId" to key.categoryId, "page" to key.page)
+            runtime.request("live.category_rooms", params, browseFailure(gen))
+        } else {
+            recommended(gen, platform, key.page)
+        }
+        if (gen == browseGen && response != null) {
+            val rooms = response.rooms()
+            mutable.update { it.copy(rooms = if (key.append) previous.appendRooms(rooms) else rooms) }
+        }
+        finishLoadingRooms(gen)
+    }
+
+    private suspend fun recommended(gen: Long, platform: String?, page: Int): JsonObject? =
+        when (val result = runtime.gateway.liveRecommended(platform, page)) {
+            is CoreCallResult.Success -> result.data.asObject()
+            is CoreCallResult.Failure -> {
+                browseFailure(gen)(result.error)
+                null
+            }
+        }
+
+    private suspend fun loadHomePlatforms(gen: Long, key: RoomBrowse, previous: List<JsonObject>) = coroutineScope {
         val merge = Mutex()
         val roomsByPlatform = mutableMapOf<String, List<JsonObject>>()
         var autoplayed = false
-        launch {
-            val platforms = runtime.request("live.platforms", onFailure = browseFailure(gen))
-                ?.items("platforms")?.filter { it.text("id") in supported }
-            if (gen == browseGen && platforms != null) mutable.update { it.copy(platforms = platforms) }
-        }
+        if (!key.append) loadPlatforms()
         orderedPlatforms.forEach { platform ->
             launch {
-                val rooms = runtime.request("live.recommended", obj("platform" to platform), browseFailure(gen))?.rooms()
+                val rooms = recommended(gen, platform, key.page)?.rooms()
                 merge.withLock {
                     if (gen != browseGen) return@withLock
                     roomsByPlatform[platform] = rooms.orEmpty()
-                    val merged = orderedPlatforms.flatMap { roomsByPlatform[it].orEmpty() }
-                        .distinctBy { "${it.text("platform")}:${it.text("roomId")}" }
+                    val merged = previous.appendRooms(orderedPlatforms.flatMap { roomsByPlatform[it].orEmpty() })
                     mutable.update {
                         val pending = it.loadingPlatforms - platform
                         it.copy(rooms = merged, loadingRooms = pending.isNotEmpty(), loadingPlatforms = pending)
                     }
-                    if (autoplay && !autoplayed) {
-                        autoplayed = autoplayRoom(merged)
-                    }
+                    if (key.autoplay && !key.append && !autoplayed) autoplayed = autoplayRoom(merged)
                 }
             }
         }
@@ -103,90 +187,71 @@ class LivePresenter internal constructor(private val runtime: FeatureRuntime, pr
     }
 
     private fun finishLoadingRooms(gen: Long) {
-        if (gen == browseGen) mutable.update { it.copy(loadingRooms = false, loadingPlatforms = emptySet()) }
+        if (gen == browseGen) mutable.update { it.copy(loadingRooms = false, loadingMore = false, loadingPlatforms = emptySet()) }
     }
 
-    fun browsePlatform(platform: String) {
+    fun enterRoom(room: JsonObject, qualityId: String? = null) {
+        connectRoom(room.withRoomKey(), qualityId, lineIndex = 0)
+    }
+
+    fun switchLine(lineIndex: Int) {
+        val active = state.value.room ?: return
+        if (lineIndex < 0) return
+        connectRoom(active, currentQualityId, lineIndex)
+    }
+
+    private fun connectRoom(room: JsonObject, qualityId: String?, lineIndex: Int) {
+        val platform = room.text("platform")
         if (platform !in supported) return
-        val gen = ++browseGen
-        browseJob?.cancel()
+        val id = ++roomGeneration
+        val roomId = room.text("roomId").ifBlank { room.text("id") }
+        currentQualityId = qualityId
+        clearDanmaku()
+        fallbackStreams.clear()
+        activeRoomDetail = null
+        roomJob?.cancel()
+        playback.stopScene(PlaybackScene.LIVE)
         mutable.update {
-            it.copy(platform = platform, rooms = emptyList(), categories = emptyList(), loadingRooms = true,
-                loadingPlatforms = setOf(platform))
+            it.copy(room = room, danmaku = emptyList(), superChats = emptyList(), error = null, connecting = true,
+                currentLineIndex = 0, isReplay = room.bool("isReplay"), popularityKind = room.text("popularityKind", "unknown"),
+                popularityLabel = room.text("popularityLabel").ifBlank { null })
         }
-        browseJob = runtime.launch {
-            val params = obj("platform" to platform)
-            coroutineScope {
-                launch {
-                    val response = runtime.request("live.categories", params, browseFailure(gen))
-                    if (gen == browseGen && response != null) mutable.update { it.copy(categories = response.items("categories")) }
-                }
-                launch {
-                    try {
-                        val response = runtime.request("live.recommended", params, browseFailure(gen))
-                        if (gen == browseGen) mutable.update {
-                            it.copy(rooms = response?.rooms().orEmpty(), loadingRooms = false, loadingPlatforms = emptySet())
+        roomJob = runtime.launch {
+            roomTransition.withLock {
+                withContext(NonCancellable) {
+                    stopNativeRoom()
+                    if (id != roomGeneration) return@withContext
+                    when (val result = runtime.gateway.enterLiveRoom(platform, roomId, qualityId, lineIndex)) {
+                        is CoreCallResult.Success -> {
+                            val response = result.data.asObject()
+                            nativeRoomGeneration = response.generation("danmakuGeneration")
+                            if (id == roomGeneration) acceptRoom(room, response, lineIndex) else stopNativeRoom()
                         }
-                    } finally {
-                        finishLoadingRooms(gen)
+                        is CoreCallResult.Failure -> if (id == roomGeneration) {
+                            mutable.update { it.copy(error = result.error, connecting = false) }
+                        }
                     }
                 }
             }
         }
     }
 
-    fun browseCategory(categoryId: String, page: Int = 1) {
-        val platform = state.value.platform ?: return
-        val gen = ++browseGen
-        browseJob?.cancel()
-        mutable.update { it.copy(loadingRooms = true, loadingPlatforms = setOf(platform)) }
-        browseJob = runtime.launch {
-            try {
-                runtime.request("live.category_rooms", obj("platform" to platform, "categoryId" to categoryId, "page" to page), browseFailure(gen))?.let { response ->
-                    if (gen == browseGen) mutable.update { it.copy(rooms = response.rooms()) }
-                }
-            } finally {
-                finishLoadingRooms(gen)
-            }
+    private fun acceptRoom(room: JsonObject, response: JsonObject, lineIndex: Int) {
+        val detail = response.child("room")
+        val summary = detail.child("room").ifEmpty { detail }.ifEmpty { room }
+        val flattened = JsonObject(room + summary + detail).withRoomKey()
+        val request = response.child("playRequest")
+        activeDanmakuGeneration = nativeRoomGeneration
+        fallbackStreams.addAll(response.items("fallbackPlayRequests"))
+        activeRoomDetail = flattened
+        mutable.update {
+            it.copy(room = flattened, connecting = false,
+                currentLineIndex = response.number("lineIndex", lineIndex.toLong()).toInt(),
+                isReplay = summary.bool("isReplay"), popularityKind = summary.text("popularityKind", "unknown"),
+                popularityLabel = summary.text("popularityLabel").ifBlank { null },
+                error = if (request.isEmpty()) CoreError("ROOM_OFFLINE", "房间暂无可播画面", true) else null)
         }
-    }
-
-    fun enterRoom(room: JsonObject, qualityId: String? = null) {
-        val normalized = room.withRoomKey()
-        val platform = normalized.text("platform")
-        if (platform !in supported) return
-        val id = ++roomGeneration
-        val previous = danmakuGeneration
-        danmakuGeneration = null
-        fallbackStreams.clear()
-        activeRoomDetail = null
-        roomJob?.cancel()
-        playback.stopScene(PlaybackScene.LIVE)
-        mutable.update { it.copy(room = normalized, danmaku = emptyList(), error = null, connecting = true) }
-        roomJob = runtime.launch {
-            val response = withContext(NonCancellable) {
-                stopNativeRoom(previous)
-                if (id != roomGeneration) return@withContext null
-                val entered = runtime.request("live.enter_room", obj("platform" to platform, "roomId" to normalized.text("roomId", normalized.text("id")), "qualityId" to qualityId)) { error ->
-                    if (id == roomGeneration) mutable.update { it.copy(error = error, connecting = false) }
-                }
-                if (entered != null && id != roomGeneration) {
-                    stopNativeRoom(entered.number("danmakuGeneration"))
-                    null
-                } else entered
-            } ?: return@launch
-            val generation = response.number("danmakuGeneration")
-            danmakuGeneration = generation
-            val detail = response.child("room").takeIf { it.isNotEmpty() }?.let { value ->
-                JsonObject(normalized + value.child("room") + value).withRoomKey()
-            } ?: normalized
-            val request = response.child("playRequest")
-            fallbackStreams.clear()
-            fallbackStreams.addAll(response.items("fallbackPlayRequests"))
-            activeRoomDetail = detail
-            mutable.update { it.copy(room = detail, connecting = false, error = if (request.isEmpty()) CoreError("ROOM_OFFLINE", "房间暂无可播画面", true) else null) }
-            if (request.isNotEmpty()) playback.playExternal(PlaybackScene.LIVE, detail, request)
-        }
+        if (request.isNotEmpty()) playback.playExternal(PlaybackScene.LIVE, flattened, request)
     }
 
     private fun tryNextLiveStream(): Boolean {
@@ -198,19 +263,21 @@ class LivePresenter internal constructor(private val runtime: FeatureRuntime, pr
     }
 
     fun stopRoom() {
-        roomGeneration++
+        val stopped = ++roomGeneration
         browseGen++
         browseJob?.cancel()
         roomJob?.cancel()
         fallbackStreams.clear()
         activeRoomDetail = null
-        val old = danmakuGeneration
-        danmakuGeneration = null
+        clearDanmaku()
+        currentQualityId = null
         mutable.update {
-            it.copy(room = null, danmaku = emptyList(), connecting = false, loadingRooms = false, loadingPlatforms = emptySet())
+            it.copy(room = null, danmaku = emptyList(), superChats = emptyList(), currentLineIndex = 0,
+                isReplay = false, popularityKind = "unknown", popularityLabel = null,
+                connecting = false, loadingRooms = false, loadingMore = false, loadingPlatforms = emptySet())
         }
         playback.stopScene(PlaybackScene.LIVE)
-        runtime.launch { stopNativeRoom(old) }
+        runtime.launch { roomTransition.withLock { if (stopped == roomGeneration) stopNativeRoom() } }
     }
 
     private fun JsonObject.rooms() = items("rooms").map { it.withRoomKey() }.filter { it.text("platform") in supported }
@@ -220,21 +287,100 @@ class LivePresenter internal constructor(private val runtime: FeatureRuntime, pr
         return with("platform" to text("platform", key.text("platform")), "roomId" to text("roomId", key.text("roomId")))
     }
 
-    private suspend fun stopNativeRoom(generation: Long?) {
-        if (generation != null) runtime.request("live.stop_room", obj("generation" to generation))
+    private suspend fun stopNativeRoom() {
+        val generation = nativeRoomGeneration ?: return
+        nativeRoomGeneration = null
+        runtime.request("live.stop_room", obj("generation" to generation))
     }
 
+    private fun JsonObject.generation(key: String): Long? = (field(key) as? JsonPrimitive)?.longOrNull
+
     internal fun acceptDanmaku(event: JsonObject) {
-        if (event.number("generation") == danmakuGeneration) mutable.update { it.copy(danmaku = (it.danmaku + event.items("items")).takeLast(80)) }
+        val active = activeDanmakuGeneration ?: return
+        if (event.generation("generation") != active) return
+        val chats = event.items("superChats")
+        messages.enqueue(event.items("items"))
+        highlights.enqueue(chats)
+        if (batchJob?.isActive == true || (messages.isEmpty() && highlights.isEmpty())) return
+        batchJob = runtime.launch {
+            delay(100)
+            if (active == activeDanmakuGeneration) {
+                batchJob = null
+                flushDanmaku()
+            }
+        }
+        // Show a leading paid message immediately, then coalesce the rest of this window.
+        if (chats.isNotEmpty()) flushDanmaku()
+    }
+
+    private fun ArrayDeque<JsonObject>.enqueue(items: List<JsonObject>) {
+        for (item in items.takeLast(80)) {
+            if (size == 80) removeFirst()
+            addLast(item)
+        }
+    }
+
+    private fun clearDanmaku() {
+        activeDanmakuGeneration = null
+        batchJob?.cancel()
+        batchJob = null
+        messages.clear()
+        highlights.clear()
+    }
+
+    private fun flushDanmaku() {
+        if (messages.isEmpty() && highlights.isEmpty()) return
+        val items = messages.toList()
+        val chats = highlights.toList()
+        messages.clear()
+        highlights.clear()
+        mutable.update {
+            it.copy(danmaku = (it.danmaku + items).takeLast(80),
+                superChats = (it.superChats + chats).takeLast(80))
+        }
+    }
+
+    fun syncFollowedAnchors(force: Boolean = false) = following.refresh(reportFailure = false, force = force)
+
+    fun refreshFollowedAnchors() {
+        following.refresh()
+    }
+
+    fun followAnchor(platform: String, roomId: String, anchorName: String, avatar: String? = null, title: String? = null) {
+        following.mutate { this.followAnchor(platform, roomId, anchorName, avatar, title) }
+    }
+
+    fun unfollowAnchor(platform: String, roomId: String) {
+        following.mutate { this.unfollowAnchor(platform, roomId) }
     }
 
     fun loadAccounts() = refreshAccounts(runtime.onError)
 
-    internal fun refreshAccounts(onFailure: (CoreError) -> Unit = {}) = runtime.launch {
-        runtime.request("live.accounts", onFailure = onFailure)?.let { response ->
-            mutable.update { it.copy(accounts = response.items("accounts")) }
+    internal fun refreshAccounts(onFailure: (CoreError) -> Unit = {}): Job {
+        accountsJob?.takeIf { it.isActive }?.let {
+            accountFailures += onFailure
+            return it
         }
+        val listeners = mutableSetOf(onFailure)
+        accountFailures = listeners
+        return runtime.launch {
+            try {
+                val response = runtime.request("live.accounts", onFailure = { error ->
+                    if (accountFailures === listeners) listeners.toList().forEach { it(error) }
+                }) ?: return@launch
+                currentCoroutineContext().ensureActive()
+                mutable.update { it.copy(accounts = response.items("accounts")) }
+            } finally {
+                listeners.clear()
+            }
+        }.also { accountsJob = it }
     }
+
+    private fun reloadAccounts() {
+        accountsJob?.cancel()
+        loadAccounts()
+    }
+
     fun startQrLogin() {
         if (qrJob?.isActive == true) return
         val gen = ++qrGen
@@ -271,7 +417,7 @@ class LivePresenter internal constructor(private val runtime: FeatureRuntime, pr
             val success = status in setOf("authorized", "success", "succeeded", "confirmed", "authenticated")
             mutable.update { it.copy(qr = if (success) null else qr.with("state" to response["state"])) }
             if (success) {
-                loadAccounts()
+                reloadAccounts()
                 runtime.toast("哔哩哔哩账号已登录", "success")
             }
         }
@@ -286,7 +432,7 @@ class LivePresenter internal constructor(private val runtime: FeatureRuntime, pr
     fun clearAccount(platform: String) = runtime.launch {
         if (platform !in supported) return@launch
         runtime.request("live.clear_account", obj("platform" to platform)) ?: return@launch
-        loadAccounts()
+        reloadAccounts()
         runtime.toast("已退出直播账号", "info")
     }
 }

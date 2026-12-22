@@ -1,5 +1,4 @@
 use iris_model::{SearchOutcome, SiteSearchStatus};
-use std::collections::HashSet;
 
 use super::{SearchState, SiteSnapshot};
 
@@ -65,14 +64,31 @@ pub fn title_tier(query: &str, title: &str) -> u8 {
     {
         return 2;
     }
-    let query_chars: HashSet<_> = query.chars().filter(|ch| !ch.is_whitespace()).collect();
-    let title_chars: HashSet<_> = title.chars().collect();
-    let hits = query_chars.intersection(&title_chars).count();
-    if hits >= 2 && hits * 5 >= query_chars.len() * 3 {
-        3
-    } else {
-        4
+    let query: Vec<_> = query.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if query.len() < 3 {
+        return 4;
     }
+    // Require ordered matches in a compact span. Long titles containing all
+    // the right characters far apart are still unrelated.
+    let mut matched = 0;
+    let mut start = 0;
+    for (index, ch) in title.chars().filter(|ch| !ch.is_whitespace()).enumerate() {
+        if ch == query[0] && (matched == 0 || index - start > matched) {
+            start = index;
+            matched = 0;
+        }
+        if ch != query[matched] {
+            continue;
+        }
+        matched += 1;
+        if matched * 5 >= query.len() * 4 && matched * 4 >= (index - start + 1) * 3 {
+            return 3;
+        }
+        if matched == query.len() {
+            matched = 0;
+        }
+    }
+    4
 }
 
 fn normalize(raw: &str) -> String {

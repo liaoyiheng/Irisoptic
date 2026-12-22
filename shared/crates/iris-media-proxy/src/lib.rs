@@ -1,4 +1,7 @@
 mod registry;
 mod transfer;
 
-pub use registry::{StreamProxyServer, classify_proxy_status};
+pub use registry::{
+    ProxyRefreshCallback, ProxyRefreshFuture, ProxyRefreshTarget, ProxyStreamOptions,
+    StreamProxyServer, classify_proxy_status,
+};

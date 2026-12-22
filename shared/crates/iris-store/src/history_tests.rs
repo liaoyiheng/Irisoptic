@@ -116,6 +116,12 @@ fn vod_history_writer_lease_rejects_stale_and_unconfirmed() {
     b.episode_key = "ep2".into();
     b.episode_name = "Second".into();
     b.history_scope = None;
+    b.file_id = Some("f2".into());
+    b.file_name = Some("second.mp4".into());
+    b.pack_name = Some("Pack".into());
+    b.season_number = Some(1);
+    b.episode_number = Some(2);
+    b.catalog_key = Some(iris_model::CatalogKey::new(iris_model::CatalogProvider::Tmdb, iris_model::CatalogKind::Movie, "42").unwrap());
     let candidate = event(&b, store.begin_vod_attempt(&b).unwrap(), 102);
     assert!(!store.save_vod_checkpoint(&candidate).unwrap());
     assert!(!store.save_vod_checkpoint(&next(&old, 2, 900, 102)).unwrap());
@@ -169,6 +175,16 @@ fn vod_history_writer_lease_rejects_stale_and_unconfirmed() {
     assert_eq!(record.episode_key, "ep2");
     assert_eq!(record.position_ms, 50);
     assert_eq!(record.history_scope, HistoryScope::Anime);
+    let json = serde_json::to_value(record).unwrap();
+    assert_eq!(json["fileId"], "f2");
+    assert_eq!(json["fileName"], "second.mp4");
+    assert_eq!(json["seasonNumber"], 1);
+    assert_eq!(json["episodeNumber"], 2);
+    assert_eq!(json["siteName"], "site");
+    assert_eq!(json["packName"], "Pack");
+    assert_eq!(json["catalogKey"], serde_json::json!({"provider":"tmdb","kind":"movie","id":"42"}));
+    store.connection.lock().execute("UPDATE watch_history SET catalog_kind=NULL", []).unwrap();
+    assert!(store.get_watch_history(&b.media_key).unwrap().unwrap().catalog_key.is_none());
 }
 
 #[test]
@@ -199,6 +215,11 @@ fn vod_checkpoint_preserves_thumbnail_until_episode_changes() {
 
 fn target(config: &str, site: &str, item: &str, episode: &str) -> VodAttemptTarget {
     VodAttemptTarget {
+        file_id: None,
+        file_name: None,
+        season_number: None,
+        episode_number: None,
+        catalog_key: None,
         media_key: MediaKey {
             config_id: config.into(),
             site_key: site.into(),

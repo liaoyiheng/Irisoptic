@@ -28,6 +28,9 @@ macro_rules! error_codes {
 }
 
 error_codes! {
+    HistoryNotFound => "HISTORY_NOT_FOUND",
+    EpisodeUnavailable => "EPISODE_UNAVAILABLE",
+    DetailUnavailable => "DETAIL_UNAVAILABLE",
     SiteUnavailable => "SITE_UNAVAILABLE",
     PanAuthRequired => "PAN_AUTH_REQUIRED",
     PanAuthExpired => "PAN_AUTH_EXPIRED",

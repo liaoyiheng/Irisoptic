@@ -24,31 +24,27 @@ impl XunleiAuth<'_> {
     }
 
     async fn refresh_drive_captcha(&self, method: &str, url: &str) -> Result<(), PanError> {
-        let (cid, dev_id, uid, prev_cap) = {
+        let (cid, dev_id, uid, prev_cap, version, package) = {
             let g = self.inner.lock().await;
             (
                 g.client_id.clone(),
                 g.device_id.clone(),
                 g.user_id.clone().unwrap_or_default(),
                 g.captcha_token.clone().unwrap_or_default(),
+                g.version.clone(),
+                g.package.clone(),
             )
         };
         let action = build_captcha_action(method, url);
-        let (ts, sign) = get_captcha_sign(
-            &cid,
-            BROWSER_CLIENT_VERSION,
-            BROWSER_PACKAGE_NAME,
-            &dev_id,
-            now_millis(),
-        );
+        let (ts, sign) = get_captcha_sign(&cid, &version, &package, &dev_id, now_millis());
         let body = json!({
             "action": action,
             "captcha_token": prev_cap,
             "client_id": cid,
             "device_id": dev_id,
             "meta": {
-                "client_version": BROWSER_CLIENT_VERSION,
-                "package_name": BROWSER_PACKAGE_NAME,
+                "client_version": version,
+                "package_name": package,
                 "user_id": uid,
                 "timestamp": ts,
                 "captcha_sign": sign,
@@ -58,6 +54,7 @@ impl XunleiAuth<'_> {
         let tok = self.request_captcha_token(&cid, &dev_id, body).await?;
         let mut g = self.inner.lock().await;
         g.captcha_token = Some(tok);
+        g.captcha_changed = true;
         Ok(())
     }
 
@@ -73,7 +70,10 @@ impl XunleiAuth<'_> {
             hdr("Accept", "application/json;charset=UTF-8"),
             hdr("x-device-id", device_id),
             hdr("x-client-id", client_id),
-            hdr("x-client-version", BROWSER_CLIENT_VERSION),
+            hdr(
+                "x-client-version",
+                val_str(body.pointer("/meta/client_version")).unwrap_or(BROWSER_CLIENT_VERSION),
+            ),
         ];
         let (status, _, resp) = http_json_request(
             self.ctx,
@@ -84,12 +84,10 @@ impl XunleiAuth<'_> {
             PAN_ID,
         )
         .await?;
-        if let Some(verify_url) = val_str(resp.get("url")) {
+        if val_str(resp.get("url")).is_some() {
             return Err(PanError::AuthExpired {
                 pan: PAN_ID.into(),
-                message: format!(
-                    "迅雷触发人机验证（{verify_url}），请改用 Refresh Token 或 Cookie 登录"
-                ),
+                message: CHALLENGE.into(),
             });
         }
         check_xunlei_resp(status, &resp, "获取迅雷验证码令牌失败")?;

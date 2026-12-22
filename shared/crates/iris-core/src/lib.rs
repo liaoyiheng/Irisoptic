@@ -2,16 +2,23 @@ mod catalog;
 mod iptv;
 mod lan;
 mod library;
+#[cfg(test)]
+mod library_tests;
 mod live;
+#[cfg(test)]
+mod live_tests;
 mod media_delivery;
 mod pan;
 mod pan_host;
+mod pan_proxy;
 mod preview_media;
 mod replay;
+mod settings;
 mod source_detail;
 mod sources;
 mod store_sync;
 mod subscriptions;
+mod torrent;
 mod user_error;
 mod vod;
 
@@ -32,6 +39,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use crate::settings::{normalize_setting, setting_default};
+
 pub use replay::playback_contract_replay;
 pub use subscriptions::EventSubscriptions;
 
@@ -42,6 +51,9 @@ pub struct IrisCore {
     http: Arc<dyn HttpFetcher>,
     packs: sources::SourcePacks,
     playback_generation: AtomicU64,
+    torrent: torrent::TorrentServices,
+    #[cfg(feature = "qa-observe")]
+    observations: iris_torrent::qa::Store,
     vod: vod::SharedVod,
     proxy: vod::SharedProxy,
     fixture_media: preview_media::FixtureMedia,
@@ -66,12 +78,7 @@ impl IrisCore {
         http_fetcher: Arc<dyn HttpFetcher>,
     ) -> Result<Self, IrisError> {
         Self::assemble(
-            IrisStore::open(db_path)?,
-            cache_dir,
-            secure_store,
-            http_fetcher,
-            true,
-            None,
+            IrisStore::open(db_path)?, cache_dir, secure_store, http_fetcher, Some(db_path), None,
         )
     }
 
@@ -85,7 +92,7 @@ impl IrisCore {
             cache_dir,
             secure_store,
             http_fetcher,
-            false,
+            None,
             None,
         )
     }
@@ -98,7 +105,7 @@ impl IrisCore {
             cache_dir,
             secrets,
             Arc::new(iptv::PreviewHttp),
-            false,
+            None,
             Some(CatalogPreviewFixtures::default()),
         )
     }
@@ -108,54 +115,29 @@ impl IrisCore {
         cache_dir: PathBuf,
         secrets: Arc<dyn SecureStore>,
         http: Arc<dyn HttpFetcher>,
-        file_db: bool,
+        db_path: Option<&Path>,
         preview: Option<CatalogPreviewFixtures>,
     ) -> Result<Self, IrisError> {
-        let tmdb = TmdbClient::new(
-            http.clone(),
-            secrets.clone(),
-            load_setting(&store, "tmdb.config")?,
-        )?;
-        let bangumi = BangumiClient::new(
-            http.clone(),
-            secrets.clone(),
-            load_setting(&store, "bangumi.config")?,
-        )?;
-        if file_db {
-            bangumi.set_cache_dir(cache_dir.join("bangumi"));
-        }
-        let titles = if file_db {
-            std::fs::create_dir_all(&cache_dir).map_err(|_| {
-                IrisError::new(ErrorCode::Storage, "Cannot create core cache directory")
-            })?;
-            TitleIndex::open(cache_dir.join("titles.sqlite"))?
-        } else {
-            TitleIndex::in_memory()?
-        };
-        let temporary = if file_db {
-            None
-        } else {
-            Some(tempfile::tempdir().map_err(|_| {
-                IrisError::new(ErrorCode::Storage, "Cannot create temporary core directory")
-            })?)
-        };
-        let pack_root = temporary
-            .as_ref()
-            .map_or(cache_dir.as_path(), |temp| temp.path())
-            .join("source-packs");
+        let file_db = db_path.is_some();
+        let (tmdb, bangumi, titles) =
+            catalog_clients(&store, &cache_dir, &secrets, &http, file_db)?;
+        let (pack_root, temporary) = pack_directory(db_path, &cache_dir)?;
         let fingerprint = if preview.is_some() {
             "irisoptic-offline-preview".to_owned()
         } else {
             fingerprint_key(secrets.as_ref())?
         };
         let proxy = Arc::new(iris_media_proxy::StreamProxyServer::with_lan(lan_ip())?);
+        let vod = vod::SharedVod::default();
         let pan = pan::PanServices::new(
+            Arc::downgrade(&vod),
             http.clone(),
             secrets.clone(),
             proxy.clone(),
             preview.is_some(),
         );
-        let host = pan.runtime_host();
+        let (events, _) = broadcast::channel(4096);
+        let host = pan.runtime_host(events.clone());
         let packs = sources::SourcePacks::new(
             pack_root,
             fingerprint.into_bytes(),
@@ -178,8 +160,10 @@ impl IrisCore {
             Arc::new(SystemClock::default()),
         );
         let lan = lan::LanServices::new()?;
-        let (events, _) = broadcast::channel(1024);
-        Ok(Self {
+        let core = Self {
+            torrent: torrent::TorrentServices::new(&store, cache_dir)?,
+            #[cfg(feature = "qa-observe")]
+            observations: Default::default(),
             store,
             secrets,
             clock,
@@ -192,7 +176,7 @@ impl IrisCore {
             http,
             packs,
             playback_generation: AtomicU64::new(0),
-            vod: Default::default(),
+            vod,
             proxy,
             fixture_media: Default::default(),
             pan,
@@ -200,7 +184,9 @@ impl IrisCore {
             live,
             lan,
             _temporary_pack_root: temporary,
-        })
+        };
+        core.packs.prewarm();
+        Ok(core)
     }
 
     pub(crate) fn next_playback_generation(&self) -> u64 {
@@ -263,20 +249,47 @@ impl IrisCore {
     async fn dispatch(&self, method: &str, params: &Value) -> Result<Value, IrisError> {
         let now = self.clock.now_ms();
         match method {
-            "core.status" => Ok(
-                json!({"coreReady":true,"dbMode":if self.file_db {"file"} else {"memory"},"appVersion":env!("CARGO_PKG_VERSION"),"activePackInstalled":self.packs.status().await?,"tmdbConfigured":self.tmdb_configured()?,"autoNextEnabled":self.auto_next()?,"darkTheme":self.store.get_setting("dark_theme")?.as_deref() != Some("false"),"platforms":["bilibili","huya","douyu"]}),
-            ),
+            "core.status" => Ok(json!({
+                "coreReady": true,
+                "dbMode": if self.file_db {"file"} else {"memory"},
+                "appVersion": env!("CARGO_PKG_VERSION"),
+                "activePackInstalled": self.packs.has_registered_pack_fast()?,
+                "tmdbConfigured": self.tmdb_configured()?,
+                "autoNextEnabled": self.auto_next()?,
+                "darkTheme": self.store.get_setting("dark_theme")?.as_deref() != Some("false"),
+                "reducedMotion": self.store.get_setting("reduced_motion")?.as_deref() == Some("true"),
+                "tvSoundFxEnabled": self.store.get_setting("tv_sound_fx_enabled")?.as_deref() != Some("false"),
+                "platforms": ["bilibili","huya","douyu"],
+            })),
             "settings.get" => {
                 let key = setting_key(params)?;
-                Ok(json!({"key":key,"value":self.store.get_setting(&key)?}))
+                let value = if matches!(key.as_str(), "playbackSpeed" | "playback_speed") {
+                    None
+                } else {
+                    self.store.get_setting(&key)?.or_else(|| setting_default(&key))
+                };
+                Ok(json!({"key":key,"value":value}))
             }
             "settings.set" => {
-                self.store
-                    .set_setting(&setting_key(params)?, &field::<String>(params, "value")?)?;
-                Ok(json!({"saved":true}))
+                let key = setting_key(params)?;
+                let value = normalize_setting(&key, field::<String>(params, "value")?)?;
+                if key != "playbackSpeed" && key != "playback_speed" {
+                    self.store.set_setting(&key, &value)?;
+                }
+                if key == "liveDanmakuBlocklist" {
+                    Box::pin(self.refresh_live_blocklist()).await?;
+                }
+                if matches!(key.as_str(), "catalogPreferences" | "tmdb.config") {
+                    self.sync_tmdb_preferences()?;
+                }
+                Ok(json!({"saved":true,"value":value}))
             }
             "settings.delete" => {
-                self.store.delete_setting(&setting_key(params)?)?;
+                let key = setting_key(params)?;
+                self.store.delete_setting(&key)?;
+                if matches!(key.as_str(), "catalogPreferences" | "tmdb.config") {
+                    self.sync_tmdb_preferences()?;
+                }
                 Ok(json!({"deleted":true}))
             }
             "settings.get_auto_next" => Ok(json!({"enabled":self.auto_next()?})),
@@ -288,33 +301,35 @@ impl IrisCore {
                 )?;
                 Ok(json!({"enabled":enabled}))
             }
-            "backup.export" => encode(self.store.export_local_backup(now)?),
-            "backup.restore" => self.restore_backup(params),
-            "playback.contract_replay" => {
-                let fixture = params
-                    .get("fixture")
-                    .or_else(|| params.get("fixtureJson"))
-                    .unwrap_or(params);
-                let capture = match fixture.as_str() {
-                    Some(text) => playback_contract_replay(text)?,
-                    None => playback_contract_replay(&fixture.to_string())?,
-                };
-                serde_json::from_str(&capture).map_err(|_| internal_error())
+            "backup.export" => self.export_backup(now),
+            "backup.restore" | "backup.import" => self.restore_backup(params),
+            method if method.starts_with("torrent.") => self.torrent_call(method, params).await,
+            "playback.contract_replay" => replay_contract(params),
+            method if method.starts_with("catalog.") => {
+                Box::pin(self.catalog(method, params)).await
             }
-            method if method.starts_with("catalog.") => self.catalog(method, params).await,
             method if method.starts_with("library.") => self.library(method, params),
-            method if method.starts_with("source_pack.") => {
-                self.source_pack_call(method, params).await
+            method if method.starts_with("source_pack.") || method.starts_with("sources.") => {
+                Box::pin(self.source_pack_call(method, params)).await
             }
-            method if method.starts_with("playback.") => self.playback_call(method, params).await,
-            method if method.starts_with("pan.") => self.pan_call(method, params).await,
-            method if method.starts_with("iptv.") => self.iptv_call(method, params).await,
-            method if method.starts_with("live.") => self.live_call(method, params).await,
+            method if method.starts_with("playback.") => {
+                Box::pin(self.playback_call(method, params)).await
+            }
+            method if method.starts_with("pan.") => Box::pin(self.pan_call(method, params)).await,
+            method if method.starts_with("iptv.") => {
+                Box::pin(self.iptv_call(method, params)).await
+            }
+            method if method.starts_with("live.") => Box::pin(self.live_call(method, params)).await,
             method if method.starts_with("cast.") || method.starts_with("lan.") => {
-                self.lan_call(method, params).await
+                Box::pin(self.lan_call(method, params)).await
             }
             _ => Err(unknown_method()),
         }
+    }
+
+    fn export_backup(&self, now: i64) -> Result<Value, IrisError> {
+        let raw = self.store.export_local_backup_json(now)?;
+        serde_json::from_str(&raw).map_err(|_| internal_error())
     }
 
     fn auto_next(&self) -> Result<bool, IrisError> {
@@ -326,6 +341,18 @@ impl IrisCore {
     }
 }
 
+fn replay_contract(params: &Value) -> Result<Value, IrisError> {
+    let fixture = params
+        .get("fixture")
+        .or_else(|| params.get("fixtureJson"))
+        .unwrap_or(params);
+    let capture = match fixture.as_str() {
+        Some(text) => playback_contract_replay(text)?,
+        None => playback_contract_replay(&fixture.to_string())?,
+    };
+    serde_json::from_str(&capture).map_err(|_| internal_error())
+}
+
 pub fn envelope(result: Result<Value, IrisError>) -> String {
     match result {
         Ok(data) => json!({"ok":true,"data":data}),
@@ -335,7 +362,8 @@ pub fn envelope(result: Result<Value, IrisError>) -> String {
 }
 
 pub fn error_value(error: IrisError) -> Value {
-    json!({"code":error.code,"message":user_error::user_message(error.code, &error.message),"retryable":error.retryable})
+    let code = torrent::wire_code(&error);
+    json!({"code":code,"message":user_error::user_message(error.code, &error.message),"retryable":error.retryable})
 }
 
 pub fn sanitize_error_message(message: &str) -> String {
@@ -357,6 +385,62 @@ pub fn sanitize_error_message(message: &str) -> String {
         iris_net::redact_url_secrets(&matched[0])
     })
     .into_owned()
+}
+
+fn catalog_clients(
+    store: &IrisStore,
+    cache_dir: &Path,
+    secrets: &Arc<dyn SecureStore>,
+    http: &Arc<dyn HttpFetcher>,
+    file_db: bool,
+) -> Result<(TmdbClient, BangumiClient, TitleIndex), IrisError> {
+    let tmdb = TmdbClient::new(
+        http.clone(),
+        secrets.clone(),
+        catalog::effective_tmdb_config(store, load_setting(store, "tmdb.config")?)?,
+    )?;
+    let bangumi = BangumiClient::new(
+        http.clone(),
+        secrets.clone(),
+        load_setting(store, "bangumi.config")?,
+    )?;
+    if file_db {
+        bangumi.set_cache_dir(cache_dir.join("bangumi"));
+    }
+    let titles = if file_db {
+        std::fs::create_dir_all(cache_dir).map_err(|_| {
+            IrisError::new(ErrorCode::Storage, "Cannot create core cache directory")
+        })?;
+        TitleIndex::open(cache_dir.join("titles.sqlite"))?
+    } else {
+        TitleIndex::in_memory()?
+    };
+    Ok((tmdb, bangumi, titles))
+}
+
+fn pack_directory(
+    db_path: Option<&Path>,
+    cache_dir: &Path,
+) -> Result<(PathBuf, Option<tempfile::TempDir>), IrisError> {
+    let temporary = if db_path.is_some() {
+        None
+    } else {
+        Some(tempfile::tempdir().map_err(|_| {
+            IrisError::new(ErrorCode::Storage, "Cannot create temporary core directory")
+        })?)
+    };
+    let pack_root = if let Some(temp) = &temporary {
+        temp.path().join("source-packs")
+    } else {
+        let data_dir = db_path
+            .and_then(Path::parent)
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(cache_dir);
+        let pack_root = data_dir.join("source-packs");
+        iris_source_pack::migrate_legacy_root(&cache_dir.join("source-packs"), &pack_root)?;
+        pack_root
+    };
+    Ok((pack_root, temporary))
 }
 
 fn fingerprint_key(secrets: &dyn SecureStore) -> Result<String, IrisError> {
@@ -405,6 +489,7 @@ fn setting_key(params: &Value) -> Result<String, IrisError> {
     if key.trim().is_empty()
         || key.starts_with("tmdb.")
         || key.starts_with("bangumi.")
+        || key == torrent::LIMIT_KEY
         || key.starts_with("internal.")
     {
         return Err(IrisError::invalid_input("Invalid application setting key"));

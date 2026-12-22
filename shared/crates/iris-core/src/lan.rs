@@ -40,6 +40,7 @@ struct CastSession {
     media_uri: Option<String>,
     relay: Option<String>,
     owned_loopback: Option<String>,
+    reports_progress: bool,
 }
 
 impl LanServices {
@@ -129,9 +130,11 @@ impl IrisCore {
         session
             .machine
             .choose_device(generation, device_info(&device));
-        let result = self
-            .prepare_cast_uri(&mut session, uri, headers, generation)
-            .await;
+        let result = async {
+            self.release_cast(&mut session).await?;
+            self.prepare_cast_uri(&mut session, uri, headers, generation).await
+        }
+        .await;
         let uri = match result {
             Ok(uri) => uri,
             Err(error) => {
@@ -190,8 +193,7 @@ impl IrisCore {
             None => {
                 let hls = uri.path().ends_with(".m3u8");
                 let task = self
-                    .proxy
-                    .register_stream(ProxyStreamSpec {
+                    .register_media(ProxyStreamSpec {
                         upstream_url: uri.to_string(),
                         headers,
                         allowed_domains: Vec::new(),
@@ -256,6 +258,7 @@ impl IrisCore {
                 let stopped = client.stop(&device).await.is_ok()
                     && client.transport_info(&device).await.is_ok_and(|info| {
                         matches!(info.state.as_str(), "STOPPED" | "NO_MEDIA_PRESENT")
+                            || (action == "stop" && info.state == "TRANSITIONING")
                     });
                 let effect = session.machine.stop_result(generation, stopped);
                 if !stopped {
@@ -308,22 +311,24 @@ impl IrisCore {
             (Some("PAUSED_PLAYBACK"), true) => RemotePlayback::Paused,
             _ => RemotePlayback::Unconfirmed,
         };
-        session.machine.remote_feedback(
-            session.machine.generation(),
-            feedback,
-            position.and_then(|info| info.position_ms),
-        );
+        let position_ms = position.and_then(|info| info.position_ms);
+        session.reports_progress = feedback != RemotePlayback::Unconfirmed && position_ms.is_some();
+        session.machine.remote_feedback(session.machine.generation(), feedback, position_ms);
     }
 
     async fn release_cast(&self, session: &mut CastSession) -> Result<(), IrisError> {
+        let mut first_error = None;
         for task in [session.relay.take(), session.owned_loopback.take()]
             .into_iter()
             .flatten()
         {
-            self.proxy.release_stream(&task).await?;
+            if let Err(error) = self.proxy.release_stream(&task).await {
+                first_error.get_or_insert(error);
+            }
         }
         session.media_uri = None;
-        Ok(())
+        session.reports_progress = false;
+        first_error.map_or(Ok(()), Err)
     }
 
     async fn publish_receiver_feedback(&self, params: &Value) -> Result<Value, IrisError> {
@@ -443,7 +448,7 @@ fn cast_state(session: &CastSession) -> Value {
         CastPhase::Stopping if session.machine.stop_failed() => "failed",
         CastPhase::Stopping => "stopping",
     };
-    json!({"castState":state,"device":session.machine.device(),"positionMs":session.machine.last_position_ms()})
+    json!({"castState":state,"device":session.machine.device(),"positionMs":session.machine.last_position_ms(),"reportsProgress":session.reports_progress})
 }
 
 fn lan_unavailable() -> IrisError {

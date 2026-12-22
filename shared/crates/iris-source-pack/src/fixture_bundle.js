@@ -1,5 +1,6 @@
 let sites = [];
-const card = { vod_id: 'series-7', vod_name: '样本剧' };
+const card = { vod_id: 'series-7', vod_name: '样本剧',
+  vod_pic_landscape: 'wide.jpg', vod_pic_hd: 'hd.jpg' };
 const page = (pg, items, pagecount = 1) => ({ page: pg, pagecount, list: items });
 const searchSamples = {
   a: ['极地日记', '星空旅行第二季'],
@@ -11,8 +12,6 @@ const shareUrl = 'https://pan.quark.cn/s/fixture-share?pwd=demo';
 globalThis.__IRIS_SOURCES__ = {
   init(raw) { sites = JSON.parse(raw).sites; },
   getSites() { return sites; },
-  home(siteKey, filter) { return { class: [{ type_id: 'tv', type_name: '剧集' }], list: [card] }; },
-  category(siteKey, tid, pg, filter, ext) { return page(pg, pg === 1 && tid === 'tv' ? [card] : []); },
   async search(siteKey, wd, pg, quick) {
     if (siteKey === 'sample') return page(pg, pg === 1 && wd === card.vod_name ? [card] : []);
     if (siteKey === 'd') return { error_code: 'TIMEOUT', message: '模拟超时' };

@@ -1,6 +1,6 @@
 use super::VodTarget;
 use crate::{IrisCore, encode, field};
-use iris_model::{CancellationToken, IrisError};
+use iris_model::{CancellationToken, ErrorCode, IrisError};
 use iris_playback::{LineEpisode, LineSwitchRequest, SwitchFrom, SwitchTo};
 use serde_json::{Value, json};
 
@@ -40,8 +40,20 @@ impl IrisCore {
                 json!({"ambiguous":true,"canSeek":false,"state":self.vod.lock().await.player.state()}),
             );
         };
+        let line_name: String = field(params, "targetLineName")?;
+        // An accepted switch invalidates page callbacks before the detail fetch.
+        // Keep the selection for the epoch check and for retry if the lookup fails.
+        {
+            let mut state = self.vod.lock().await;
+            if state.player.state().request_id != epoch || state.selected.is_none() {
+                return Err(super::cancelled());
+            }
+            if state.sniff.is_some() {
+                self.end_sniff(&mut state, Some(ErrorCode::Cancelled)).await?;
+            }
+        }
         let (_, detail, _) = self
-            .vod_detail(&selected.media_key, CancellationToken::new())
+            .vod_detail(&selected.media_key, None, CancellationToken::new())
             .await?;
         let episode = detail
             .lines
@@ -58,11 +70,15 @@ impl IrisCore {
             .resolve_episode_at(
                 VodTarget {
                     line_key: key,
-                    line_name: field(params, "targetLineName")?,
+                    line_name,
                     episode_key: episode.key.clone(),
                     episode_name: episode.name.clone(),
                     episode_token: episode.token.clone(),
                     file_id: None,
+                    file_name: None,
+                    season_number: episode.season_number,
+                    episode_number: episode.episode_number,
+                    from_history: false,
                     start_position_ms: Some(seek.unwrap_or(0)),
                     ..selected
                 },

@@ -2,7 +2,10 @@ use std::{path::Path, sync::Arc};
 
 use iris_core::{EventSubscriptions, IrisCore};
 use iris_model::{ErrorCode, IrisError, MediaKey, MemorySecureStore, SecureStore};
-use tokio::runtime::Runtime;
+use tokio::{
+    runtime::{Builder, Runtime},
+    task::JoinError,
+};
 
 mod android_log;
 
@@ -94,6 +97,15 @@ fn secure_error(error: FfiError) -> IrisError {
     IrisError::new(ErrorCode::Storage, "Secure store callback failed").retryable(retryable)
 }
 
+fn task_error(error: JoinError) -> IrisError {
+    let message = if error.is_panic() {
+        "Iris core task panicked"
+    } else {
+        "Iris core task was cancelled"
+    };
+    IrisError::new(ErrorCode::Internal, message)
+}
+
 #[derive(uniffi::Object)]
 pub struct FfiIrisCore {
     subscriptions: EventSubscriptions,
@@ -136,9 +148,9 @@ impl FfiIrisCore {
     }
 
     pub fn call_json(&self, method: String, params_json: String) -> Result<String, FfiError> {
-        Ok(self
-            .runtime
-            .block_on(self.core.call_json(&method, &params_json)))
+        let core = Arc::clone(&self.core);
+        let task = self.runtime.spawn(async move { core.call_json(&method, &params_json).await });
+        Ok(self.runtime.block_on(task).map_err(task_error)?)
     }
 
     pub fn start_source_search(
@@ -147,9 +159,11 @@ impl FfiIrisCore {
         listener: Box<dyn FfiEventListener>,
     ) -> Result<u64, FfiError> {
         let events = self.core.subscribe_events();
-        let request_id = self
-            .runtime
-            .block_on(self.core.start_source_search_stream(&params_json))?;
+        let core = Arc::clone(&self.core);
+        let task = self.runtime.spawn(async move {
+            Box::pin(core.start_source_search_stream(&params_json)).await
+        });
+        let request_id = self.runtime.block_on(task).map_err(task_error)??;
         if let Err(error) = self.subscriptions.subscribe_search(
             self.runtime.handle().clone(),
             events,
@@ -200,7 +214,10 @@ impl FfiIrisCore {
         open: impl FnOnce() -> Result<IrisCore, IrisError>,
     ) -> Result<Arc<Self>, FfiError> {
         let runtime = Arc::new(
-            Runtime::new()
+            Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(8 * 1024 * 1024)
+                .build()
                 .map_err(|_| IrisError::new(ErrorCode::Internal, "Cannot start Tokio runtime"))?,
         );
         let core = {

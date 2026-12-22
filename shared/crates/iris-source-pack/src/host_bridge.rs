@@ -3,7 +3,8 @@ use std::{cell::RefCell, collections::HashMap, future::Future, rc::Rc,
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use iris_model::{CancellationToken, ErrorCode, HttpFetcher, HttpHeaders, HttpRequest,
-    HttpResponse, MediaFormatHint, PanId, ProxyStreamKind, ProxyStreamSpec, ShareResolveOutcome};
+    HttpResponse, MediaFormatHint, PanId, ProxyStreamKind, ProxyStreamSpec, ShareResolveOutcome,
+    source_redirect_allowed_domains as redirect_allowed_domains};
 use parking_lot::Mutex;
 use rquickjs::{ArrayBuffer, AsyncRuntime, Ctx, Exception, Function, IntoJs, Object, Promise, TypedArray,
     Value as JsValue, function::{Func, Opt}, promise::PromiseHookType};
@@ -12,11 +13,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 
-use crate::{crypto, prelude::install_prelude_natives,
+use crate::{prelude::install_prelude_natives,
     runtime::{PanHost, PanResolveRequest, RpcContext, RuntimeHost}};
 
 #[cfg(test)]
 mod tests;
+#[path = "host_bridge/crypto_api.rs"]
+mod crypto_api;
+mod pan_media;
+pub(super) use pan_media::safe_message;
 
 const MAX_HTTP_BODY: usize = 8 * 1024 * 1024;
 type TimerMap = Arc<Mutex<HashMap<u64, CancellationToken>>>;
@@ -104,7 +109,8 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: RuntimeHost, handle: Handle,
     install_http(&bridge, host.http, &handle, &tracker)?;
     install_pan_credentials(&bridge, host.pan.clone())?;
     install_media(&bridge, host.proxy, host.pan, handle, tracker)?;
-    bridge.set("crypto", crypto_namespace(ctx)?)?;
+    bridge.set("crypto", crypto_api::namespace(ctx)?)?;
+    bridge.set("randomBytes", Func::from(random_bytes))?;
     bridge.set("select", Func::from(select))?;
     bridge.set("log", Func::from(log))?;
     let setup: Function = ctx.eval(r#"(bridge, version, platform) => {
@@ -114,21 +120,54 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: RuntimeHost, handle: Handle,
         const resolveShare = async request => parse(await bridge.pan(stringify(request)));
         const crypto = Object.freeze({...bridge.crypto,
             aesEncrypt: options => bridge.crypto.aesEncrypt(stringify(options)),
-            aesDecrypt: options => bridge.crypto.aesDecrypt(stringify(options))});
+            aesDecrypt: options => bridge.crypto.aesDecrypt(stringify(options)),
+            getRandomValues: array => {
+                if (!ArrayBuffer.isView(array) || array instanceof DataView ||
+                    array instanceof Float32Array || array instanceof Float64Array ||
+                    array.byteLength > 65536) throw new TypeError("Expected integer array up to 65536 bytes");
+                const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+                bytes.set(bridge.randomBytes(bytes.length));
+                return array;
+            },
+            randomUUID: () => { const bytes = bridge.randomBytes(16); bytes[6] = bytes[6] & 15 | 64;
+                bytes[8] = bytes[8] & 63 | 128; const h = bytes.map(v => v.toString(16).padStart(2, "0")).join("");
+                return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`; }});
+        Object.defineProperty(globalThis, "crypto", {
+            value: Object.freeze({getRandomValues: crypto.getRandomValues, randomUUID: crypto.randomUUID})
+        });
         const html = Object.freeze({
             select: (html, selector) => parse(bridge.select(html, stringify([selector])))[0],
             selectOne: (html, selector) => parse(bridge.select(html, stringify([selector]), true))[0][0] ?? null,
             selectBatch: (html, selectors) => parse(bridge.select(html, stringify(selectors)))
         });
         Object.defineProperty(globalThis, "irisHost", {
-            value: Object.freeze({apiVersion: 1, version, hostVersion: version, platform,
+            value: Object.freeze({apiVersion: 2, version, hostVersion: version, platform,
                 log: bridge.log, http, cancel: bridge.cancel, crypto, html, registerProxyStream,
-                getPanCreds: pan => parse(bridge.getPanCreds(pan)),
-                savePanCreds: (pan, fields) => bridge.savePanCreds(pan, stringify(fields)),
+                getPanCreds: (pan = "*") => parse(bridge.getPanCreds(pan)),
+                savePanCreds: (pan, fields) => {
+                    let raw;
+                    try { raw = stringify(fields); } catch { raw = null; }
+                    return bridge.savePanCreds(typeof pan === "string" ? pan : "", raw ?? "null");
+                },
                 pan: Object.freeze({resolveShare})}), enumerable: true
         });
     }"#)?;
     setup.call((bridge, host.version, host.platform.as_str()))
+}
+
+fn random_bytes(ctx: Ctx<'_>, length: usize) -> rquickjs::Result<Vec<u8>> {
+    if length > 65_536 {
+        return Err(Exception::throw_message(&ctx, "随机数据请求超出限制"));
+    }
+    let mut bytes = Vec::with_capacity(length + 13);
+    while bytes.len() < length {
+        let block = uuid::Uuid::new_v4();
+        // UUID version and variant occupy bytes 6 and 8.
+        bytes.extend_from_slice(&block.as_bytes()[..6]);
+        bytes.extend_from_slice(&block.as_bytes()[9..]);
+    }
+    bytes.truncate(length);
+    Ok(bytes)
 }
 
 fn current(ctx: &Ctx<'_>, tracker: &RpcContextTracker) -> rquickjs::Result<Arc<RpcContext>> {
@@ -171,7 +210,7 @@ fn install_http<'js>(bridge: &Object<'js>, fetcher: Option<Arc<dyn HttpFetcher>>
         let body = request_body(&ctx, body)?;
         let rpc = current(&ctx, &tracker)?;
         let cancel = rpc.cancel.child_token();
-        let deadline = (Instant::now() + Duration::from_millis(options.timeout_ms.unwrap_or(15_000).clamp(1, 30_000)))
+        let deadline = (Instant::now() + Duration::from_millis(options.timeout_ms.unwrap_or(30_000).clamp(1, 60_000)))
             .min(rpc.deadline);
         let tokens = tokens.clone();
         if let Some(name) = &options.cancel_token {
@@ -296,50 +335,32 @@ fn request_body<'js>(ctx: &Ctx<'js>, body: JsValue<'js>) -> rquickjs::Result<Opt
     bytes.map(Some).ok_or_else(|| Exception::throw_message(ctx, "请求数据已失效"))
 }
 
-fn parse_js_pan_id(raw: &str) -> Option<PanId> {
-    Some(match raw.to_ascii_lowercase().as_str() {
-        "quark" => PanId::Quark, "uc" => PanId::Uc, "baidu" => PanId::Baidu, "aliyun" => PanId::Aliyun,
-        "p115" | "115" | "pan115" => PanId::P115, "p189" | "189" | "pan189" => PanId::P189,
-        "p123" | "123" | "pan123" => PanId::P123, "p139" | "139" | "pan139" => PanId::P139,
-        "xunlei" | "thunder" => PanId::Xunlei,
-        "guangya" | "guangyapan" => PanId::Guangya,
-        _ => return None,
-    })
-}
 fn install_pan_credentials<'js>(bridge: &Object<'js>, pan: Option<Arc<dyn PanHost>>) -> rquickjs::Result<()> {
     let reader = pan.clone();
     bridge.set("getPanCreds", Func::from(move |raw: String| {
-        let fields = parse_js_pan_id(&raw).and_then(|id| reader.as_ref()?.get_pan_creds(id));
+        if raw == "*" {
+            return json!(crate::runtime::source_credentials(reader.as_deref())).to_string();
+        }
+        let fields = PanId::parse_alias(&raw).and_then(|id| reader.as_ref()?.get_pan_creds(id));
         json!(fields.filter(|fields| !fields.is_empty())).to_string()
     }))?;
-    bridge.set("savePanCreds", Func::from(move |ctx: Ctx<'js>, raw: String, fields: String| {
-        if let (Some(id), Some(pan)) = (parse_js_pan_id(&raw), &pan) {
-            pan.save_pan_creds(id, parse(&ctx, &fields)?);
+    bridge.set("savePanCreds", Func::from(move |raw: String, fields: String| {
+        let saved = save_credentials(pan.as_deref(), &raw, &fields);
+        if !saved {
+            tracing::warn!("网盘凭据回写失败");
         }
-        Ok::<_, rquickjs::Error>(())
+        saved
     }))
 }
-// Keep in sync with iris_net::headers::redirect_allowed_domains.
-fn redirect_allowed_domains(url: &url::Url, preserve_on_redirect: bool) -> Vec<String> {
-    let Some(host) = url.host_str() else { return Vec::new() };
-    for domains in [
-        &["quark.cn"][..], &["uc.cn"], &["baidu.com", "baidupcs.com"],
-        &["alipan.com", "aliyundrive.com", "aliyundrive.net"],
-        &["115.com", "115cdn.net", "115cdn.com", "115vod.com"], &["189.cn", "ctyunxs.cn"],
-        &["123pan.com", "123pan.cn", "cjjd19.com"], &["139.com"], &["xunlei.com"],
-        &["guangyapan.com"],
-    ] {
-        if domains.iter().any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}"))) {
-            return domains.iter().map(|domain| format!("*.{domain}")).collect();
-        }
-    }
-    if !preserve_on_redirect { return Vec::new() }
-    let mut domains = vec![host.to_owned()];
-    if let Some(url::Host::Domain(domain)) = url.host() {
-        let mut labels = domain.trim_end_matches('.').rsplit('.');
-        if let (Some(tld), Some(name)) = (labels.next(), labels.next()) { domains.push(format!("*.{name}.{tld}")); }
-    }
-    domains
+
+fn save_credentials(pan: Option<&dyn PanHost>, raw: &str, fields: &str) -> bool {
+    let (Some(host), Some(id)) = (pan, PanId::parse_alias(raw)) else { return false };
+    let Ok(Value::Object(values)) = serde_json::from_str(fields) else { return false };
+    let fields: HttpHeaders = values.into_iter().filter_map(|(key, value)| match value {
+        Value::String(text) if !key.trim().is_empty() && !text.trim().is_empty() => Some((key, text)),
+        _ => None,
+    }).collect();
+    !fields.is_empty() && matches!(host.save_pan_creds(id, fields), Ok(true))
 }
 
 #[derive(Deserialize)]
@@ -367,6 +388,7 @@ fn install_media<'js>(bridge: &Object<'js>, proxy: Option<Arc<dyn iris_model::Pr
     pan: Option<Arc<dyn PanHost>>, handle: Handle, tracker: Rc<RpcContextTracker>,
 ) -> rquickjs::Result<()> {
     let (proxy_tracker, proxy_handle) = (tracker.clone(), handle.clone());
+    let pan_proxy = proxy.clone();
     bridge.set("proxy", Func::from(move |ctx: Ctx<'js>, raw: String| {
         let proxy = proxy.clone().ok_or_else(|| Exception::throw_message(&ctx, "媒体转接不可用"))?;
         let spec = parse::<ProxyOptions>(&ctx, &raw)?.spec()
@@ -386,16 +408,16 @@ fn install_media<'js>(bridge: &Object<'js>, proxy: Option<Arc<dyn iris_model::Pr
     bridge.set("pan", Func::from(move |ctx: Ctx<'js>, raw: String| {
         let request: PanResolveRequest = parse(&ctx, &raw)?;
         let rpc = current(&ctx, &tracker)?;
-        let (pan, context) = (pan.clone(), rpc.clone());
-        let job = handle.spawn(async move { resolve_share(pan, request, context).await.to_string() });
+        let (pan, proxy, context) = (pan.clone(), pan_proxy.clone(), rpc.clone());
+        let job = handle.spawn(async move { resolve_share(pan, proxy, request, context).await.to_string() });
         scoped_promise(&ctx, tracker.clone(), rpc, async { job.await.map_err(|_| "网盘解析失败") })
     }))
 }
 
-async fn resolve_share(pan: Option<Arc<dyn PanHost>>, request: PanResolveRequest,
-    rpc: Arc<RpcContext>) -> Value {
-    let id = request.pan;
-    let error = |code, message| json!({"kind":"error", "error_code":code, "pan":id, "message":message});
+async fn resolve_share(pan: Option<Arc<dyn PanHost>>, proxy: Option<Arc<dyn iris_model::ProxyRegistryPort>>,
+    request: PanResolveRequest, rpc: Arc<RpcContext>) -> Value {
+    let id = request.pan.source_pan_id();
+    let error = |code, message: &str| json!({"kind":"error", "error_code":code, "pan":id, "message":message});
     let Some(pan) = pan.filter(|_| rpc.scope.as_ref().is_some_and(|scope| scope.allows(&request))) else {
         return error(ErrorCode::PanPermissionDenied, "网盘请求超出当前分享或文件范围");
     };
@@ -406,13 +428,15 @@ async fn resolve_share(pan: Option<Arc<dyn PanHost>>, request: PanResolveRequest
         _ = rpc.cancel.cancelled() => error(ErrorCode::Cancelled, "网盘解析已取消"),
         _ = tokio::time::sleep_until(rpc.deadline.into()) => error(ErrorCode::Timeout, "网盘解析超时"),
         result = pan.resolve_share(request, cancel.clone()) => match result {
-            ShareResolveOutcome::Media { ref play } if play.header.is_empty() => {
+            ShareResolveOutcome::Media { mut play } => {
+                if let Err((code, message)) = pan_media::proxy_play(&mut play, proxy.as_deref(), &rpc).await {
+                    return error(code, message);
+                }
                 guard.disarm();
-                json!(result)
+                json!(ShareResolveOutcome::Media { play })
             }
-            ShareResolveOutcome::Media { .. } =>
-                error(ErrorCode::PanPermissionDenied, "网盘媒体需要宿主转接"),
-            ShareResolveOutcome::Error { error_code, .. } => error(error_code, "网盘解析失败"),
+            ShareResolveOutcome::Error { error_code, message, .. } =>
+                error(error_code, pan_media::safe_message(&message)),
             result => json!(result),
         },
     }
@@ -427,44 +451,6 @@ fn log(level: String, _message: String) {
         _ if cfg!(debug_assertions) => tracing::info!("源包日志已隐藏内容"),
         _ => {}
     }
-}
-
-fn crypto_namespace<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
-    let object = Object::new(ctx.clone())?;
-    for (name, encode) in [("md5", crypto::md5_hex as fn(&str) -> String), ("sha1", crypto::sha1_hex),
-        ("sha256", crypto::sha256_hex), ("base64Encode", crypto::base64_encode_utf8),
-        ("hexEncode", crypto::hex_encode_utf8), ("urlEncode", crypto::url_encode_utf8), ("gbkEncode", crypto::gbk_encode_percent)] {
-        object.set(name, Func::from(move |text: String| encode(&text)))?;
-    }
-    for (name, decode) in [("base64Decode", crypto::base64_decode_utf8 as fn(&str) -> Result<String, String>),
-        ("hexDecode", crypto::hex_decode_utf8), ("gbkDecode", crypto::gbk_decode_percent)] {
-        object.set(name, Func::from(move |ctx: Ctx<'js>, text: String| {
-            decode(&text).map_err(|error| Exception::throw_message(&ctx, &error))
-        }))?;
-    }
-    object.set("hmacSha1", Func::from(|key: String, text: String| crypto::hmac_sha1_hex(&key, &text)))?;
-    object.set("hmacSha256", Func::from(|key: String, text: String| crypto::hmac_sha256_hex(&key, &text)))?;
-    object.set("aesEncrypt", Func::from(|ctx: Ctx<'js>, raw: String| aes(&ctx, &raw, crypto::aes_encrypt_v1)))?;
-    object.set("aesDecrypt", Func::from(|ctx: Ctx<'js>, raw: String| aes(&ctx, &raw, crypto::aes_decrypt_v1)))?;
-    Ok(object)
-}
-
-fn aes(ctx: &Ctx<'_>, raw: &str, transform: fn(&crypto::AesOptions) -> Result<String, String>) -> rquickjs::Result<String> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Options {
-        data: String, key: String, iv: Option<String>, mode: Option<String>, padding: Option<String>,
-        key_encoding: Option<String>, iv_encoding: Option<String>,
-        input: Option<String>, input_encoding: Option<String>, output: Option<String>, output_encoding: Option<String>,
-    }
-    let options: Options = parse(ctx, raw)?;
-    transform(&crypto::AesOptions {
-        data: options.data, key: options.key, iv: options.iv, mode: options.mode.unwrap_or_default(),
-        padding: options.padding.unwrap_or_default(), key_encoding: options.key_encoding.unwrap_or_default(),
-        iv_encoding: options.iv_encoding.unwrap_or_default(),
-        input_encoding: options.input_encoding.or(options.input).unwrap_or_default(),
-        output_encoding: options.output_encoding.or(options.output).unwrap_or_default(),
-    }).map_err(|error| Exception::throw_message(ctx, &error))
 }
 
 #[derive(Serialize)]

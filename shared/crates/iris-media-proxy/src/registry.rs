@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::Pin,
     sync::Arc,
@@ -15,7 +14,7 @@ use axum::{
     routing::get,
 };
 use iris_model::{
-    Clock, ErrorCode, HttpRequest, IrisError, MediaFormatHint, ProxyRegistryPort,
+    Clock, ErrorCode, HttpHeaders, HttpRequest, IrisError, MediaFormatHint, ProxyRegistryPort,
     ProxyStreamKind, ProxyStreamSpec, ProxyStreamStats, ProxyTaskHandle, SystemClock,
 };
 use parking_lot::Mutex;
@@ -25,7 +24,32 @@ use url::Url;
 use uuid::Uuid;
 
 mod task;
+#[cfg(test)]
+mod torrent_tests;
+
+#[derive(Clone)]
+pub(crate) enum Input {
+    Http(Source),
+    Torrent(iris_model::TorrentStreamSource),
+}
 pub(crate) use task::{Source, Task};
+
+pub struct ProxyRefreshTarget {
+    pub upstream_url: String,
+    pub headers: HttpHeaders,
+}
+
+pub type ProxyRefreshFuture =
+    Pin<Box<dyn Future<Output = Result<ProxyRefreshTarget, IrisError>> + Send + 'static>>;
+pub type ProxyRefreshCallback = Arc<dyn Fn() -> ProxyRefreshFuture + Send + Sync + 'static>;
+
+#[derive(Default)]
+pub struct ProxyStreamOptions {
+    /// Opaque correlation alias for logs. Use a playback request ID, never a credential.
+    pub request_id: Option<String>,
+    /// Refresh the registered HTTP root once after an upstream 403 or 410.
+    pub refresh_callback: Option<ProxyRefreshCallback>,
+}
 
 const MAX_TASKS: usize = 128;
 const DEFAULT_IDLE_TTL_MS: u64 = 1_800_000;
@@ -108,7 +132,8 @@ impl StreamProxyServer {
         }
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(60))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(20))
             .build()
@@ -166,36 +191,100 @@ impl StreamProxyServer {
         &self,
         spec: ProxyStreamSpec,
     ) -> Result<ProxyTaskHandle, IrisError> {
+        self.register_stream_with_options(spec, ProxyStreamOptions::default())
+            .await
+    }
+
+    pub async fn register_stream_with_options(
+        &self,
+        spec: ProxyStreamSpec,
+        mut options: ProxyStreamOptions,
+    ) -> Result<ProxyTaskHandle, IrisError> {
+        if spec.kind == ProxyStreamKind::Torrent {
+            return Err(IrisError::invalid_input("Torrent stream handle required"));
+        }
         let url = HttpRequest::get(spec.upstream_url).resolved_url()?;
-        let addr = self.endpoint(Endpoint::Loopback).await?;
+        if options.request_id.is_none() && spec.request_id != 0 {
+            options.request_id = Some(spec.request_id.to_string());
+        }
+        let source = Input::Http(Source {
+            url,
+            headers: spec.headers,
+            hls: spec.kind == ProxyStreamKind::Hls || spec.format_hint == MediaFormatHint::Hls,
+            depth: 0,
+        });
         let ttl = if spec.ttl_ms == 0 {
             DEFAULT_IDLE_TTL_MS
         } else {
             spec.ttl_ms.clamp(30_000, 7_200_000)
         };
+        self.register(
+            source,
+            spec.allowed_domains,
+            ttl,
+            spec.kind,
+            spec.format_hint,
+            options,
+        )
+        .await
+    }
+
+    pub async fn register_torrent_stream(
+        &self,
+        source: iris_model::TorrentStreamSource,
+    ) -> Result<ProxyTaskHandle, IrisError> {
+        if source.size_bytes() == 0 {
+            return Err(IrisError::invalid_input("Empty torrent stream"));
+        }
+        self.register(
+            Input::Torrent(source),
+            vec![],
+            DEFAULT_IDLE_TTL_MS,
+            ProxyStreamKind::Torrent,
+            MediaFormatHint::Auto,
+            ProxyStreamOptions::default(),
+        )
+        .await
+    }
+
+    async fn register(
+        &self,
+        source: Input,
+        allowed_domains: Vec<String>,
+        ttl: u64,
+        kind: ProxyStreamKind,
+        hint: MediaFormatHint,
+        options: ProxyStreamOptions,
+    ) -> Result<ProxyTaskHandle, IrisError> {
+        let addr = self.endpoint(Endpoint::Loopback).await?;
         let now = Instant::now();
         let expires_at_ms = self.clock.now_ms().saturating_add(ttl as i64);
         let ttl = Duration::from_millis(ttl);
+        let id = token();
         let task = Arc::new(Task {
-            source: Source {
-                url,
-                headers: spec.headers,
-                hls: spec.kind == ProxyStreamKind::Hls || spec.format_hint == MediaFormatHint::Hls,
-                depth: 0,
-            },
-            allowed_domains: spec.allowed_domains,
+            source,
+            log_alias: iris_model::proxy_task_alias(&id),
+            request_id: options.request_id.filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            }),
+            refresh: task::Refresh::new(options.refresh_callback),
+            allowed_domains,
             expires: Mutex::new(now + ttl),
-            sliding_ttl: (spec.ttl_ms == 0).then_some(ttl),
-            expires_at_ms,
+            sliding_ttl: ttl,
             last_used: Mutex::new(now),
             resources: Mutex::default(),
             cancel: self.shutdown.child_token(),
             speed: Mutex::default(),
+            ranges: crate::transfer::RangeSession::new(kind, hint),
             requests: Arc::new(tokio::sync::Semaphore::new(16)),
         });
         let mut registry = self.registry.lock();
         registry.make_room()?;
-        let id = token();
+        tracing::debug!(req = task.request_id.as_deref(), task = %task.log_alias, "media proxy task registered");
         registry.0.insert(
             id.clone(),
             Registered {
@@ -212,6 +301,7 @@ impl StreamProxyServer {
             let root = root.to_owned();
             let entry = registry.0.get_mut(&root).expect("registered task");
             entry.aliases.remove(task_id);
+            entry.task.ranges.release(task_id);
             if entry.aliases.is_empty() {
                 entry.task.cancel.cancel();
                 registry.0.remove(&root);
@@ -248,12 +338,19 @@ impl StreamProxyServer {
         if entry.task.is_expired(now) {
             return Err(invalid_task());
         }
+        let torrent = match &entry.task.source {
+            Input::Torrent(stream) => Some(stream.stats_snapshot()),
+            Input::Http(_) => None,
+        };
         let mut speed = entry.task.speed.lock();
         speed.trim(now);
         Ok(ProxyStreamStats {
             upstream_media_bytes: speed.total,
-            download_bytes_per_sec: (!speed.samples.is_empty())
-                .then(|| speed.samples.iter().map(|(_, count)| count).sum::<u64>() / 3),
+            download_bytes_per_sec: torrent.as_ref().map(|s| s.download_speed_bps).or_else(|| {
+                (!speed.samples.is_empty())
+                    .then(|| speed.samples.iter().map(|(_, n)| n).sum::<u64>() / 3)
+            }),
+            torrent,
         })
     }
 
@@ -274,7 +371,17 @@ impl StreamProxyServer {
         let entry = registry.0.get_mut(&root).expect("registered task");
         let id = token();
         entry.aliases.insert(id.clone(), Endpoint::Lan);
-        Ok(handle(id, addr, entry.task.expires_at_ms))
+        let remaining = entry
+            .task
+            .deadline()
+            .saturating_duration_since(Instant::now());
+        Ok(handle(
+            id,
+            addr,
+            self.clock
+                .now_ms()
+                .saturating_add(remaining.as_millis() as i64),
+        ))
     }
 }
 
@@ -284,56 +391,33 @@ impl Drop for StreamProxyServer {
     }
 }
 
-// Match the boxed signature of the model's async-trait port.
+#[async_trait::async_trait]
 impl ProxyRegistryPort for StreamProxyServer {
     fn lookup_loopback_task_id(&self, uri: &str) -> Option<String> {
         Self::lookup_loopback_task_id(self, uri)
     }
-    fn register_stream<'a, 'async_trait>(
-        &'a self,
-        spec: ProxyStreamSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<ProxyTaskHandle, IrisError>> + Send + 'async_trait>>
-    where
-        'a: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(Self::register_stream(self, spec))
+
+    async fn register_stream(&self, spec: ProxyStreamSpec) -> Result<ProxyTaskHandle, IrisError> {
+        Self::register_stream(self, spec).await
     }
 
-    fn release_stream<'a, 'b, 'async_trait>(
-        &'a self,
-        id: &'b str,
-    ) -> Pin<Box<dyn Future<Output = Result<(), IrisError>> + Send + 'async_trait>>
-    where
-        'a: 'async_trait,
-        'b: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(Self::release_stream(self, id))
+    async fn register_torrent_stream(
+        &self,
+        source: iris_model::TorrentStreamSource,
+    ) -> Result<ProxyTaskHandle, IrisError> {
+        Self::register_torrent_stream(self, source).await
     }
 
-    fn get_stream_stats<'a, 'b, 'async_trait>(
-        &'a self,
-        id: &'b str,
-    ) -> Pin<Box<dyn Future<Output = Result<ProxyStreamStats, IrisError>> + Send + 'async_trait>>
-    where
-        'a: 'async_trait,
-        'b: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(Self::get_stream_stats(self, id))
+    async fn release_stream(&self, id: &str) -> Result<(), IrisError> {
+        Self::release_stream(self, id).await
     }
 
-    fn register_lan_relay<'a, 'b, 'async_trait>(
-        &'a self,
-        id: &'b str,
-    ) -> Pin<Box<dyn Future<Output = Result<ProxyTaskHandle, IrisError>> + Send + 'async_trait>>
-    where
-        'a: 'async_trait,
-        'b: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(Self::register_lan_relay(self, id))
+    async fn get_stream_stats(&self, id: &str) -> Result<ProxyStreamStats, IrisError> {
+        Self::get_stream_stats(self, id).await
+    }
+
+    async fn register_lan_relay(&self, id: &str) -> Result<ProxyTaskHandle, IrisError> {
+        Self::register_lan_relay(self, id).await
     }
 }
 
@@ -395,16 +479,33 @@ async fn serve(
         Err(status) => return status.into_response(),
     };
     let origin = format!("{}/proxy/stream/{token}", state.origin);
-    crate::transfer::respond(&state.client, task, source, &origin, method, headers)
-        .await
-        .unwrap_or_else(IntoResponse::into_response)
+    let result = match source {
+        Input::Http(source) => {
+            crate::transfer::respond(
+                &state.client,
+                task.clone(),
+                source,
+                &origin,
+                method,
+                headers,
+            )
+            .await
+        }
+        Input::Torrent(stream) => {
+            crate::transfer::torrent::respond(task.clone(), stream, &origin, method, headers).await
+        }
+    };
+    if let Err(status) = result {
+        tracing::warn!(req = task.request_id.as_deref(), task = %task.log_alias, status = status.as_u16(), "media proxy request failed");
+    }
+    result.unwrap_or_else(IntoResponse::into_response)
 }
 
 fn resolve_request(
     state: &ServerState,
     token: &str,
     child: Option<&str>,
-) -> Result<(Arc<Task>, Source), StatusCode> {
+) -> Result<(Arc<Task>, Input), StatusCode> {
     let registry = state.registry.lock();
     let (_, entry, endpoint) = registry.resolve(token).ok_or(StatusCode::NOT_FOUND)?;
     if endpoint != state.endpoint {
@@ -415,13 +516,15 @@ fn resolve_request(
         return Err(StatusCode::GONE);
     }
     let source = match child {
-        Some(child) => entry
-            .task
-            .resources
-            .lock()
-            .resolve(child, now)
-            .cloned()
-            .ok_or(StatusCode::NOT_FOUND)?,
+        Some(child) => Input::Http(
+            entry
+                .task
+                .resources
+                .lock()
+                .resolve(child, now)
+                .cloned()
+                .ok_or(StatusCode::NOT_FOUND)?,
+        ),
         None => entry.task.source.clone(),
     };
     entry.task.touch(now);

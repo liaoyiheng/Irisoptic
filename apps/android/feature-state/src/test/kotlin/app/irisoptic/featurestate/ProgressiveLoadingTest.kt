@@ -54,7 +54,7 @@ class ProgressiveLoadingTest {
             assertEquals(bangumiKey, detailKey)
             assertEquals(seed, detailSeed)
             assertNull(detail)
-            assertTrue(loadingDetail)
+            assertFalse(loadingDetail)
             assertEquals(sections, loadingDetailSections)
         }
         runCurrent()
@@ -65,7 +65,7 @@ class ProgressiveLoadingTest {
         with(catalog.state.value) {
             assertEquals(listOf(episode), detail?.items("episodes"))
             assertFalse(checkNotNull(detail).containsKey("overview"))
-            assertTrue(loadingDetail)
+            assertFalse(loadingDetail)
             assertEquals(sections - "episodes", loadingDetailSections)
         }
         core.complete(success("overview" to "Core", "episodes" to emptyList<JsonObject>()))
@@ -260,6 +260,7 @@ class ProgressiveLoadingTest {
             when (method) {
                 "source_pack.site_detail" -> if (++calls == 1) CoreCallResult.Failure(failure) else retry.await()
                 "source_pack.uninstall" -> success()
+                "source_pack.status" -> success("installed" to false)
                 else -> error("Unexpected request: $method")
             }
         }

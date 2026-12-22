@@ -7,7 +7,7 @@ use iris_model::{
 use parking_lot::Mutex;
 use quick_xml::{Reader, events::Event};
 
-const QUEUE_LIMIT: usize = 128;
+pub(crate) const QUEUE_LIMIT: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DanmakuMode {
@@ -16,7 +16,7 @@ pub enum DanmakuMode {
     Top,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TimedDanmaku {
     pub at_ms: u64,
     pub mode: DanmakuMode,
@@ -103,6 +103,7 @@ fn parse_item(attributes: &str, body: String) -> Option<TimedDanmaku> {
             sender,
             color_rgb,
             received_at_ms,
+            super_chat: None,
         },
     })
 }
@@ -230,6 +231,8 @@ impl State {
 }
 
 fn is_blocked(words: &[String], text: &str) -> bool {
-    let text = text.to_lowercase();
-    words.iter().any(|word| text.contains(word))
+    !words.is_empty() && {
+        let text = text.trim().to_lowercase();
+        words.iter().any(|word| text.contains(word))
+    }
 }

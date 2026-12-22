@@ -11,6 +11,8 @@ pub struct IptvSourceConfig {
     pub name: String,
     pub playlist_url: String,
     pub epg_url: Option<String>,
+    #[serde(default)]
+    pub epg_offset_hours: i32,
     pub enabled: bool,
     pub updated_at_ms: i64,
 }
@@ -22,6 +24,8 @@ pub struct IptvChannel {
     pub name: String,
     pub logo_url: Option<String>,
     pub epg_channel_id: Option<String>,
+    #[serde(default)]
+    pub number: Option<u32>,
     pub lines: Vec<IptvChannelLine>,
 }
 
@@ -70,4 +74,21 @@ pub struct IptvLastChannelRecord {
     pub line_id: String,
     pub snapshot_revision: u64,
     pub confirmed_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IptvChannelMapping {
+    pub source_id: String,
+    pub channel_id: String,
+    pub epg_channel_id: String,
+}
+
+pub fn validate_epg_offset(hours: i32) -> Result<(), crate::IrisError> {
+    if !(-12..=12).contains(&hours) {
+        return Err(crate::IrisError::invalid_input(
+            "EPG offset must be between -12 and 12 hours",
+        ));
+    }
+    Ok(())
 }

@@ -15,6 +15,20 @@ pub struct MediaKey {
     pub item_id: String,
 }
 
+/// Same UTF-8 input and six-byte lowercase SHA-256 prefix as Android playbackRequestAlias.
+pub fn proxy_task_alias(task_id: &str) -> String {
+    hex::encode(&Sha256::digest(task_id.as_bytes())[..6])
+}
+
+pub fn serialize_media_key<S: serde::Serializer>(key: &MediaKey, serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+    let mut fields = serializer.serialize_struct("MediaKey", 3)?;
+    fields.serialize_field("configId", &key.config_id)?;
+    fields.serialize_field("siteKey", &key.site_key)?;
+    fields.serialize_field("itemId", &key.item_id)?;
+    fields.end()
+}
+
 impl MediaKey {
     pub fn canonical_key_bytes(&self) -> Vec<u8> {
         let mut encoded = Vec::new();

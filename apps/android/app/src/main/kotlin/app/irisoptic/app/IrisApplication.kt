@@ -1,13 +1,17 @@
 package app.irisoptic.app
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import app.irisoptic.corebridge.CoreCallResult
 import app.irisoptic.corebridge.CoreError
+import app.irisoptic.corebridge.IrisBridgeLoader
 import app.irisoptic.corebridge.IrisCoreGateway
 import app.irisoptic.corebridge.NativeIrisCoreGatewayFactory
+import app.irisoptic.corebridge.obj
 import app.irisoptic.designsystem.IrisHistoryThumbStore
 import app.irisoptic.designsystem.installIrisImageLoader
 import app.irisoptic.featurestate.HISTORY_THUMBNAIL_DIRECTORY
@@ -21,13 +25,29 @@ import app.irisoptic.player.exo.ExoPlayerEngine
 import app.irisoptic.player.mpv.MpvPlayerEngine
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class IrisApplication : Application() {
+    private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         installIrisImageLoader(this)
+        warmupScope.launch {
+            runCatching { IrisBridgeLoader.load() }
+                .onFailure { Log.w("IrisApplication", "Native bridge warmup failed", it) }
+        }
+        warmupScope.launch {
+            runCatching {
+                // Coil 2 is a runtime dependency of this module through :designsystem.
+                Class.forName("coil.Coil").getMethod("imageLoader", Context::class.java)
+                    .invoke(null, this@IrisApplication)
+            }.onFailure { Log.w("IrisApplication", "Image loader warmup failed", it) }
+        }
     }
 
     fun viewModelFactory(preview: Boolean = false, isTv: Boolean = false): ViewModelProvider.Factory =
@@ -70,21 +90,45 @@ private class DeferredCoreGateway(private val open: () -> IrisCoreGateway) : Iri
     private var closed = false
 
     @Synchronized
-    private fun instance(): IrisCoreGateway? {
+    private fun ensureDelegate(): IrisCoreGateway? {
         if (closed) return null
         return delegate ?: open().also { delegate = it }
     }
+
     override suspend fun callJson(method: String, paramsJson: String): CoreCallResult = withContext(Dispatchers.IO) {
-        instance()?.callJson(method, paramsJson) ?: CoreCallResult.Failure(CoreError("CORE_CLOSED", "核心已关闭"))
+        ensureDelegate()?.callJson(method, paramsJson) ?: CoreCallResult.Failure(CoreError("CORE_CLOSED", "核心已关闭"))
     }
-    override fun startSourceSearch(paramsJson: String, onEvent: (String) -> Unit): Long = checkNotNull(delegate).startSourceSearch(paramsJson, onEvent)
-    override fun cancelRequest(requestId: Long) { delegate?.cancelRequest(requestId) }
-    override fun subscribeEvents(onEvent: (String) -> Unit): Long = checkNotNull(delegate).subscribeEvents(onEvent)
-    override fun unsubscribeEvents(subId: Long) { delegate?.unsubscribeEvents(subId) }
+
+    override fun startSourceSearch(paramsJson: String, onEvent: (String) -> Unit): Long {
+        synchronized(this) {
+            ensureDelegate()?.let { return it.startSourceSearch(paramsJson, onEvent) }
+        }
+        onEvent(obj(
+            "kind" to "search_finished", "requestId" to 0, "outcome" to "failed",
+            "error" to obj("code" to "CORE_CLOSED", "message" to "核心已关闭"),
+        ).toString())
+        return 0L
+    }
+
     @Synchronized
+    override fun cancelRequest(requestId: Long) {
+        delegate?.cancelRequest(requestId)
+    }
+
+    @Synchronized
+    override fun subscribeEvents(onEvent: (String) -> Unit): Long =
+        ensureDelegate()?.subscribeEvents(onEvent) ?: 0L
+
+    @Synchronized
+    override fun unsubscribeEvents(subId: Long) {
+        delegate?.unsubscribeEvents(subId)
+    }
+
     override fun close() {
-        closed = true
-        delegate?.close()
-        delegate = null
+        val instance = synchronized(this) {
+            closed = true
+            delegate.also { delegate = null }
+        }
+        instance?.close()
     }
 }

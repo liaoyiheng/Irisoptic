@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Strictly centered inside the 66dp x 66dp Android Adaptive Icon safe zone (21..87) -->
+    <group
+        android:translateX="24"
+        android:translateY="24"
+        android:scaleX="2.5"
+        android:scaleY="2.5">
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="1.9"
+            android:strokeLineCap="round"
+            android:pathData="M3.62,12.76 A8.0,8.0 0 1,1 17.35,17.76" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M7.2,10.95 C7.2,9.85 8.39,9.16 9.34,9.71 L13.25,11.98 C14.20,12.53 14.20,13.90 13.25,14.45 L9.34,16.72 C8.39,17.27 7.2,16.58 7.2,15.48 Z" />
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="1.8"
+            android:strokeLineCap="round"
+            android:pathData="M15.83,10.45 A5.1,5.1 0 0,1 15.62,16.44" />
+    </group>
+</vector>

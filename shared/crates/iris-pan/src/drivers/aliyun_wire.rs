@@ -180,7 +180,7 @@ async fn collect_streams(
             label: "原画".into(),
             url: url.into(),
             headers: play_headers.clone(),
-            format: infer_format(file_name),
+            format: super::infer_format(file_name),
             adaptive: false,
             needs_proxy: true,
             ttl_seconds: STREAM_TTL_SECS,
@@ -227,7 +227,7 @@ async fn fetch_share_direct_stream(
         label: "原画".into(),
         url: url.into(),
         headers: vec![hdr("Referer", ALIYUN_REFERER), hdr("User-Agent", CHROME_UA)],
-        format: infer_format(&target.name),
+        format: super::infer_format(&target.name),
         adaptive: false,
         needs_proxy: true,
         ttl_seconds: 600,
@@ -316,8 +316,4 @@ fn parse_u64(val: Option<&Value>) -> Option<u64> {
         v.as_u64()
             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
     })
-}
-fn infer_format(name: &str) -> Option<String> {
-    let e = name.rsplit_once('.')?.1.trim().to_ascii_lowercase();
-    (!e.is_empty()).then_some(e)
 }

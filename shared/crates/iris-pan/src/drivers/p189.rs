@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use super::share_pages::{self, MAX_PAGES, SharePages};
+
 use crate::driver::HeaderEntry;
 use serde_json::Value;
 use url::Url;
@@ -100,29 +102,48 @@ impl PanDriver for P189Driver {
         }
 
         let target_fid = dir_fid.unwrap_or(&meta.file_id);
-        let list_url = build_url(
-            &format!("{P189_API_BASE}/open/share/listShareDir.action"),
-            &[
-                ("pageNum", "1"),
-                ("pageSize", "100"),
-                ("fileId", target_fid),
-                ("shareDirFileId", target_fid),
-                ("isFolder", "true"),
-                ("shareId", &meta.share_id),
-                ("shareMode", &meta.share_mode),
-                ("iconOption", "5"),
-                ("orderBy", "filename"),
-                ("descending", "false"),
-                ("accessCode", &meta.access_code),
-            ],
-        )?;
-        let json = p189_get_json(ctx, &list_url, cookie).await?;
-        ensure_share_ok(&json, cookie.is_some())?;
-        Ok(PanShareListOutcome {
-            next_cursor: None,
-            files: parse_share_dir(&json, &meta.share_id, &meta.share_mode, target_fid),
-            updated_creds: None,
-        })
+        const PAGE_SIZE: usize = 100;
+        let mut pages = SharePages::default();
+        let mut received = 0;
+        for page in 1..=MAX_PAGES {
+            let list_url = build_url(
+                &format!("{P189_API_BASE}/open/share/listShareDir.action"),
+                &[
+                    ("pageNum", &page.to_string()),
+                    ("pageSize", &PAGE_SIZE.to_string()),
+                    ("fileId", target_fid),
+                    ("shareDirFileId", target_fid),
+                    ("isFolder", "true"),
+                    ("shareId", &meta.share_id),
+                    ("shareMode", &meta.share_mode),
+                    ("iconOption", "5"),
+                    ("orderBy", "filename"),
+                    ("descending", "false"),
+                    ("accessCode", &meta.access_code),
+                ],
+            )?;
+            let json = p189_get_json(ctx, &list_url, cookie).await?;
+            ensure_share_ok(&json, cookie.is_some())?;
+            let list = &json["fileListAO"];
+            let count = share_pages::array(&list["folderList"]).len()
+                + share_pages::array(&list["fileList"]).len();
+            received += count;
+            let total = share_pages::count(&list["recordCount"]);
+            let has_more = count > 0 && total.map_or(count >= PAGE_SIZE, |total| received < total);
+            pages.append(
+                self.id(),
+                parse_share_dir(&json, &meta.share_id, &meta.share_mode, target_fid),
+                has_more,
+            )?;
+            if !has_more {
+                return Ok(PanShareListOutcome {
+                    next_cursor: None,
+                    files: pages.files,
+                    updated_creds: None,
+                });
+            }
+        }
+        Err(share_pages::limit_error(self.id()))
     }
 
     async fn resolve_file(
@@ -246,12 +267,15 @@ async fn fetch_share_meta(
             &[("shareCode", &share.share_id), ("accessCode", &pwd)],
         )?;
         let checked = p189_get_json(ctx, &check_url, cookie).await?;
-        ensure_share_ok(&checked, cookie.is_some())?;
+        ensure_share_ok(&checked, cookie.is_some()).map_err(|error| match error {
+            PanError::ShareInvalid { .. } => super::password_required("p189"),
+            other => other,
+        })?;
         if let Some(checked_id) = json_str(&checked, &["shareId"]) {
             share_id = checked_id;
         }
     } else if explicit_need && pwd.is_empty() {
-        return Err(share_err("该天翼云盘分享需要提取码"));
+        return Err(super::password_required("p189"));
     }
 
     if share_id.is_empty() {
@@ -351,6 +375,7 @@ async fn p189_get_json(
 ) -> Result<Value, PanError> {
     let (status, _, text) =
         http_text_request(ctx, "GET", url, p189_headers(cookie, true), None, "p189").await?;
+    let json = super::parse_provider_response("p189", status, &text)?;
     if status == 403 {
         return Err(PanError::PermissionDenied {
             pan: "p189".into(),
@@ -360,14 +385,6 @@ async fn p189_get_json(
     if status == 401 {
         return Err(auth_error(cookie.is_some()));
     }
-    let json = if text.trim().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(&text).map_err(|err| PanError::Network {
-            pan: "p189".into(),
-            message: format!("HTTP {status} JSON 解析失败: {err}"),
-        })?
-    };
     if status >= 400 {
         if is_invalid_session(&json) {
             return Err(auth_error(cookie.is_some()));

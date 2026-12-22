@@ -2,8 +2,16 @@ package app.irisoptic.designsystem
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import coil.decode.DataSource
+import coil.decode.SvgDecoder
+import coil.transition.CrossfadeTransition
+import coil.transition.Transition
 import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import okhttp3.Dns
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,6 +72,114 @@ class IrisDesignSystemTest {
         val addresses = listOf(InetAddress.getByName("192.0.2.2"), InetAddress.getByName("192.0.2.1"))
 
         assertEquals(addresses, sortIpv4First(addresses))
+    }
+
+    @Test fun imageRefererRoutesKnownLiveAndBangumiDomains() {
+        assertEquals("https://live.bilibili.com/", resolveImageReferer("i0.hdslb.com"))
+        assertEquals("https://live.bilibili.com/", resolveImageReferer("i1.hdslb.com"))
+        assertEquals("https://live.bilibili.com/", resolveImageReferer("live.bilibili.com"))
+        assertEquals("https://live.bilibili.com/", resolveImageReferer("cdn.bilibili.net"))
+        assertEquals("https://live.bilibili.com/", resolveImageReferer("cdn.biliimg.com"))
+        assertEquals("https://www.huya.com/", resolveImageReferer("huyaimg.msstatic.com"))
+        assertEquals("https://www.huya.com/", resolveImageReferer("live-cover.msstatic.com"))
+        assertEquals("https://www.huya.com/", resolveImageReferer("huya.com"))
+        assertEquals("https://www.douyu.com/", resolveImageReferer("rpic.douyucdn.cn"))
+        assertEquals("https://www.douyu.com/", resolveImageReferer("apic.douyucdn.cn"))
+        assertEquals("https://www.douyu.com/", resolveImageReferer("www.douyu.com"))
+        assertEquals("https://bgm.tv/", resolveImageReferer("lain.bgm.tv"))
+        assertEquals("https://bgm.tv/", resolveImageReferer("api.bgm.tv"))
+        assertEquals("https://bgm.tv/", resolveImageReferer("chii.in"))
+        assertEquals(null, resolveImageReferer("image.tmdb.org"))
+        assertEquals(null, resolveImageReferer(""))
+    }
+
+    @Test fun irisUpgradeTmdbImageUrlSupportsPortraitSizesAndRemainsBackwardCompatible() {
+        assertEquals(
+            "https://image.tmdb.org/t/p/original/cast_avatar.jpg",
+            irisUpgradeTmdbImageUrl("https://image.tmdb.org/t/p/w185/cast_avatar.jpg"),
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/original/person_photo.jpg",
+            irisUpgradeTmdbImageUrl("https://image.tmdb.org/t/p/h632/person_photo.jpg"),
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/original/logo.svg",
+            irisUpgradeTmdbImageUrl("https://image.tmdb.org/t/p/w500/logo.svg"),
+        )
+        assertEquals(
+            "https://example.com/static/cover.jpg",
+            irisUpgradeTmdbImageUrl("https://example.com/static/cover.jpg"),
+        )
+        assertEquals("", irisUpgradeTmdbImageUrl(""))
+        assertEquals(null, irisUpgradeTmdbImageUrl(null))
+    }
+
+    @Test fun imageLoaderComponentRegistryRegistersSvgDecoderFactory() {
+        val registry = buildIrisImageComponentRegistry()
+        assertTrue(registry.decoderFactories.any { it is SvgDecoder.Factory })
+        assertTrue(DefaultImageAccept.contains("image/svg+xml"))
+    }
+
+    @Test fun imageClientBoundsConcurrencyAndTimeouts() {
+        val client = buildIrisImageClient()
+        assertEquals(96, client.dispatcher.maxRequests)
+        assertEquals(16, client.dispatcher.maxRequestsPerHost)
+        assertEquals(7_000, client.connectTimeoutMillis)
+        assertEquals(12_000, client.readTimeoutMillis)
+        assertEquals(12_000, client.writeTimeoutMillis)
+        assertEquals(18_000, client.callTimeoutMillis)
+        assertTrue(client.dns is ImageDns)
+    }
+
+    @Test fun dnsCachesSortedResultsForExactlyTwoMinutes() {
+        var now = 42L
+        var calls = 0
+        val v4 = InetAddress.getByName("192.0.2.1")
+        val v6 = InetAddress.getByName("2001:db8::2")
+        val resolver = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                calls++
+                return listOf(v6, v4)
+            }
+        }
+        val dns = ImageDns(resolver, nowMillis = { now })
+        assertEquals(listOf(v4, v6), dns.lookup("cdn.test"))
+        now += 119_999L
+        assertEquals(listOf(v4, v6), dns.lookup("CDN.TEST"))
+        assertEquals(1, calls)
+        now++
+        dns.lookup("cdn.test")
+        assertEquals(2, calls)
+    }
+
+    @Test fun failedOrTimedOutDnsFallsBackWithoutCaching() {
+        var attempts = 0
+        val fallbackResult = listOf(InetAddress.getByName("192.0.2.1"))
+        val primary = listOf(InetAddress.getByName("192.0.2.2"))
+        val dns = ImageDns(
+            resolver = object : Dns {
+                override fun lookup(hostname: String) = when (++attempts) {
+                    1 -> throw UnknownHostException()
+                    2 -> throw SocketTimeoutException()
+                    3 -> emptyList()
+                    else -> primary
+                }
+            },
+            fallback = object : Dns {
+                override fun lookup(hostname: String) = fallbackResult
+            },
+        )
+        repeat(3) { assertEquals(fallbackResult, dns.lookup("cdn.test")) }
+        repeat(2) { assertEquals(primary, dns.lookup("cdn.test")) }
+        assertEquals(4, attempts)
+    }
+
+    @Test fun onlyNetworkSuccessUsesACrossfade() {
+        val factory = NetworkOnlyCrossfadeTransitionFactory()
+        assertEquals(CrossfadeTransition.Factory(160), factory.factoryFor(DataSource.NETWORK))
+        assertSame(Transition.Factory.NONE, factory.factoryFor(DataSource.DISK))
+        assertSame(Transition.Factory.NONE, factory.factoryFor(DataSource.MEMORY_CACHE))
+        assertSame(Transition.Factory.NONE, factory.factoryFor(null))
     }
 
     private fun IrisMotionTokens.durations() = listOf(instantMs, fastMs, baseMs, liquidMs, ambientMs)

@@ -4,6 +4,7 @@ async fn build_streams(
     ctx: &PanContext<'_>,
     cookie: &str,
     pickcode: &str,
+    file_name: Option<&str>,
 ) -> Result<Vec<PanResolvedStream>, PanError> {
     let headers = p115_headers(cookie, false);
     let session_key = p115_crypto::generate_key();
@@ -25,17 +26,8 @@ async fn build_streams(
     .await;
     let mut streams = Vec::new();
     let down_err = match original {
-        Ok(Some(url)) => {
-            streams.push(PanResolvedStream {
-                quality: "original".into(),
-                label: "原画".into(),
-                url,
-                headers: headers.clone(),
-                format: None,
-                adaptive: false,
-                needs_proxy: true,
-                ttl_seconds: STREAM_TTL_SECS,
-            });
+        Ok(Some(link)) => {
+            streams.push(original_stream(link, file_name, headers.clone()));
             None
         }
         Ok(None) => None,
@@ -53,6 +45,24 @@ async fn build_streams(
         return Err(share_err("115 无下载直链（可能需要有效 pickcode）"));
     }
     Ok(streams)
+}
+
+fn original_stream(
+    link: DownloadLink,
+    file_name: Option<&str>,
+    headers: Vec<HeaderEntry>,
+) -> PanResolvedStream {
+    let format = super::original_format(&[link.file_name.as_deref(), file_name], None);
+    PanResolvedStream {
+        quality: "original".into(),
+        label: "原画".into(),
+        url: link.url,
+        headers,
+        adaptive: format.as_deref() == Some("hls"),
+        format,
+        needs_proxy: true,
+        ttl_seconds: STREAM_TTL_SECS,
+    }
 }
 
 fn parse_hls_streams(
@@ -132,10 +142,15 @@ async fn call_json(
 
 fn require_cookie(ctx: &PanContext<'_>) -> Result<String, PanError> {
     cred_str(ctx.creds, &["cookie"])
+        .filter(|cookie| {
+            ["UID", "CID", "SEID", "KID"]
+                .iter()
+                .all(|name| crate::driver::extract_cookie_value(cookie, name).is_some())
+        })
         .map(str::to_string)
         .ok_or_else(|| PanError::AuthRequired {
             pan: PAN_ID.into(),
-            message: "请先配置 115 网盘 Cookie".into(),
+            message: "请配置含 UID、CID、SEID 和 KID 的 115 网盘 Cookie".into(),
         })
 }
 
@@ -160,6 +175,21 @@ fn p115_headers(cookie: &str, form: bool) -> Vec<HeaderEntry> {
 }
 
 fn check_p115_resp(status: u16, json: &Value, context: &str) -> Result<(), PanError> {
+    super::check_share_password("115", json)?;
+    if ["error", "error_msg", "message", "msg"]
+        .iter()
+        .filter_map(|key| json.get(key)?.as_str())
+        .any(|msg| {
+            msg.contains("本月存储额度不足")
+                || (msg.to_ascii_lowercase().contains("vip")
+                    && (msg.contains("额度") || msg.contains("继续接收")))
+        })
+    {
+        return Err(PanError::QuotaFull {
+            pan: "115".into(),
+            message: super::VIP_QUOTA.into(),
+        });
+    }
     if status == 403 {
         return Err(PanError::PermissionDenied {
             pan: "p115".into(),
@@ -262,7 +292,7 @@ async fn extract_downurl(
     json: &Value,
     key: [u8; 16],
     cancel: &iris_model::CancellationToken,
-) -> Result<Option<String>, PanError> {
+) -> Result<Option<DownloadLink>, PanError> {
     let Some(data) = json.get("data") else {
         return Ok(None);
     };
@@ -296,10 +326,19 @@ async fn extract_downurl(
     Ok(parse_downurl(&decoded_json))
 }
 
-fn parse_downurl(data: &Value) -> Option<String> {
-    data.as_object()?
-        .values()
-        .find_map(|v| val_str(v.pointer("/url/url")).map(str::to_string))
+#[derive(Debug)]
+struct DownloadLink {
+    url: String,
+    file_name: Option<String>,
+}
+
+fn parse_downurl(data: &Value) -> Option<DownloadLink> {
+    data.as_object()?.values().find_map(|entry| {
+        Some(DownloadLink {
+            url: val_str(entry.pointer("/url/url"))?.into(),
+            file_name: val_str(entry.get("file_name")).map(str::to_owned),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -313,6 +352,22 @@ async fn oversized_encoded_downurl_is_rejected_before_rsa_decode() {
         error,
         PanError::ShareInvalid { message, .. } if message.contains("长度限制")
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn original_format_uses_115_download_metadata_and_share_name() {
+    for (metadata, fallback, expected) in [
+        ("movie.MP4", None, "mp4"),
+        ("download", Some("movie.mkv"), "mkv"),
+    ] {
+        let data = serde_json::json!({"123": {
+            "file_name": metadata,
+            "url": {"url": "https://example.test/download"}
+        }});
+        let stream = original_stream(parse_downurl(&data).unwrap(), fallback, vec![]);
+        assert_eq!(stream.format.as_deref(), Some(expected));
+    }
 }
 
 fn encode_param(val: &str) -> String {
@@ -352,4 +407,30 @@ fn share_err(message: &str) -> PanError {
         pan: PAN_ID.into(),
         message: message.into(),
     }
+}
+
+#[test]
+fn quota_and_password_survive_translation() {
+    use iris_model::ErrorCode;
+    let error = check_p115_resp(
+        403,
+        &serde_json::json!({"state":false,"error":"本月存储额度不足，升级VIP可继续接收"}),
+        "save",
+    )
+    .unwrap_err();
+    assert!(matches!(&error,PanError::QuotaFull{pan,..} if pan=="115"));
+    let public = crate::engine::pan_error(error);
+    assert_eq!(public.code, ErrorCode::PanQuotaFull);
+    assert_eq!(public.message, "本月存储额度不足，升级VIP可继续接收");
+    let error = check_p115_resp(
+        200,
+        &serde_json::json!({"state":false,"message":"提取码错误"}),
+        "list",
+    )
+    .unwrap_err();
+    assert!(matches!(error, PanError::SharePasswordRequired { .. }));
+    assert_eq!(
+        crate::engine::pan_error(error).code,
+        ErrorCode::SharePasswordRequired
+    );
 }

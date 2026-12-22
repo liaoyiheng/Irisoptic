@@ -164,11 +164,12 @@ async fn movie_and_tv_discover_use_independent_parameters() {
     }
     let filter = TmdbDiscoverFilter {
         year: Some(2024),
-        language: Some("ko".into()),
+        language: Some("ja-JP".into()),
         with_genres: Some("16,35".into()),
         sort_by: Some("popularity.desc".into()),
         extra: BTreeMap::from([
             ("with_origin_country".into(), "KR".into()),
+            ("with_original_language".into(), "ko".into()),
             ("with_release_type".into(), "2|3".into()),
             ("with_networks".into(), "49".into()),
         ]),
@@ -194,7 +195,7 @@ async fn movie_and_tv_discover_use_independent_parameters() {
         assert_eq!(request["with_genres"], "16,35");
         assert_eq!(request["sort_by"], "popularity.desc");
         assert_eq!(request["include_adult"], "false");
-        assert_eq!(request["language"], "zh-CN");
+        assert_eq!(request["language"], "ja-JP");
     }
 }
 
@@ -395,3 +396,13 @@ async fn tmdb_switching_configuration_cancels_in_flight_search() {
 mod bangumi;
 #[path = "providers/design_contract.rs"]
 mod design_contract;
+#[path = "providers/tmdb_details.rs"]
+mod tmdb_details;
+#[path = "providers/discover.rs"]
+mod discover;
+#[path = "providers/art.rs"]
+mod art;
+#[path = "providers/shelves.rs"]
+mod shelves;
+#[path = "providers/performance.rs"]
+mod performance;

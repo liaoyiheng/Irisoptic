@@ -78,18 +78,6 @@ pub struct SubtitleTrackSpec {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MediaStreamOption {
-    pub quality: String,
-    pub label: String,
-    pub url: String,
-    #[serde(default)]
-    pub format: MediaFormatHint,
-    #[serde(default)]
-    pub adaptive: bool,
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PlayRequest {
     pub request_id: u64,
     pub scene: PlaybackScene,

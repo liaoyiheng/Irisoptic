@@ -461,8 +461,15 @@ class FeatureStateUnitTest {
             val result = if (version == null) CoreCallResult.Failure(CoreError("NETWORK_ERROR", "连接失败"))
                 else CoreCallResult.Success(obj("status" to updated, "unchanged304" to (version == "1")))
             val app = packApp { method ->
-                if (method == "source_pack.status") CoreCallResult.Success(statuses.removeFirstOrNull() ?: saved)
-                else result.also { calls++ }
+                when (method) {
+                    "source_pack.status" -> CoreCallResult.Success(statuses.removeFirstOrNull() ?: saved)
+                    "source_pack.check_update" -> result.also { calls++ }
+                    "sources.list_packs" -> {
+                        assertEquals("2", version)
+                        CoreCallResult.Success(obj("packs" to listOf(updated)))
+                    }
+                    else -> error("Unexpected request: $method")
+                }
             }
             repeat(4) { index ->
                 app.sourceSearch.loadPack(autoCheckUpdate = true).also { runCurrent() }

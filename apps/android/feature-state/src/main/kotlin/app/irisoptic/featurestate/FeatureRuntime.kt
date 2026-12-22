@@ -22,6 +22,7 @@ internal class FeatureRuntime(
         val paramsJson = params.toString()
         val startNs = System.nanoTime()
         val result = gateway.callJson(method, paramsJson)
+        coroutineContext.ensureActive()
         if (method.startsWith("catalog.")) {
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
             runCatching { android.util.Log.i("IrisTiming", "$method ok=${result is CoreCallResult.Success} ms=$elapsedMs") }
@@ -29,7 +30,7 @@ internal class FeatureRuntime(
         return when (result) {
             is CoreCallResult.Success -> offMain { result.data.asObject() }
             is CoreCallResult.Failure -> null.also {
-                runCatching { android.util.Log.w("IrisFeature", "$method failed: ${result.error.code} ${result.error.message}") }
+                runCatching { android.util.Log.w("IrisFeature", "$method failed: ${result.error.code}") }
                 onFailure(result.error)
             }
         }
@@ -48,7 +49,7 @@ internal class FeatureRuntime(
 
     fun notify(result: CoreCallResult) {
         if (result is CoreCallResult.Failure) {
-            runCatching { android.util.Log.w("IrisFeature", "call failed: ${result.error.code} ${result.error.message}") }
+            runCatching { android.util.Log.w("IrisFeature", "call failed: ${result.error.code}") }
             onError(result.error)
         }
     }

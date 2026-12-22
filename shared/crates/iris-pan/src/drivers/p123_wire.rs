@@ -1,44 +1,48 @@
+fn cookie_token(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.starts_with('{') {
+        return json_str(&serde_json::from_str(raw).ok()?, &["token"]);
+    }
+    if let Some(token) = raw
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("token="))
+    {
+        return (!token.trim().is_empty()).then(|| token.trim().to_owned());
+    }
+    (!raw.is_empty() && !raw.contains(';')).then(|| raw.into())
+}
+
 async fn resolve_token(
     ctx: &PanContext<'_>,
 ) -> Result<(String, Option<BTreeMap<String, String>>), PanError> {
+    if let Some(cookie) = cred_str(ctx.creds, &["cookie"]) {
+        if let Some(tok) = cookie_token(cookie) {
+            return Ok((tok, None));
+        }
+        let login: Value = serde_json::from_str(cookie).map_err(|_| auth_error(true))?;
+        let passport =
+            json_str(&login, &["passport", "account"]).ok_or_else(|| auth_error(true))?;
+        let password = login["password"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| auth_error(true))?;
+        return sign_in(ctx, &passport, password).await;
+    }
     if let Some(tok) = cred_str(ctx.creds, &["token", "access_token"]) {
         return Ok((tok.into(), None));
     }
-    let Some(passport) = cred_str(ctx.creds, &["passport"]) else {
-        return Err(PanError::AuthRequired {
-            pan: "p123".into(),
-            message: "未配置 123 云盘手机号/邮箱或 Token".into(),
-        });
-    };
-    let Some(password) = cred_str(ctx.creds, &["password"]) else {
-        return Err(PanError::AuthRequired {
-            pan: "p123".into(),
-            message: "未配置 123 云盘密码".into(),
-        });
-    };
+    let passport =
+        cred_str(ctx.creds, &["passport", "account"]).ok_or_else(|| auth_error(false))?;
+    let password = cred_str(ctx.creds, &["password"]).ok_or_else(|| auth_error(false))?;
     sign_in(ctx, passport, password).await
 }
 
 async fn optional_token(
     ctx: &PanContext<'_>,
 ) -> (Option<String>, Option<BTreeMap<String, String>>) {
-    if let Some(tok) = cred_str(ctx.creds, &["token", "access_token"]) {
-        return (Some(tok.into()), None);
-    }
-    try_optional_sign_in(ctx).await
-}
-
-async fn try_optional_sign_in(
-    ctx: &PanContext<'_>,
-) -> (Option<String>, Option<BTreeMap<String, String>>) {
-    let (Some(p), Some(pw)) = (
-        cred_str(ctx.creds, &["passport"]),
-        cred_str(ctx.creds, &["password"]),
-    ) else {
-        return (None, None);
-    };
-    match sign_in(ctx, p, pw).await {
-        Ok((tok, creds)) => (Some(tok), creds),
+    match resolve_token(ctx).await {
+        Ok((token, fields)) => (Some(token), fields),
         Err(_) => (None, None),
     }
 }
@@ -48,6 +52,16 @@ async fn sign_in(
     passport: &str,
     password: &str,
 ) -> Result<(String, Option<BTreeMap<String, String>>), PanError> {
+    let token = login_token(ctx, passport, password).await?;
+    let updated = BTreeMap::from([("cookie".into(), token.clone())]);
+    Ok((token, Some(updated)))
+}
+
+pub(crate) async fn login_token(
+    ctx: &PanContext<'_>,
+    passport: &str,
+    password: &str,
+) -> Result<String, PanError> {
     let payload = if passport.contains('@') {
         json!({ "mail": passport, "password": password, "type": 2 })
     } else {
@@ -70,7 +84,7 @@ async fn sign_in(
         message: format!("123 登录响应解析失败 (HTTP {status}): {err}"),
     })?;
     let code = json.get("code").and_then(Value::as_i64).unwrap_or(-1);
-    if code != 200 && code != 0 {
+    if !(200..300).contains(&status) || (code != 200 && code != 0) {
         let msg = json_str(&json, &["message", "msg"])
             .unwrap_or_else(|| format!("123 云盘登录失败 (code={code})"));
         return Err(PanError::AuthExpired {
@@ -79,14 +93,12 @@ async fn sign_in(
         });
     }
 
-    let token = json_str(json.get("data").unwrap_or(&Value::Null), &["token"])
-        .ok_or_else(|| auth_error(true))?;
-    let updated = BTreeMap::from([
-        ("token".into(), token.clone()),
-        ("passport".into(), passport.into()),
-        ("password".into(), password.into()),
-    ]);
-    Ok((token, Some(updated)))
+    json["data"]["token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| auth_error(true))
 }
 
 async fn fetch_download_url(
@@ -245,6 +257,7 @@ async fn p123_request(
 ) -> Result<Value, PanError> {
     let headers = p123_headers(token, body.is_some());
     let (status, _, text) = http_text_request(ctx, method, url, headers, body, "p123").await?;
+    let json = super::parse_provider_response("p123", status, &text)?;
     if status == 403 {
         return Err(PanError::PermissionDenied {
             pan: "p123".into(),
@@ -254,14 +267,6 @@ async fn p123_request(
     if status == 401 {
         return Err(auth_error(token.is_some()));
     }
-    let json = if text.trim().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(&text).map_err(|err| PanError::Network {
-            pan: "p123".into(),
-            message: format!("HTTP {status} JSON 解析失败: {err}"),
-        })?
-    };
     if status >= 400 {
         return Err(PanError::Network {
             pan: "p123".into(),
@@ -392,5 +397,22 @@ mod tests {
                 .unwrap();
             assert_eq!(authorization.value, expected);
         }
+    }
+}
+
+#[test]
+fn accepts_token_cookie_variants() {
+    for raw in [
+        "abc",
+        r#"{"token":"abc"}"#,
+        "x=1; token=abc; y=2",
+        "Bearer abc",
+    ] {
+        let token = cookie_token(raw).unwrap();
+        assert!(
+            p123_headers(Some(&token), false)
+                .iter()
+                .any(|h| h.name == "Authorization" && h.value == "Bearer abc")
+        );
     }
 }

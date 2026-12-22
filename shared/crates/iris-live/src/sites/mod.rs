@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use iris_model::{
     CancellationToken, ErrorCode, HttpFetcher, HttpRequest, HttpResponse, IrisError, LivePlatform,
-    LiveRoomKey, LiveRoomSummary, LiveStreamCandidate, MediaFormatHint,
+    LiveRoomKey, LiveRoomSummary, LiveStreamCandidate, MediaFormatHint, PopularityKind,
 };
 use serde_json::{Value, json};
 use url::Url;
@@ -144,6 +144,38 @@ fn media_url(value: &str) -> Option<String> {
     .then_some(value)
 }
 
+pub(crate) fn normalize_image_url(raw: &str) -> Option<String> {
+    let value = media_url(raw.trim())?;
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return None;
+    };
+    if scheme.eq_ignore_ascii_case("https") {
+        return Some(value);
+    }
+    let url = Url::parse(&value).ok()?;
+    let local = match url.host()? {
+        url::Host::Domain(name) => name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local"),
+        url::Host::Ipv4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        url::Host::Ipv6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    };
+    if local { Some(value) } else { Some(format!("https://{rest}")) }
+}
+
+#[test]
+fn image_normalization_keeps_playback_and_private_hosts_unchanged() {
+    let expected = Some("https://cdn.example.org/img?a=b%2Fc");
+    for raw in [" http://cdn.example.org/img?a=b%2Fc ", "//cdn.example.org/img?a=b%2Fc", "https://cdn.example.org/img?a=b%2Fc"] {
+        assert_eq!(normalize_image_url(raw).as_deref(), expected);
+    }
+    for raw in ["", " \t\n", "javascript:void(0)", "https://user@cdn.example.org/"] {
+        assert!(normalize_image_url(raw).is_none());
+    }
+    let local = "http://192.168.1.2/img";
+    assert_eq!(normalize_image_url(local).as_deref(), Some(local));
+    let playback = "http://cdn.example.org/video.flv";
+    assert_eq!(media_url(playback).as_deref(), Some(playback));
+}
+
 fn candidate(
     url: &str,
     id: &str,
@@ -167,17 +199,30 @@ fn summary(
     room_id: String,
     title: Option<&str>,
     anchor: Option<&str>,
-    cover: Option<&str>,
+    images: (Option<&str>, Option<&str>),
     count: Option<u64>,
     status: RoomStatus,
 ) -> LiveRoomSummary {
+    let (cover, avatar) = images;
     LiveRoomSummary {
         key: LiveRoomKey { platform, room_id },
         title: title.unwrap_or_default().into(),
         anchor_name: anchor.unwrap_or_default().into(),
-        cover_url: cover.and_then(media_url),
+        anchor_avatar_url: avatar.and_then(normalize_image_url),
+        cover_url: cover.and_then(normalize_image_url),
         is_live: status == RoomStatus::Online,
         viewer_count: count,
+        popularity_kind: match platform {
+            LivePlatform::Bilibili => PopularityKind::OnlineViewers,
+            LivePlatform::Huya => PopularityKind::Heat,
+            LivePlatform::Douyu => PopularityKind::Popularity,
+        },
+        popularity_label: Some(match platform {
+            LivePlatform::Bilibili => "在线",
+            LivePlatform::Huya => "热度",
+            LivePlatform::Douyu => "人气",
+        }.into()),
+        is_replay: status == RoomStatus::Replay,
     }
 }
 

@@ -1,4 +1,5 @@
 mod backup;
+mod catalog_cache;
 mod favorites;
 mod history;
 mod iptv_store;
@@ -7,6 +8,8 @@ mod migrations;
 mod pan_store;
 mod settings;
 
+pub use IrisStore as Store;
+pub use catalog_cache::{CatalogCacheEntry, CatalogCacheLookup};
 pub use settings::SiteOverride;
 
 use std::path::Path;

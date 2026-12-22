@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -17,8 +17,8 @@ use tokio::{runtime::Handle, sync::{OnceCell, mpsc, oneshot, watch}, task::Local
 
 use crate::{host_bridge::{self, RpcContextTracker, drain_jobs, install_promise_hook}, prelude::SOURCE_PACK_PRELUDE};
 
-const METHODS: [&str; 7] = ["init", "getSites", "home", "category", "search", "detail", "play"];
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const METHODS: [&str; 5] = ["init", "getSites", "search", "detail", "play"];
+const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MEMORY_LIMIT: usize = 128 * 1024 * 1024;
 const MAX_STACK_SIZE: usize = 2 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -51,7 +51,7 @@ pub struct RuntimeHost {
 
 impl RuntimeHost {
     pub fn capabilities(&self) -> Vec<&'static str> {
-        let mut capabilities = vec!["hostVersion", "log", "crypto", "html"];
+        let mut capabilities = vec!["hostVersion", "log", "crypto", "crypto.getRandomValues", "crypto.randomUUID", "html"];
         if self.pan.is_some() { capabilities.extend(["pan.resolveShare", "getPanCreds", "savePanCreds"]); }
         capabilities.extend(self.http.as_ref().map(|_| "http"));
         capabilities.extend(self.proxy.as_ref().map(|_| "registerProxyStream"));
@@ -65,7 +65,9 @@ pub trait PanHost: Send + Sync {
     async fn resolve_share(&self, request: PanResolveRequest, cancel: CancellationToken)
         -> ShareResolveOutcome;
     fn get_pan_creds(&self, _pan: PanId) -> Option<BTreeMap<String, String>> { None }
-    fn save_pan_creds(&self, _pan: PanId, _fields: BTreeMap<String, String>) {}
+    fn save_pan_creds(&self, _pan: PanId, _fields: BTreeMap<String, String>) -> Result<bool, IrisError> {
+        Ok(false)
+    }
     fn all_pan_creds(&self) -> BTreeMap<String, BTreeMap<String, String>> { BTreeMap::new() }
 }
 
@@ -94,14 +96,7 @@ pub struct PanResolveRequest {
 
 fn deserialize_pan<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<PanId, D::Error> {
     let raw = String::deserialize(deserializer)?;
-    let canonical = match raw.as_str() {
-        "p115" => "115",
-        "p189" => "189",
-        "p123" => "123",
-        "p139" => "139",
-        id => id,
-    };
-    serde_json::from_value(Json::String(canonical.into())).map_err(serde::de::Error::custom)
+    PanId::parse_alias(&raw).ok_or_else(|| serde::de::Error::custom("无效网盘标识"))
 }
 
 #[derive(Clone)]
@@ -135,7 +130,13 @@ struct Actor {
     ready: watch::Receiver<Option<Result<(), IrisError>>>,
 }
 
-type Reply = oneshot::Sender<Result<Json, IrisError>>;
+pub(super) fn source_credentials(pan: Option<&dyn PanHost>) -> BTreeMap<&'static str, BTreeMap<String, String>> {
+    pan.into_iter().flat_map(PanHost::all_pan_creds).filter_map(|(key, fields)| {
+        Some((PanId::parse_alias(&key)?.source_pan_id(), fields))
+    }).collect()
+}
+
+type Reply = oneshot::Sender<Result<Option<Json>, IrisError>>;
 struct ActorCommand {
     method: &'static str,
     args: Vec<Json>,
@@ -176,30 +177,30 @@ impl SourcePackRuntime {
         let value = self
             .execute(Some("getSites"), Vec::new(), None, cancel)
             .await?;
-        let sites: Vec<SourceSite> = serde_json::from_value(value)
-            .map_err(|_| script_error("返回的站点列表格式无效"))?;
-        let mut keys = HashSet::new();
-        if sites.iter().any(|site| {
-            site.key.trim().is_empty() || site.name.trim().is_empty() || !keys.insert(&site.key)
-        }) {
-            return Err(script_error("站点键重复或站点身份为空"));
-        }
-        Ok(sites)
+        crate::manifest::parse_sites(value)
     }
 
-    pub async fn home(&self, site: &str, filter: bool, cancel: CancellationToken)
-        -> Result<Json, IrisError>
-    {
-        self.execute(Some("home"), vec![json!(site), json!(filter)], None, cancel)
-            .await
+    pub async fn get_capabilities(&self, cancel: CancellationToken) -> Result<Option<Json>, IrisError> {
+        self.call(Some("getCapabilities"), Vec::new(), None, cancel).await
     }
 
-    pub async fn category(
-        &self, site: &str, tid: &str, page: u32, filter: bool,
-        ext: &BTreeMap<String, String>, cancel: CancellationToken,
-    ) -> Result<Json, IrisError> {
-        let args = vec![json!(site), json!(tid), page_number(page)?, json!(filter), json!(ext)];
-        self.execute(Some("category"), args, None, cancel).await
+    pub async fn verify_pan_creds(
+        &self, pan_id: &str, creds: &Json, cancel: CancellationToken,
+    ) -> Result<Option<Json>, IrisError> {
+        self.pan_call("verifyPanCreds", pan_id, creds, cancel).await
+    }
+
+    pub async fn cleanup_pan_temp(
+        &self, pan_id: &str, creds: &Json, cancel: CancellationToken,
+    ) -> Result<Option<Json>, IrisError> {
+        self.pan_call("cleanupPanTemp", pan_id, creds, cancel).await
+    }
+
+    async fn pan_call(
+        &self, method: &'static str, pan_id: &str, creds: &Json, cancel: CancellationToken,
+    ) -> Result<Option<Json>, IrisError> {
+        let id = PanId::parse_alias(pan_id).ok_or_else(|| IrisError::invalid_input("无效网盘标识"))?;
+        self.call(Some(method), vec![json!(id.source_pan_id()), creds.clone()], None, cancel).await
     }
 
     pub async fn search(
@@ -210,35 +211,52 @@ impl SourcePackRuntime {
     }
 
     pub async fn detail(
-        &self, site: &str, ids: &[String], scope: Option<PanScope>, cancel: CancellationToken,
+        &self, site: &str, ids: &[String], scope: Option<PanScope>,
+        share_password: Option<&str>, cancel: CancellationToken,
     ) -> Result<Json, IrisError> {
         let mut args = vec![json!(site), json!(ids)];
-        let creds = self.0.host.pan.as_ref().map(|p| p.all_pan_creds()).filter(|m| !m.is_empty());
-        args.extend(creds.map(|map| json!(map)));
+        self.append_options(&mut args, share_password);
         self.execute(Some("detail"), args, scope, cancel).await
     }
 
     pub async fn play(
         &self, site: &str, flag: &str, episode_token: &str,
-        scope: Option<PanScope>, cancel: CancellationToken,
+        scope: Option<PanScope>, share_password: Option<&str>, cancel: CancellationToken,
     ) -> Result<Json, IrisError> {
         let mut args = vec![json!(site), json!(flag), json!(episode_token)];
-        let creds = self.0.host.pan.as_ref().map(|p| p.all_pan_creds()).filter(|m| !m.is_empty());
-        args.extend(creds.map(|map| json!(map)));
+        self.append_options(&mut args, share_password);
         self.execute(Some("play"), args, scope, cancel).await
+    }
+
+    // Keep the credentials slot stable even on a password-only retry.
+    fn append_options(&self, args: &mut Vec<Json>, share_password: Option<&str>) {
+        let creds = source_credentials(self.0.host.pan.as_deref());
+        if !creds.is_empty() || share_password.is_some() {
+            args.push(json!(creds));
+        }
+        if let Some(password) = share_password {
+            args.push(json!({"sharePassword":password, "pwd":password}));
+        }
     }
 
     async fn execute(
         &self, method: Option<&'static str>, args: Vec<Json>,
         scope: Option<PanScope>, cancel: CancellationToken,
     ) -> Result<Json, IrisError> {
+        self.call(method, args, scope, cancel).await?.ok_or_else(|| script_error("源包缺少必选方法"))
+    }
+
+    async fn call(
+        &self, method: Option<&'static str>, args: Vec<Json>,
+        scope: Option<PanScope>, cancel: CancellationToken,
+    ) -> Result<Option<Json>, IrisError> {
         let child = cancel.child_token();
         let _cancel_guard = child.clone().drop_guard();
         let deadline = Instant::now() + CALL_TIMEOUT;
         let rpc = Arc::new(RpcContext { cancel: child, media_cancel: cancel.clone(), deadline, scope });
         let call = async {
             let actor = self.ensure_actor().await?;
-            let Some(method) = method else { return Ok(Json::Null) };
+            let Some(method) = method else { return Ok(Some(Json::Null)) };
             let (reply, rx) = oneshot::channel();
             actor.send(ActorCommand { method, args, rpc, reply }).await
                 .map_err(|_| script_error("源包服务已停止"))?;
@@ -297,7 +315,7 @@ async fn actor_thread(
             _ = commands.recv() => return,
             _ = tokio::time::sleep_until(rpc.deadline.into()) => Err(timeout_error()),
             result = init => result.unwrap_or_else(|_| Err(script_error("源包初始化未完成")))
-                .and_then(|value| output_error(&value)),
+                .and_then(|value| value.ok_or_else(|| script_error("缺少初始化方法")).and_then(|v| output_error(&v))),
         };
         let success = result.is_ok();
         ready.send_replace(Some(result));
@@ -351,7 +369,10 @@ async fn dispatch(context: &AsyncContext, tracker: &RpcContextTracker, cmd: Acto
 
 fn invoke<'js>(ctx: &Ctx<'js>, method: &'static str, args: Vec<Json>, reply: &Rc<Cell<Option<Reply>>>) -> rquickjs::Result<()> {
     let exports: Object = ctx.globals().get("__IRIS_SOURCES__")?;
-    let function: Function = exports.get(method)?;
+    let Some(function) = exports.get::<_, Value>(method)?.into_function() else {
+        finish(reply, Ok(None));
+        return Ok(());
+    };
     let mut values = Args::new(ctx.clone(), args.len());
     values.this(exports)?;
     for arg in args { values.push_arg(ctx.json_parse(arg.to_string())?)?; }
@@ -366,28 +387,27 @@ fn invoke<'js>(ctx: &Ctx<'js>, method: &'static str, args: Vec<Json>, reply: &Rc
     promise.then()?.call((This(promise.clone()), resolve, reject))
 }
 
-fn finish(reply: &Cell<Option<Reply>>, result: Result<Json, IrisError>) {
+fn finish(reply: &Cell<Option<Reply>>, result: Result<Option<Json>, IrisError>) {
     if let Some(reply) = reply.take() { let _ = reply.send(result); }
 }
 
-fn serialize_output<'js>(ctx: &Ctx<'js>, method: &str, value: Value<'js>) -> Result<Json, IrisError> {
-    if method == "init" && value.is_undefined() { return Ok(Json::Null); }
+fn serialize_output<'js>(ctx: &Ctx<'js>, method: &str, value: Value<'js>) -> Result<Option<Json>, IrisError> {
+    if method == "init" && value.is_undefined() { return Ok(Some(Json::Null)); }
     let failure = || script_error("源包返回的数据无效");
     let text = ctx.json_stringify(value).map_err(|error| {
         if matches!(error, rquickjs::Error::Exception) { ctx.catch(); }
         failure()
     })?.ok_or_else(failure)?.to_string().map_err(|_| failure())?;
     if text.len() > MAX_OUTPUT_BYTES { return Err(failure()); }
-    serde_json::from_str(&text).map_err(|_| failure())
+    serde_json::from_str(&text).map(Some).map_err(|_| failure())
 }
 
 fn timeout_error() -> IrisError {
     IrisError::new(ErrorCode::Timeout, "源包操作超时").retryable(true)
 }
 
-pub fn parse_play(mut value: Json) -> Result<SourcePlayResult, IrisError> {
+pub fn parse_play(value: Json) -> Result<SourcePlayResult, IrisError> {
     output_error(&value)?;
-    normalize_play_json(&mut value);
     let mut play: SourcePlayResult =
         serde_json::from_value(value).map_err(|_| script_error("返回的媒体格式无效"))?;
     if play.url.trim().is_empty() || play.parse > 1 {
@@ -397,59 +417,13 @@ pub fn parse_play(mut value: Json) -> Result<SourcePlayResult, IrisError> {
     Ok(play)
 }
 
-fn normalize_play_json(value: &mut Json) {
-    let Some(obj) = value.as_object_mut() else { return };
-    if matches!(obj.get("header"), Some(Json::Null)) { obj.remove("header"); }
-    else if let Some(raw) = obj.get("header").and_then(Json::as_str).map(str::to_owned) {
-        let parsed = serde_json::from_str::<BTreeMap<String, String>>(raw.trim()).unwrap_or_default();
-        obj.insert("header".into(), json!(parsed));
-    }
-    if matches!(obj.get("streams"), Some(Json::Null)) { obj.remove("streams"); }
-    if matches!(obj.get("format"), Some(Json::Null)) { obj.remove("format"); }
-    else if let Some(raw) = obj.get("format").and_then(Json::as_str).map(|s| s.trim().to_ascii_lowercase()) {
-        let mapped = match raw.as_str() {
-            "application/dash+xml" | "dash" | "mpd" => "dash",
-            "m3u8" | "hls" | "application/vnd.apple.mpegurl" | "application/x-mpegurl" => "hls",
-            "mp4" | "video/mp4" => "mp4",
-            "flv" | "video/x-flv" => "flv",
-            "ts" | "mpegts" | "video/mp2t" => "mpegts",
-            "mkv" | "video/x-matroska" => "mkv",
-            "y4m" => "y4m",
-            s if s == "audio" || s.starts_with("audio/") => "audio",
-            _ => "auto",
-        };
-        obj.insert("format".into(), json!(mapped));
-    }
-    match obj.get("parse") {
-        None | Some(Json::Null) => { obj.insert("parse".into(), json!(0)); }
-        Some(Json::String(s)) => if let Ok(n) = s.trim().parse::<u8>() { obj.insert("parse".into(), json!(n)); },
-        Some(Json::Bool(b)) => { obj.insert("parse".into(), json!(u8::from(*b))); }
-        _ => {}
-    }
-    if let Some(arr) = obj.get("url").and_then(Json::as_array).cloned() {
-        let mut pairs = Vec::new();
-        let mut iter = arr.iter().filter_map(Json::as_str);
-        while let Some(first) = iter.next() {
-            if first.contains("://") {
-                pairs.push((format!("线路{}", pairs.len() + 1), first.to_owned()));
-            } else if let Some(url) = iter.next() {
-                pairs.push((first.to_owned(), url.to_owned()));
-            }
-        }
-        if let Some((_, first_url)) = pairs.first() {
-            obj.insert("url".into(), json!(first_url));
-            if !obj.contains_key("streams") && pairs.len() > 1 {
-                let streams: Vec<_> = pairs.into_iter().map(|(label, url)| json!({"quality": label, "label": label, "url": url})).collect();
-                obj.insert("streams".into(), json!(streams));
-            }
-        }
-    }
-}
-
-pub(crate) fn output_error(value: &Json) -> Result<(), IrisError> {
+pub fn output_error(value: &Json) -> Result<(), IrisError> {
     if let Some(wire) = value.get("error_code") {
         let code = serde_json::from_value(wire.clone()).unwrap_or(ErrorCode::SiteUnavailable);
-        return Err(IrisError::new(code, "源包返回操作失败")
+        let message = value.get("message").and_then(Json::as_str)
+            .filter(|s| !s.trim().is_empty()).map(host_bridge::safe_message)
+            .unwrap_or("源包返回操作失败");
+        return Err(IrisError::new(code, message)
             .retryable(matches!(code, ErrorCode::Network | ErrorCode::Timeout)));
     }
     Ok(())

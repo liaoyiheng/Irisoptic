@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::parser::{Catchup, ChannelMetadata};
 
+mod range;
+pub(crate) use range::IndexedGuide;
+
 pub(crate) const MAX_GUIDE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -217,14 +220,16 @@ fn timestamp(value: &str) -> Option<i64> {
         return Some(naive.and_utc().timestamp_millis());
     }
     let bytes = suffix.as_bytes();
-    if bytes.len() != 5
-        || !matches!(bytes[0], b'+' | b'-')
-        || !bytes[1..].iter().all(u8::is_ascii_digit)
-    {
+    let minutes = match bytes {
+        [b'+' | b'-', _, _, _, _] => &bytes[3..5],
+        [b'+' | b'-', _, _, b':', _, _] => &bytes[4..6],
+        _ => return None,
+    };
+    let hours: i32 = std::str::from_utf8(&bytes[1..3]).ok()?.parse().ok()?;
+    if !bytes[1..3].iter().chain(minutes).all(u8::is_ascii_digit) {
         return None;
     }
-    let hours: i32 = suffix[1..3].parse().ok()?;
-    let minutes: i32 = suffix[3..].parse().ok()?;
+    let minutes: i32 = std::str::from_utf8(minutes).ok()?.parse().ok()?;
     if minutes > 59 {
         return None;
     }
@@ -318,6 +323,22 @@ impl XmltvGuide {
         (claims.len() == 1).then_some(id)
     }
 
+    pub fn current_program(&self, channel: &str, now_unix: i64) -> Option<&EpgProgramme> {
+        self.programmes_at(channel, now_unix.saturating_mul(1000)).now
+    }
+
+    pub fn next_program(&self, channel: &str, now_unix: i64) -> Option<&EpgProgramme> {
+        self.programmes_at(channel, now_unix.saturating_mul(1000)).next
+    }
+
+    pub fn programs_in_range(&self, channel: &str, start_unix: i64, end_unix: i64) -> Vec<&EpgProgramme> {
+        if end_unix <= start_unix { return Vec::new(); }
+        let start = start_unix.saturating_mul(1000);
+        let end = end_unix.saturating_mul(1000);
+        self.programmes.get(channel).into_iter().flatten()
+            .filter(|p| p.start_at_ms < end && p.end_at_ms > start).collect()
+    }
+
     pub fn programmes_at(&self, epg_id: &str, time_ms: i64) -> Programmes<'_> {
         let Some(programmes) = self.programmes.get(epg_id) else {
             return Programmes::default();
@@ -347,6 +368,11 @@ pub fn can_catchup_program(
             hours > 0
                 && now_ms
                     .checked_sub(programme.end_at_ms)
-                    .is_some_and(|elapsed| (0..=i64::from(hours) * 3_600_000).contains(&elapsed))
+                    .is_some_and(|elapsed| {
+                        let active_programme = elapsed < 0
+                            && now_ms >= programme.start_at_ms;
+                        active_programme
+                            || (0..=i64::from(hours) * 3_600_000).contains(&elapsed)
+                    })
         })
 }

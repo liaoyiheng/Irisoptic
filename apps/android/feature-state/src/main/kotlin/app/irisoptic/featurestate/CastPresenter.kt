@@ -14,6 +14,7 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.URI
+import java.util.UUID
 
 data class CastState(
     val canSend: Boolean = false,
@@ -29,6 +30,7 @@ data class CastState(
     val senderName: String = "",
     val reportsProgress: Boolean = true,
     val lastConfirmedPositionMs: Long = -1L,
+    val discovering: Boolean = false,
 )
 
 class CastPresenter internal constructor(
@@ -41,15 +43,37 @@ class CastPresenter internal constructor(
     private val mutable = MutableStateFlow(CastState(canSend, canReceive))
     val state = mutable.asStateFlow()
     private var castJob: Job? = null
+    private var pendingSeekMs: Long? = null
     private var statusJob: Job? = null
     private var receiverFeedbackJob: Job? = null
     private var receiverCommandGeneration = 0L
     private var receiverUri: String = ""
     private var transferred: PlaybackPresenter.Transfer? = null
 
-    fun discover() = runtime.launch {
-        if (!state.value.canSend) return@launch
-        runtime.request("cast.discover", obj("timeoutMs" to 3000), ::showError)?.let { response -> mutable.update { it.copy(devices = response.items("devices"), error = null) } }
+    fun discover() = discover(3000L)
+
+    fun discover(timeoutMs: Long) = runtime.launch {
+        if (!state.value.canSend || state.value.discovering) return@launch
+        mutable.update { it.copy(discovering = true, error = null) }
+        try {
+            val response = runtime.request("cast.discover", obj("timeoutMs" to timeoutMs), ::showError) ?: return@launch
+            mutable.update { it.copy(devices = response.items("devices")) }
+        } finally {
+            mutable.update { it.copy(discovering = false) }
+        }
+    }
+
+    fun refreshStatus() = runtime.launch {
+        if (state.value.canSend) updateStatus(transferred)
+    }
+
+    private suspend fun updateStatus(transfer: PlaybackPresenter.Transfer?) {
+        if (castJob?.isActive == true) return
+        val command = castJob
+        val response = runtime.request("cast.status", onFailure = ::showError) ?: return
+        if (transferred !== transfer || castJob !== command) return
+        mutable.update { it.remoteSnapshot(response).copy(error = null) }
+        if (transfer != null && state.value.reportsProgress) playback.recordRemoteProgress(transfer, response.remotePosition())
     }
 
     fun start(deviceId: String) {
@@ -68,8 +92,12 @@ class CastPresenter internal constructor(
             "headers" to (media["engineHeaders"] ?: media["headers"]))
         castJob = runtime.launch {
             val response = runtime.request("cast.start", params, ::showError) ?: return@launch
+            if (playback.prepareTransfer()?.engineRequestId != transfer.engineRequestId) {
+                runtime.request("cast.control", obj("action" to "stop"), ::showError)
+                return@launch
+            }
             transferred = transfer
-            if (playback.state.value.engine.requestId == transfer.engineRequestId) playback.pause()
+            playback.pause()
             mutable.update {
                 it.copy(remote = obj("title" to current.target.text("title"), "deviceId" to deviceId),
                     remoteActive = true, remoteVisible = true, error = null, reportsProgress = true, lastConfirmedPositionMs = -1L)
@@ -88,22 +116,39 @@ class CastPresenter internal constructor(
     fun end(onEnded: () -> Unit = {}) = control("stop", onDone = onEnded)
 
     private fun control(action: String, positionMs: Long? = null, onDone: () -> Unit = {}) {
-        if (!state.value.remoteActive || castJob?.isActive == true) return
-        castJob = runtime.launch {
-            val response = runtime.request("cast.control", obj("action" to action, "positionMs" to positionMs), ::showError) ?: return@launch
-            val ending = action in setOf("stop", "transfer_back")
-            mutable.update { it.remoteSnapshot(response).copy(remoteActive = !ending, remoteVisible = !ending && it.remoteVisible, error = null) }
-            if (ending) {
-                statusJob?.cancel()
-                val transfer = transferred
-                transferred = null
-                val position = response.number("resumeLocalPositionMs", state.value.lastConfirmedPositionMs)
-                if (transfer != null) playback.recordRemoteProgress(transfer, position)
-                if (transfer != null && action == "transfer_back") playback.restartLocal(transfer, position.coerceAtLeast(0L))
-                if (transfer != null && action == "stop" && playback.state.value.engine.requestId == transfer.engineRequestId) playback.stop()
-            }
-            onDone()
+        if (!state.value.remoteActive) return
+        if (castJob?.isActive == true) {
+            if (action == "seek") pendingSeekMs = positionMs
+            return
         }
+        castJob = runtime.launch {
+            try {
+                if (sendControl(action, positionMs)) onDone()
+                while (state.value.remoteActive) {
+                    val nextSeek = pendingSeekMs ?: break
+                    pendingSeekMs = null
+                    sendControl("seek", nextSeek)
+                }
+            } finally {
+                pendingSeekMs = null
+            }
+        }
+    }
+
+    private suspend fun sendControl(action: String, positionMs: Long?): Boolean {
+        val response = runtime.request("cast.control", obj("action" to action, "positionMs" to positionMs), ::showError) ?: return false
+        val ending = action == "stop" || action == "transfer_back"
+        mutable.update { it.remoteSnapshot(response).copy(remoteActive = !ending, remoteVisible = !ending && it.remoteVisible, error = null) }
+        if (ending) {
+            statusJob?.cancel()
+            val transfer = transferred
+            transferred = null
+            val position = response.number("resumeLocalPositionMs", state.value.lastConfirmedPositionMs)
+            if (transfer != null) playback.recordRemoteProgress(transfer, position)
+            if (transfer != null && action == "transfer_back") playback.restartLocal(transfer, position.coerceAtLeast(0L))
+            if (transfer != null && action == "stop" && playback.state.value.engine.requestId == transfer.engineRequestId) playback.stop()
+        }
+        return true
     }
 
     private fun monitorRemote(transfer: PlaybackPresenter.Transfer) {
@@ -111,11 +156,7 @@ class CastPresenter internal constructor(
         statusJob = runtime.launch {
             while (transferred === transfer) {
                 delay(2500)
-                if (castJob?.isActive == true) continue
-                val response = runtime.request("cast.status", onFailure = ::showError) ?: continue
-                if (transferred !== transfer) return@launch
-                mutable.update { it.remoteSnapshot(response).copy(error = null) }
-                if (state.value.reportsProgress) playback.recordRemoteProgress(transfer, response.remotePosition())
+                updateStatus(transfer)
             }
         }
     }
@@ -234,13 +275,18 @@ class CastPresenter internal constructor(
         onResult(result.first, result.second)
     }
 
-    private fun postSearchText(endpointUrl: String, text: String): Pair<Boolean, String> {
+    internal fun postSearchText(
+        endpointUrl: String,
+        text: String,
+        openConnection: (URI) -> HttpURLConnection = { it.toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection },
+    ): Pair<Boolean, String> {
         val supplied = validLanEndpoint(endpointUrl) ?: return false to "请输入有效的局域网 HTTP 地址"
         val token = supplied.fragment?.takeIf { supplied.path == "/search-input" && it.isNotBlank() }
         val endpoint = if (token == null) supplied else supplied.resolve("/api/search-input")
-        val body = if (token == null) obj("text" to text) else obj("text" to text, "token" to token)
+        val submission = obj("text" to text, "submissionId" to UUID.randomUUID().toString())
+        val body = if (token == null) submission else submission.with("token" to token)
         return try {
-            val connection = endpoint.toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            val connection = openConnection(endpoint)
             try {
                 connection.requestMethod = "POST"
                 connection.instanceFollowRedirects = false
@@ -248,6 +294,7 @@ class CastPresenter internal constructor(
                 connection.readTimeout = 3000
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.setRequestProperty("Origin", "${endpoint.scheme}://${endpoint.rawAuthority}")
                 val bytes = body.toString().toByteArray(Charsets.UTF_8)
                 connection.setFixedLengthStreamingMode(bytes.size)
                 connection.outputStream.use { it.write(bytes) }
@@ -275,7 +322,7 @@ class CastPresenter internal constructor(
         }
         val address = runCatching { InetAddress.getByName(literal) }.getOrNull() ?: return null
         val uniqueLocal = address.address.size == 16 && (address.address[0].toInt() and 0xFE) == 0xFC
-        return uri.takeIf { address.isSiteLocalAddress || address.isLinkLocalAddress || uniqueLocal }
+        return uri.takeIf { host == "127.0.0.1" || address.isSiteLocalAddress || address.isLinkLocalAddress || uniqueLocal }
     }
 
     fun startSearchInput(routeId: String, mode: String) = runtime.launch {

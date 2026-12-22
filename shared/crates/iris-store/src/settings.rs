@@ -4,6 +4,9 @@ use uuid::Uuid;
 
 use crate::{IrisStore, StoreResult, storage_error};
 
+const EARLIEST_VOD_PACK_ID: &str =
+    "SELECT config_id FROM vod_pack_identity WHERE pack_id = ?1 ORDER BY rowid ASC LIMIT 1";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteOverride {
     pub config_id: String,
@@ -37,6 +40,31 @@ impl IrisStore {
         })
     }
 
+    pub fn update_setting_records(
+        &self,
+        key: &str,
+        update: impl FnOnce(&mut Vec<serde_json::Value>) -> bool,
+    ) -> StoreResult<bool> {
+        self.write(|tx| {
+            let stored: Option<String> = tx.query_row(
+                "SELECT value FROM app_settings WHERE key = ?1", [key], |row| row.get(0),
+            ).optional()?;
+            let mut records = match stored {
+                Some(raw) => crate::decode_json(0, &raw)?,
+                None => Vec::new(),
+            };
+            let changed = update(&mut records);
+            if changed {
+                tx.execute(
+                    "INSERT INTO app_settings(key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, crate::encode_json(&records)?],
+                )?;
+            }
+            Ok(changed)
+        })
+    }
+
     pub fn delete_setting(&self, key: &str) -> StoreResult<bool> {
         self.write(|tx| {
             tx.execute("DELETE FROM app_settings WHERE key = ?1", [key])
@@ -52,11 +80,12 @@ impl IrisStore {
             write_search_history(
                 tx,
                 &SearchHistoryRecord {
-                    keyword: keyword.into(),
+                    keyword: keyword.trim().into(),
                     updated_at_ms,
                 },
-            )
-            .map(|_| ())
+            )?;
+            tx.execute("DELETE FROM search_history WHERE keyword NOT IN (SELECT keyword FROM search_history ORDER BY updated_at_ms DESC, keyword LIMIT 30)", [])?;
+            Ok(())
         })
     }
 
@@ -99,14 +128,93 @@ impl IrisStore {
         subscription_fingerprint: &[u8; 32],
         pack_name: &str,
     ) -> StoreResult<VodPackIdentity> {
+        self.write_vod_pack_identity(pack_id, subscription_fingerprint, pack_name, None, true)
+    }
+
+    pub fn find_vod_pack_config_id(&self, pack_id: &str) -> StoreResult<Option<String>> {
+        self.connection.lock().query_row(EARLIEST_VOD_PACK_ID, [pack_id], |row| row.get(0))
+            .optional().map_err(storage_error)
+    }
+
+    pub fn adopt_or_register_vod_pack(
+        &self,
+        pack_id: &str,
+        pack_name: &str,
+        subscription_url: &str,
+        fingerprint_key: &[u8],
+        preferred_config_id: Option<&str>,
+    ) -> StoreResult<VodPackIdentity> {
+        let fingerprint = subscription_fingerprint(fingerprint_key, subscription_url)?;
+        self.adopt_or_register_vod_pack_identity(pack_id, &fingerprint, pack_name, preferred_config_id)
+    }
+
+    pub fn adopt_or_register_vod_pack_identity(
+        &self,
+        pack_id: &str,
+        fingerprint: &[u8; 32],
+        pack_name: &str,
+        preferred_config_id: Option<&str>,
+    ) -> StoreResult<VodPackIdentity> {
+        self.write_vod_pack_identity(pack_id, fingerprint, pack_name, preferred_config_id, false)
+    }
+
+    fn write_vod_pack_identity(
+        &self,
+        pack_id: &str,
+        subscription_fingerprint: &[u8; 32],
+        pack_name: &str,
+        preferred_config_id: Option<&str>,
+        prefer_exact_match: bool,
+    ) -> StoreResult<VodPackIdentity> {
         if pack_id.trim().is_empty() {
             return Err(IrisError::invalid_input("Pack ID is empty"));
         }
-        let config_id = format!("pack:{}", Uuid::new_v4());
-        self.write(|tx| tx.query_row("INSERT INTO vod_pack_identity(config_id, pack_id, subscription_fingerprint, pack_name)
-            VALUES (?1, ?2, ?3, ?4) ON CONFLICT(pack_id, subscription_fingerprint) DO UPDATE SET pack_name = excluded.pack_name
-            RETURNING config_id, pack_id, subscription_fingerprint, pack_name",
-            params![config_id, pack_id, subscription_fingerprint.as_slice(), pack_name], vod_pack_from_row))
+        self.write(|tx| {
+            let exact_config_id: Option<String> = tx
+                .query_row(
+                    "SELECT config_id FROM vod_pack_identity
+                     WHERE pack_id = ?1 AND subscription_fingerprint = ?2",
+                    params![pack_id, subscription_fingerprint.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let config_id = if prefer_exact_match && exact_config_id.is_some() {
+                exact_config_id.clone()
+            } else {
+                tx.query_row(EARLIEST_VOD_PACK_ID, [pack_id], |row| row.get(0)).optional()?
+            };
+            if let Some(config_id) = config_id {
+                // A legacy duplicate may already own this fingerprint. Keep both history keys.
+                return tx.query_row(
+                    "UPDATE vod_pack_identity
+                     SET subscription_fingerprint = COALESCE(?2, subscription_fingerprint), pack_name = ?3
+                     WHERE config_id = ?1
+                     RETURNING config_id, pack_id, subscription_fingerprint, pack_name",
+                    params![
+                        config_id,
+                        exact_config_id.as_ref().is_none_or(|id| id == &config_id)
+                            .then_some(subscription_fingerprint.as_slice()),
+                        pack_name,
+                    ],
+                    vod_pack_from_row,
+                );
+            }
+            tx.query_row(
+                "INSERT INTO vod_pack_identity(config_id, pack_id, subscription_fingerprint, pack_name)
+                 VALUES (?1, ?2, ?3, ?4)
+                 RETURNING config_id, pack_id, subscription_fingerprint, pack_name",
+                params![
+                    preferred_config_id.filter(|id| !id.trim().is_empty()).map_or_else(
+                        || format!("pack:{}", Uuid::new_v4()),
+                        str::to_owned,
+                    ),
+                    pack_id,
+                    subscription_fingerprint.as_slice(),
+                    pack_name,
+                ],
+                vod_pack_from_row,
+            )
+        })
     }
 
     pub fn get_vod_pack_identity(&self, config_id: &str) -> StoreResult<Option<VodPackIdentity>> {
@@ -188,7 +296,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pack_identity_reuses_only_the_same_pack_and_subscription() {
+    fn pack_identity_reuses_normalized_subscription() {
         let store = IrisStore::open_in_memory().unwrap();
         let pack = store
             .register_vod_pack(
@@ -211,23 +319,101 @@ mod tests {
             store.get_vod_pack_identity(&pack.config_id).unwrap(),
             Some(updated)
         );
-        for (pack_id, url) in [
-            ("org.pack", "https://example.invalid/a?q=2"),
-            ("org.other", "https://example.invalid/a?q=1"),
-        ] {
-            assert_ne!(
-                pack.config_id,
-                store
-                    .register_vod_pack(pack_id, "Another", url, b"fixture")
-                    .unwrap()
-                    .config_id
-            );
-        }
         assert!(
             store
                 .get_vod_pack_identity("source-pack")
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn pack_identity_reuses_same_pack_across_subscription_and_local_import() {
+        let store = IrisStore::open_in_memory().unwrap();
+        let original_url = "https://example.invalid/a?q=1";
+        let updated_url = "https://example.invalid/a?q=2";
+        let pack = store
+            .register_vod_pack("org.pack", "First", original_url, b"fixture")
+            .unwrap();
+        let updated = store
+            .register_vod_pack("org.pack", "Updated", updated_url, b"fixture")
+            .unwrap();
+        assert_eq!(updated.config_id, pack.config_id);
+        assert_ne!(
+            updated.subscription_fingerprint,
+            pack.subscription_fingerprint,
+        );
+
+        let local_fingerprint = [3; 32];
+        let imported = store
+            .register_vod_pack_identity("org.pack", &local_fingerprint, "Imported")
+            .unwrap();
+        assert_eq!(imported.config_id, pack.config_id);
+        assert_eq!(imported.subscription_fingerprint, local_fingerprint);
+        assert_eq!(imported.pack_name, "Imported");
+        assert_eq!(
+            store.get_vod_pack_identity(&pack.config_id).unwrap(),
+            Some(imported)
+        );
+
+        let restored = store
+            .register_vod_pack("org.pack", "Restored", original_url, b"fixture")
+            .unwrap();
+        assert_eq!(restored.config_id, pack.config_id);
+        let other = store
+            .register_vod_pack("org.other", "Other", original_url, b"fixture")
+            .unwrap();
+        assert_ne!(other.config_id, pack.config_id);
+    }
+
+    #[test]
+    fn pack_identity_prefers_exact_legacy_match_then_earliest_registration() {
+        let store = IrisStore::open_in_memory().unwrap();
+        let later_fingerprint = [2u8; 32];
+        store
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO vod_pack_identity(config_id, pack_id, subscription_fingerprint, pack_name)
+                     VALUES ('pack:z', 'org.pack', ?1, 'First'),
+                            ('pack:a', 'org.pack', ?2, 'Later')",
+                    params![[1u8; 32].as_slice(), later_fingerprint.as_slice()],
+                )
+            })
+            .unwrap();
+
+        let exact = store
+            .register_vod_pack_identity("org.pack", &later_fingerprint, "Exact")
+            .unwrap();
+        assert_eq!(exact.config_id, "pack:a");
+        assert_eq!(
+            store.find_vod_pack_config_id("org.pack").unwrap().as_deref(),
+            Some("pack:z")
+        );
+        let adopted = store
+            .adopt_or_register_vod_pack_identity("org.pack", &later_fingerprint, "Adopted", Some("pack:new"))
+            .unwrap();
+        assert_eq!(adopted.config_id, "pack:z");
+        let fallback = store
+            .register_vod_pack_identity("org.pack", &[3; 32], "Fallback")
+            .unwrap();
+        assert_eq!(fallback.config_id, "pack:z");
+        assert_eq!(store.get_vod_pack_identity("pack:a").unwrap(), Some(exact));
+    }
+
+    #[test]
+    fn search_history_deduplicates_caps_and_keeps_latest_first() {
+        let store = IrisStore::open_in_memory().unwrap();
+        store.record_search("same", 4).unwrap();
+        store.record_search("same", 4).unwrap();
+        assert_eq!(store.list_search_history(10).unwrap()[0].updated_at_ms, 4);
+        for index in 0..35 {
+            store.record_search(&format!("q{index}"), 10 + index).unwrap();
+        }
+        let history = store.list_search_history(100).unwrap();
+        assert_eq!(history.len(), 30);
+        assert_eq!(history[0].keyword, "q34");
+        assert!(!history.iter().any(|item| item.keyword == "same"));
+        assert!(store.remove_search_history("q34").unwrap());
+        assert_eq!(store.list_search_history(30).unwrap().len(), 29);
     }
 }

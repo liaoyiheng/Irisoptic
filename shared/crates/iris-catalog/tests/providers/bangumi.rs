@@ -206,10 +206,7 @@ async fn bangumi_caches_complete_subjects_and_keeps_large_backdrops() {
         complete.detail.item.poster_url.as_deref(),
         Some("https://img.invalid/large.jpg")
     );
-    assert_eq!(
-        complete.detail.backdrop_url.as_deref(),
-        Some("https://img.invalid/large.jpg")
-    );
+    assert!(complete.detail.backdrop_url.is_none());
     assert_eq!(bangumi.subject_detail("42").await.unwrap(), complete);
     http.assert_requested(HttpMethod::Get, path, 2);
     http.assert_requested(HttpMethod::Get, staff_path, 2);
@@ -249,10 +246,7 @@ async fn bangumi_calendar_and_browse_cache_by_token_and_clear_on_config_change()
             _ => {}
         }
     }
-    assert_eq!(
-        page.items[0].backdrop_url.as_deref(),
-        Some("https://img.invalid/common.jpg")
-    );
+    assert!(page.items[0].backdrop_url.is_none());
 }
 
 struct ConcurrentEpisodes {

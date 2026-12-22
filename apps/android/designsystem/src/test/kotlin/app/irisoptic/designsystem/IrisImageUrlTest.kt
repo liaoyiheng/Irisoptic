@@ -32,11 +32,12 @@ class IrisImageUrlTest {
     }
 
     @Test
-    fun keepsOriginalAndAvatarW185Unchanged() {
+    fun keepsOriginalUnchangedAndUpgradesW185ToOriginalWhileAvatarUsageKeepsW185() {
         val original = "https://image.tmdb.org/t/p/original/abc123.jpg"
         val avatar = "https://image.tmdb.org/t/p/w185/person.jpg"
         assertEquals(original, irisUpgradeTmdbImageUrl(original))
-        assertEquals(avatar, irisUpgradeTmdbImageUrl(avatar))
+        assertEquals("https://image.tmdb.org/t/p/original/person.jpg", irisUpgradeTmdbImageUrl(avatar))
+        assertEquals(avatar, sizeTmdbUrl(avatar, IrisImageUsage.Avatar))
     }
 
     @Test

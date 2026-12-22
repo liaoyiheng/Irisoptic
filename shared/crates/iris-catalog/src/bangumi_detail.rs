@@ -165,7 +165,7 @@ impl BangumiClient {
     ) -> Result<SubjectCoreOutcome, IrisError> {
         let key = CatalogKey::new(CatalogProvider::Bangumi, CatalogKind::Subject, id)?;
         let version = self.request_version()?;
-        if let Some(detail) = self.cached_subject(&version, id)? {
+        if let Some(detail) = self.cached_subject(&version, id).await? {
             return Ok(CoreOutcome::Cached(detail));
         }
         if cache_only {
@@ -175,7 +175,8 @@ impl BangumiClient {
         let detail = SubjectRelations::default().into_detail(raw, &key, &version.config)?;
         self.record_subject(&version, &key, |partial| {
             partial.subject = Some(detail.clone())
-        })?;
+        })
+        .await?;
         Ok(CoreOutcome::Core(detail))
     }
 
@@ -187,7 +188,7 @@ impl BangumiClient {
         let key = CatalogKey::new(CatalogProvider::Bangumi, CatalogKind::Subject, id)?;
         section.validate_for(key.kind)?;
         let version = self.request_version()?;
-        if let Some(detail) = self.cached_subject(&version, id)? {
+        if let Some(detail) = self.cached_subject(&version, id).await? {
             return Ok(BangumiDetailSection::from_subject(detail, section));
         }
         let path = format!("/v0/subjects/{id}");
@@ -220,7 +221,8 @@ impl BangumiClient {
         };
         self.record_subject(&version, &key, |partial| {
             partial.record_section(data.clone())
-        })?;
+        })
+        .await?;
         Ok(data)
     }
 
@@ -286,7 +288,7 @@ impl BangumiClient {
         Ok(data)
     }
 
-    fn record_subject(
+    async fn record_subject(
         &self,
         version: &RequestVersion,
         key: &CatalogKey,
@@ -297,7 +299,7 @@ impl BangumiClient {
             partial.finish_subject()
         })?;
         if let Some(detail) = complete {
-            self.cache_subject(version, &key.id, &detail)?;
+            self.cache_subject(version, &key.id, &detail).await?;
         }
         Ok(())
     }

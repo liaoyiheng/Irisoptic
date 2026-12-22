@@ -116,6 +116,10 @@ pub struct BangumiSubjectRelation {
 pub struct BangumiDetail {
     pub detail: CatalogDetail,
     pub subject_type: Option<u8>,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub main_episode_count: Option<u32>,
     pub characters: Vec<BangumiEntity>,
     pub persons: Vec<BangumiEntity>,
     pub related_subjects: Vec<BangumiSubjectRelation>,
@@ -300,14 +304,14 @@ impl BangumiClient {
     pub async fn subject_detail(&self, id: &str) -> Result<BangumiDetail, IrisError> {
         let key = CatalogKey::new(CatalogProvider::Bangumi, CatalogKind::Subject, id)?;
         let version = self.request_version()?;
-        if let Some(detail) = self.cached_subject(&version, &key.id)? {
+        if let Some(detail) = self.cached_subject(&version, &key.id).await? {
             return Ok(detail);
         }
         let detail = match self.bundle_subject(&version, &key).await? {
             Some(detail) => detail,
             None => self.standard_subject_detail(&version, &key).await?,
         };
-        self.cache_subject(&version, &key.id, &detail)?;
+        self.cache_subject(&version, &key.id, &detail).await?;
         Ok(detail)
     }
 
@@ -424,7 +428,9 @@ fn validate(mut config: BangumiConfig) -> Result<BangumiConfig, IrisError> {
     config.image_base = config
         .image_base
         .as_deref()
-        .map(http::base_url)
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+        .map(http::image_base)
         .transpose()?;
     Ok(config)
 }
@@ -456,6 +462,10 @@ impl RequestVersion {
     }
 }
 
+#[path = "bangumi_filter.rs"]
+mod filter;
+pub use crate::tmdb::{ArtMediaType, ArtStatus, BangumiArtSubject, BangumiTmdbArtMatch};
+pub use filter::BangumiAnimeFilter;
 #[path = "bangumi_bundle.rs"]
 mod bundle;
 #[path = "bangumi_cache.rs"]

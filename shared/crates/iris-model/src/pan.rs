@@ -22,6 +22,33 @@ pub enum PanId {
 }
 
 impl PanId {
+    pub const fn source_pan_id(self) -> &'static str {
+        match self {
+            Self::P123 => "p123",
+            Self::P115 => "p115",
+            Self::P139 => "p139",
+            Self::P189 => "p189",
+            Self::Xunlei => "thunder",
+            other => other.as_str(),
+        }
+    }
+
+    pub fn parse_alias(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "quark" => Some(Self::Quark),
+            "uc" => Some(Self::Uc),
+            "baidu" => Some(Self::Baidu),
+            "123" | "p123" | "pan123" => Some(Self::P123),
+            "115" | "p115" | "pan115" => Some(Self::P115),
+            "139" | "p139" | "pan139" => Some(Self::P139),
+            "189" | "p189" | "pan189" => Some(Self::P189),
+            "guangya" => Some(Self::Guangya),
+            "xunlei" | "thunder" => Some(Self::Xunlei),
+            "aliyun" => Some(Self::Aliyun),
+            _ => None,
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Quark => "quark",

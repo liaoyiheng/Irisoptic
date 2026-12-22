@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use iris_model::{
-    IptvChannelKey, IptvLastChannelRecord, IptvSourceConfig, IptvSourceSnapshot, IrisError,
+    IptvChannelKey, IptvChannelMapping, IptvLastChannelRecord, IptvSourceConfig,
+    IptvSourceSnapshot, IrisError,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -43,7 +44,7 @@ impl IrisStore {
         let connection = self.connection.lock();
         let mut statement = connection
             .prepare_cached(
-                "SELECT source_id, name, playlist_url, epg_url, enabled, updated_at_ms
+                "SELECT source_id, name, playlist_url, epg_url, enabled, updated_at_ms, epg_offset_hours
             FROM iptv_sources ORDER BY name, source_id",
             )
             .map_err(storage_error)?;
@@ -56,11 +57,90 @@ impl IrisStore {
                     epg_url: row.get(3)?,
                     enabled: row.get(4)?,
                     updated_at_ms: row.get(5)?,
+                    epg_offset_hours: row.get(6)?,
                 })
             })
             .map_err(storage_error)?
             .collect::<rusqlite::Result<_>>()
             .map_err(storage_error)
+    }
+
+    /// Returns InvalidInput outside -12..=12 or for a missing source.
+    pub fn set_iptv_epg_offset(&self, source_id: &str, offset_hours: i32) -> StoreResult<i32> {
+        iris_model::validate_epg_offset(offset_hours)?;
+        let count = self.write(|tx| {
+            tx.execute(
+                "UPDATE iptv_sources SET epg_offset_hours=?2 WHERE source_id=?1",
+                params![source_id, offset_hours],
+            )
+        })?;
+        if count == 0 {
+            return Err(IrisError::invalid_input("Unknown IPTV source"));
+        }
+        Ok(offset_hours)
+    }
+
+    pub fn list_iptv_channel_mappings(
+        &self,
+        source_id: &str,
+    ) -> StoreResult<Vec<IptvChannelMapping>> {
+        let conn = self.connection.lock();
+        let mut stmt=conn.prepare_cached(
+            "SELECT channel_id, epg_channel_id FROM iptv_channel_mappings WHERE source_id=?1 ORDER BY channel_id"
+        ).map_err(storage_error)?;
+        stmt.query_map([source_id], |row| {
+            Ok(IptvChannelMapping {
+                source_id: source_id.into(),
+                channel_id: row.get(0)?,
+                epg_channel_id: row.get(1)?,
+            })
+        })
+        .map_err(storage_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(storage_error)
+    }
+
+    pub fn set_iptv_channel_mapping(
+        &self,
+        source_id: &str,
+        channel_id: &str,
+        epg_channel_id: &str,
+        now_ms: i64,
+    ) -> StoreResult<()> {
+        if [source_id, channel_id, epg_channel_id]
+            .iter()
+            .any(|s| s.trim().is_empty())
+        {
+            return Err(IrisError::invalid_input(
+                "Source and channel IDs are required",
+            ));
+        }
+        let count = self.write(|tx| {
+            tx.execute(
+            "INSERT INTO iptv_channel_mappings(source_id, channel_id, epg_channel_id, updated_at_ms)
+             SELECT source_id, ?2, ?3, ?4 FROM iptv_sources WHERE source_id=?1
+             ON CONFLICT(source_id, channel_id) DO UPDATE SET
+             epg_channel_id=excluded.epg_channel_id, updated_at_ms=excluded.updated_at_ms",
+            params![source_id,channel_id,epg_channel_id,now_ms])
+        })?;
+        if count == 0 {
+            return Err(IrisError::invalid_input("Unknown IPTV source"));
+        }
+        Ok(())
+    }
+
+    pub fn delete_iptv_channel_mapping(
+        &self,
+        source_id: &str,
+        channel_id: &str,
+    ) -> StoreResult<bool> {
+        self.write(|tx| {
+            tx.execute(
+                "DELETE FROM iptv_channel_mappings WHERE source_id=?1 AND channel_id=?2",
+                params![source_id, channel_id],
+            )
+            .map(|n| n != 0)
+        })
     }
 
     pub fn remove_iptv_source(&self, source_id: &str) -> StoreResult<bool> {
@@ -84,6 +164,10 @@ impl IrisStore {
         source_id: &str,
     ) -> StoreResult<Option<IptvSourceSnapshot>> {
         read_snapshot(&self.connection.lock(), source_id).map_err(storage_error)
+    }
+
+    pub fn load_iptv_snapshot(&self, source_id: &str) -> StoreResult<Option<IptvSourceSnapshot>> {
+        self.get_iptv_source_snapshot(source_id)
     }
 
     pub fn commit_iptv_last_channel(&self, record: &IptvLastChannelRecord) -> StoreResult<bool> {
@@ -134,11 +218,11 @@ fn last_channel_from_row(row: &Row<'_>) -> rusqlite::Result<IptvLastChannelRecor
 }
 
 fn write_source(conn: &Connection, source: &IptvSourceConfig) -> rusqlite::Result<bool> {
-    conn.execute("INSERT INTO iptv_sources(source_id, name, playlist_url, epg_url, enabled, updated_at_ms)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(source_id) DO UPDATE SET name = excluded.name,
+    conn.execute("INSERT INTO iptv_sources(source_id, name, playlist_url, epg_url, enabled, updated_at_ms, epg_offset_hours)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(source_id) DO UPDATE SET name = excluded.name,
             playlist_url = excluded.playlist_url, epg_url = excluded.epg_url, enabled = excluded.enabled,
-            updated_at_ms = excluded.updated_at_ms WHERE excluded.updated_at_ms > iptv_sources.updated_at_ms",
-        params![source.source_id, source.name, source.playlist_url, source.epg_url, source.enabled, source.updated_at_ms])
+            epg_offset_hours = excluded.epg_offset_hours, updated_at_ms = excluded.updated_at_ms WHERE excluded.updated_at_ms > iptv_sources.updated_at_ms",
+        params![source.source_id, source.name, source.playlist_url, source.epg_url, source.enabled, source.updated_at_ms, source.epg_offset_hours])
         .map(|count| count != 0)
 }
 
@@ -149,12 +233,19 @@ fn write_snapshot(
 ) -> rusqlite::Result<bool> {
     conn.execute("INSERT INTO iptv_source_snapshots(source_id, revision, snapshot_json)
         SELECT source_id, ?2, ?3 FROM iptv_sources WHERE source_id = ?1 AND updated_at_ms = ?4 AND enabled = 1
-        ON CONFLICT(source_id) DO UPDATE SET revision = excluded.revision, snapshot_json = excluded.snapshot_json
-        WHERE excluded.revision > iptv_source_snapshots.revision", params![snapshot.source_id, snapshot.revision,
-            encode_json(snapshot)?, expected_config_updated_at_ms]).map(|count| count != 0)
+        ON CONFLICT(source_id) DO UPDATE SET revision = excluded.revision, snapshot_json =
+            CASE WHEN excluded.revision = iptv_source_snapshots.revision THEN
+                json_set(iptv_source_snapshots.snapshot_json, '$.fetchedAtMs', json_extract(excluded.snapshot_json, '$.fetchedAtMs'))
+            ELSE excluded.snapshot_json END
+        WHERE excluded.revision > iptv_source_snapshots.revision
+            OR (excluded.revision = iptv_source_snapshots.revision AND
+                json_extract(excluded.snapshot_json, '$.fetchedAtMs') > json_extract(iptv_source_snapshots.snapshot_json, '$.fetchedAtMs'))",
+        params![snapshot.source_id, snapshot.revision, encode_json(snapshot)?, expected_config_updated_at_ms])
+        .map(|count| count != 0)
 }
 
 fn validate_source(source: &IptvSourceConfig) -> StoreResult<()> {
+    iris_model::validate_epg_offset(source.epg_offset_hours)?;
     if source.source_id.trim().is_empty() || source.playlist_url.trim().is_empty() {
         return Err(IrisError::invalid_input(
             "IPTV source ID and playlist are required",
@@ -196,14 +287,34 @@ mod tests {
     use super::*;
     use iris_model::{IptvChannel, IptvChannelLine};
 
-    #[test]
-    fn iptv_snapshot_and_last_channel_are_source_scoped_and_reject_stale_refreshes() {
-        let store = IrisStore::open_in_memory().unwrap();
-        let mut source = IptvSourceConfig {
+    fn check_guide_settings(store: &IrisStore) {
+        assert_eq!(store.list_iptv_sources().unwrap()[0].epg_offset_hours, -3);
+        for hour in [-12, 12, 2] {
+            assert_eq!(store.set_iptv_epg_offset("a", hour).unwrap(), hour);
+        }
+        for hour in [-13, 13] {
+            assert_eq!(
+                store.set_iptv_epg_offset("a", hour).unwrap_err().code,
+                iris_model::ErrorCode::InvalidInput
+            );
+        }
+        assert_eq!(store.list_iptv_sources().unwrap()[0].epg_offset_hours, 2);
+        store.set_iptv_channel_mapping("a", "1", "old", 1).unwrap();
+        assert!(store.delete_iptv_channel_mapping("a", "1").unwrap());
+        assert!(!store.delete_iptv_channel_mapping("a", "1").unwrap());
+        store.set_iptv_channel_mapping("a", "1", "new", 2).unwrap();
+        store
+            .set_iptv_channel_mapping("a", "1", "guide", 3)
+            .unwrap();
+    }
+
+    fn fixture() -> (IptvSourceConfig, IptvChannelKey, IptvSourceSnapshot) {
+        let source = IptvSourceConfig {
             source_id: "a".into(),
             name: "Fixture".into(),
             playlist_url: "https://example.invalid/list".into(),
             epg_url: None,
+            epg_offset_hours: -3,
             enabled: true,
             updated_at_ms: 10,
         };
@@ -217,13 +328,14 @@ mod tests {
             name: "Fixture".into(),
             logo_url: None,
             epg_channel_id: None,
+            number: Some(7),
             lines: vec![IptvChannelLine {
                 line_id: "main".into(),
                 url: "https://example.invalid/live".into(),
                 headers: Default::default(),
             }],
         };
-        let mut snapshot = IptvSourceSnapshot {
+        let snapshot = IptvSourceSnapshot {
             source_id: "a".into(),
             revision: 2,
             fetched_at_ms: 11,
@@ -231,8 +343,33 @@ mod tests {
             channels: vec![channel],
             epg_urls: vec![],
         };
+        (source, key, snapshot)
+    }
+
+    #[test]
+    fn iptv_snapshot_and_last_channel_are_source_scoped_and_reject_stale_refreshes() {
+        let store = IrisStore::open_in_memory().unwrap();
+        let (mut source, key, mut snapshot) = fixture();
         assert!(store.import_iptv_source(&source, &snapshot).unwrap());
         assert!(!store.import_iptv_source(&source, &snapshot).unwrap());
+        check_guide_settings(&store);
+        let mut not_modified = snapshot.clone();
+        not_modified.fetched_at_ms = 20;
+        not_modified.channels[0].name = "Same revision must keep the catalog".into();
+        assert!(
+            store
+                .replace_iptv_source_snapshot(&not_modified, 10)
+                .unwrap()
+        );
+        assert!(!store.replace_iptv_source_snapshot(&snapshot, 10).unwrap());
+        assert_eq!(
+            store.list_iptv_channel_mappings("a").unwrap()[0].epg_channel_id,
+            "guide"
+        );
+        let persisted = store.get_iptv_source_snapshot("a").unwrap().unwrap();
+        assert_eq!(persisted.fetched_at_ms, 20);
+        assert_eq!(persisted.channels[0].name, "Fixture");
+        assert_eq!(persisted.channels[0].number, Some(7));
         snapshot.revision = 1;
         assert!(!store.replace_iptv_source_snapshot(&snapshot, 10).unwrap());
         source.updated_at_ms = 12;
@@ -266,6 +403,7 @@ mod tests {
             2
         );
         store.remove_iptv_source("a").unwrap();
+        assert!(store.list_iptv_channel_mappings("a").unwrap().is_empty());
         assert!(store.get_iptv_source_snapshot("a").unwrap().is_none());
         assert!(store.get_iptv_last_channel().unwrap().is_none());
     }

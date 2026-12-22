@@ -9,6 +9,7 @@ members = [
     "shared/crates/iris-source-pack",
     "shared/crates/iris-live",
     "shared/crates/iris-iptv",
+    "shared/crates/iris-torrent",
     "shared/crates/iris-media-proxy",
     "shared/crates/iris-playback",
     "shared/crates/iris-lan",
@@ -25,6 +26,7 @@ version = "0.1.0"
 license = "MIT"
 
 [workspace.dependencies]
+iris-torrent = { path = "shared/crates/iris-torrent" }
 # Internal crates
 iris-model = { path = "shared/crates/iris-model" }
 iris-net = { path = "shared/crates/iris-net" }

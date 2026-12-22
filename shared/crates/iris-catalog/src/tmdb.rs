@@ -12,8 +12,21 @@ use sha2::{Digest, Sha256};
 
 use crate::{http, tmdb_parse};
 
-pub use crate::tmdb_parse::{TmdbDetail, TmdbGenre, TmdbPage, TmdbSeason};
+#[path = "bangumi_tmdb_art.rs"]
+mod art;
+pub use art::{ArtMediaType, ArtStatus, BangumiArtSubject, BangumiTmdbArtMatch};
+mod detail;
+mod discover;
+mod memory;
+use memory::{Memory, RequestKey};
+mod entities;
+mod shelf;
+pub use crate::tmdb_parse::{
+    TmdbCollectionDetail, TmdbDetail, TmdbEpisode, TmdbGenre, TmdbImage, TmdbImages, TmdbPage,
+    TmdbPersonDetail, TmdbReview, TmdbSeason, TmdbWorkCredit,
+};
 pub use iris_model::TmdbDiscoverFilter as DiscoverFilter;
+pub use shelf::{TmdbShelf, TmdbShelfKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -22,7 +35,10 @@ pub struct TmdbConfig {
     pub image_base: String,
     pub language: String,
     pub region: String,
+    /// Empty follows the effective discovery region.
     pub watch_region: String,
+    pub certification: String,
+    pub include_adult: bool,
 }
 
 impl Default for TmdbConfig {
@@ -32,7 +48,9 @@ impl Default for TmdbConfig {
             image_base: "https://image.tmdb.org/t/p".into(),
             language: "zh-CN".into(),
             region: "CN".into(),
-            watch_region: "CN".into(),
+            watch_region: String::new(),
+            certification: String::new(),
+            include_adult: false,
         }
     }
 }
@@ -69,6 +87,7 @@ impl SearchScope {
 
 #[derive(Clone)]
 struct ConfigVersion {
+    memory: Arc<Memory>,
     config: TmdbConfig,
     cancel: CancellationToken,
 }
@@ -85,6 +104,7 @@ struct State {
     config: ConfigVersion,
     search: HashMap<SearchKey, (Instant, TmdbPage)>,
     seasons: HashMap<String, TmdbSeason>,
+    art: art::ArtCache,
 }
 
 pub struct TmdbClient {
@@ -105,24 +125,19 @@ impl TmdbClient {
             state: Mutex::new(State {
                 config: ConfigVersion {
                     config: validate(config)?,
+                    memory: Arc::default(),
                     cancel: CancellationToken::new(),
                 },
                 search: HashMap::new(),
                 seasons: HashMap::new(),
+                art: Default::default(),
             }),
         })
     }
 
     pub fn set_config(&self, config: TmdbConfig) -> Result<(), IrisError> {
         let config = validate(config)?;
-        let mut state = self.state.lock();
-        state.config.cancel.cancel();
-        state.config = ConfigVersion {
-            config,
-            cancel: CancellationToken::new(),
-        };
-        state.search.clear();
-        state.seasons.clear();
+        self.state.lock().reset(Some(config), None);
         Ok(())
     }
 
@@ -162,8 +177,28 @@ impl TmdbClient {
         credential: (&str, String),
         cancel: CancellationToken,
     ) -> Result<T, IrisError> {
+        query
+            .entry("language".into())
+            .or_insert_with(|| version.config.language.clone());
+        query
+            .entry("include_adult".into())
+            .or_insert_with(|| version.config.include_adult.to_string());
+        if !path.starts_with("/discover/") {
+            add_region(&mut query, "region", &version.config.region);
+        }
+        self.get_with_query(version, path, query, credential, cancel)
+            .await
+    }
+
+    async fn get_with_query<T: DeserializeOwned>(
+        &self,
+        version: &ConfigVersion,
+        path: &str,
+        mut query: BTreeMap<String, String>,
+        credential: (&str, String),
+        cancel: CancellationToken,
+    ) -> Result<T, IrisError> {
         http::check_cancel(&version.cancel)?;
-        query.insert("language".into(), version.config.language.clone());
         let mut request = HttpRequest::get(format!("{}{path}", version.config.api_base));
         if credential.0 == "api_key" {
             query.insert("api_key".into(), credential.1);
@@ -215,8 +250,7 @@ impl TmdbClient {
 
     pub async fn trending(&self, page: u32) -> Result<TmdbPage, IrisError> {
         let version = self.version();
-        let mut query = page_query(page)?;
-        add_region(&mut query, "region", &version.config.region);
+        let query = page_query(page)?;
         self.fetch_page(&version, "/trending/all/week", query, None)
             .await
     }
@@ -244,60 +278,7 @@ impl TmdbClient {
         page: u32,
     ) -> Result<TmdbPage, IrisError> {
         let version = self.version();
-        let mut query = page_query(page)?;
-        let (year_key, specific) = if kind == CatalogKind::Movie {
-            add_region(
-                &mut query,
-                "region",
-                filter.region.as_deref().unwrap_or(&version.config.region),
-            );
-            ("primary_release_year", "with_release_type")
-        } else {
-            ("first_air_date_year", "with_networks")
-        };
-        for field in [
-            specific,
-            year_key,
-            "with_origin_country",
-            "with_original_language",
-            "with_watch_providers",
-            "without_watch_providers",
-            "with_watch_monetization_types",
-        ] {
-            if let Some(value) = filter.extra.get(field) {
-                query.insert(field.into(), value.clone());
-            }
-        }
-        if let Some(year) = filter.year {
-            query.insert(year_key.into(), year.to_string());
-        }
-        for (key, value) in [
-            ("with_genres", &filter.with_genres),
-            ("without_genres", &filter.without_genres),
-            ("sort_by", &filter.sort_by),
-            ("with_original_language", &filter.language),
-        ] {
-            if let Some(value) = value {
-                query.insert(key.into(), value.clone());
-            }
-        }
-        if [
-            "with_watch_providers",
-            "without_watch_providers",
-            "with_watch_monetization_types",
-        ]
-        .iter()
-        .any(|field| query.contains_key(*field))
-        {
-            add_region(
-                &mut query,
-                "watch_region",
-                filter
-                    .extra
-                    .get("watch_region")
-                    .unwrap_or(&version.config.watch_region),
-            );
-        }
+        let query = discover::query(&version.config, kind, filter, page)?;
         self.fetch_page(
             &version,
             &format!("/discover/{}", kind.as_str()),
@@ -314,16 +295,22 @@ impl TmdbClient {
         query: BTreeMap<String, String>,
         kind: Option<CatalogKind>,
     ) -> Result<TmdbPage, IrisError> {
-        let payload: tmdb_parse::RawPage = self
-            .get(
-                version,
-                path,
-                query,
-                self.credential()?,
-                CancellationToken::new(),
-            )
-            .await?;
-        payload.into_page(&version.config, kind)
+        let credential = self.credential()?;
+        let key = RequestKey::new(path, &query, &credential);
+        let fetch = async {
+            let payload: tmdb_parse::RawPage = self
+                .get(version, path, query, credential, CancellationToken::new())
+                .await?;
+            payload.into_page(&version.config, kind)
+        };
+        // Discover is a fresh filter submission, including equivalent wire parameters.
+        let result = if path.starts_with("/discover/") {
+            fetch.await
+        } else {
+            version.memory.run(key, fetch).await
+        };
+        http::check_cancel(&version.cancel)?;
+        result
     }
 
     pub async fn search(
@@ -359,9 +346,6 @@ impl TmdbClient {
             state.config.clone()
         };
         params.insert("query".into(), query.into());
-        if scope != SearchScope::Tv {
-            add_region(&mut params, "region", &version.config.region);
-        }
         let (path, kind) = scope.endpoint();
         let payload: tmdb_parse::RawPage = self
             .get(&version, path, params, credential, cancel.clone())
@@ -376,105 +360,13 @@ impl TmdbClient {
         state.search.insert(key, (Instant::now(), page.clone()));
         Ok(page)
     }
-
-    pub async fn detail(&self, key: &CatalogKey) -> Result<TmdbDetail, IrisError> {
-        key.validate()?;
-        if key.provider != CatalogProvider::Tmdb {
-            return Err(IrisError::invalid_input("Expected a TMDB key"));
-        }
-        let (version, season) = {
-            let state = self.state.lock();
-            (state.config.clone(), state.seasons.get(&key.id).cloned())
-        };
-        if key.kind == CatalogKind::Season {
-            let season = season.ok_or_else(|| {
-                IrisError::invalid_input("TMDB season requires its series and season number")
-            })?;
-            return self.load_season(&version, &season).await;
-        }
-        let append = match key.kind {
-            CatalogKind::Movie => "credits,recommendations,similar,images,videos",
-            CatalogKind::Tv => "aggregate_credits,recommendations,similar,images,videos",
-            CatalogKind::Person => "combined_credits,images",
-            CatalogKind::Collection => "",
-            _ => return Err(IrisError::invalid_input("Unsupported TMDB detail kind")),
-        };
-        let detail = self
-            .load_detail(
-                &version,
-                key,
-                &format!("/{}/{}", key.kind.as_str(), key.id),
-                append,
-            )
-            .await?;
-        let mut state = self.state.lock();
-        http::check_cancel(&version.cancel)?;
-        for season in &detail.seasons {
-            state.seasons.insert(season.key.id.clone(), season.clone());
-        }
-        Ok(detail)
-    }
-
-    pub async fn season_detail(&self, season: &TmdbSeason) -> Result<TmdbDetail, IrisError> {
-        self.load_season(&self.version(), season).await
-    }
-
-    async fn load_season(
-        &self,
-        version: &ConfigVersion,
-        season: &TmdbSeason,
-    ) -> Result<TmdbDetail, IrisError> {
-        season.key.validate()?;
-        season.series.validate()?;
-        if season.key.provider != CatalogProvider::Tmdb
-            || season.key.kind != CatalogKind::Season
-            || season.series.provider != CatalogProvider::Tmdb
-            || season.series.kind != CatalogKind::Tv
-        {
-            return Err(IrisError::invalid_input("Invalid TMDB season route"));
-        }
-        self.load_detail(
-            version,
-            &season.key,
-            &format!("/tv/{}/season/{}", season.series.id, season.number),
-            "aggregate_credits",
-        )
-        .await
-    }
-
-    async fn load_detail(
-        &self,
-        version: &ConfigVersion,
-        key: &CatalogKey,
-        route: &str,
-        append: &str,
-    ) -> Result<TmdbDetail, IrisError> {
-        let mut query = BTreeMap::new();
-        if !append.is_empty() {
-            query.insert("append_to_response".into(), append.into());
-        }
-        if append.split(',').any(|section| section == "images") {
-            query.insert("include_image_language".into(), "zh,en,null".into());
-        }
-        let raw: tmdb_parse::RawItem = self
-            .get(
-                version,
-                route,
-                query,
-                self.credential()?,
-                CancellationToken::new(),
-            )
-            .await?;
-        http::check_cancel(&version.cancel)?;
-        raw.into_detail(&version.config, key)
-    }
 }
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
 
 fn validate(mut config: TmdbConfig) -> Result<TmdbConfig, IrisError> {
     config.api_base = http::base_url(&config.api_base)?;
-    config.image_base = http::base_url(&config.image_base)?;
+    config.image_base = http::image_base(&config.image_base)?;
     Ok(config)
 }
 
@@ -482,10 +374,7 @@ fn page_query(page: u32) -> Result<BTreeMap<String, String>, IrisError> {
     if page == 0 {
         return Err(IrisError::invalid_input("TMDB page must be positive"));
     }
-    Ok(BTreeMap::from([
-        ("page".into(), page.to_string()),
-        ("include_adult".into(), "false".into()),
-    ]))
+    Ok(BTreeMap::from([("page".into(), page.to_string())]))
 }
 
 fn add_region(query: &mut BTreeMap<String, String>, field: &str, region: &str) {
